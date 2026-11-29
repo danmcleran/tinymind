@@ -112,7 +112,7 @@ All layers are templated on `<InputType, WeightType, AccumType, OutputType>` (pl
 | [`qconv2d.hpp`](https://github.com/danmcleran/tinymind/blob/master/cpp/qconv2d.hpp) | `QConv2D` | NHWC, VALID padding, per-tensor weight scale |
 | [`qdepthwiseconv2d.hpp`](https://github.com/danmcleran/tinymind/blob/master/cpp/qdepthwiseconv2d.hpp) | `QDepthwiseConv2D` | **Per-channel** weight scale (TFLite mandates) |
 | [`qpointwiseconv2d.hpp`](https://github.com/danmcleran/tinymind/blob/master/cpp/qpointwiseconv2d.hpp) | `QPointwiseConv2D` | 1x1 conv, per-tensor weight scale |
-| [`qpool2d.hpp`](https://github.com/danmcleran/tinymind/blob/master/cpp/qpool2d.hpp) | `QMaxPool2D`, `QAvgPool2D`, `QGlobalAvgPool2D` | Max needs no requantizer (input/output share scale); avg rounds the integer sum |
+| [`qpool2d.hpp`](https://github.com/danmcleran/tinymind/blob/master/cpp/qpool2d.hpp) | `QMaxPool2D`, `QAvgPool2D`, `QGlobalAvgPool2D` | Max needs no requantizer (input/output share scale); avg rounds the integer sum. Both take optional padding (TFLite SAME, ONNX pads): a padded tap is no tap, and a padded average divides by its window's input taps |
 | [`qactivations.hpp`](https://github.com/danmcleran/tinymind/blob/master/cpp/qactivations.hpp) | `qrelu`, `qrelu6`, `qApplyLUT` | Pointwise + 256-entry int8 LUTs for sigmoid / tanh; `clampForRelu` folds the activation into the upstream `Requantizer`'s saturation pass |
 
 Per-channel scales for `QDepthwiseConv2D` are mandatory in TFLite for accuracy reasons (the absolute weight magnitudes vary wildly across depthwise channels). The depthwise layer carries a `Requantizer` array of length `NumChannels`; everything else uses a single per-tensor `Requantizer`.

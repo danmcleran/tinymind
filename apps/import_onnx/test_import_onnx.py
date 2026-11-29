@@ -110,11 +110,17 @@ if HAVE_STACK:
 
 
 def export_and_quantize(model, shape, workdir, fmt, per_channel, tag,
-                        activation_type=None, weight_type=None):
+                        activation_type=None, weight_type=None, edit_fp32=None):
     torch.manual_seed(0)
     fp32 = os.path.join(workdir, f"{tag}_fp32.onnx")
     torch.onnx.export(model.eval(), torch.zeros(shape), fp32, input_names=["input"],
                       output_names=["out"], opset_version=13, dynamo=False)
+    if edit_fp32 is not None:
+        # Rewrite the float graph (an attribute torch never exports) before
+        # it is quantized.
+        m = onnx.load(fp32)
+        edit_fp32(m)
+        onnx.save(m, fp32)
     out = os.path.join(workdir, f"{tag}_{fmt}_{int(per_channel)}.onnx")
     quantize_static(fp32, out, Reader("input", shape, 1),
                     quant_format=getattr(QuantFormat, fmt),
@@ -384,8 +390,9 @@ class EndToEnd(unittest.TestCase):
             def forward(self, x):
                 h = self.c(x)
                 return torch.cat([h, h], dim=1)
-        for net, needle in ((PadPoolNet, "padded pooling"), (CeilPoolNet, "ceil_mode"),
-                            (ConcatNet, "unsupported ONNX op")):
+        # (PadPoolNet's padded max pool is imported now; see
+        # GraphModels.test_padded_pools.)
+        for net, needle in ((CeilPoolNet, "ceil_mode"), (ConcatNet, "unsupported ONNX op")):
             for fmt in ("QDQ", "QOperator"):
                 path = export_and_quantize(net(), INPUT_SHAPE, self.workdir, fmt, False, net.__name__)
                 with self.assertRaisesRegex(ValueError, needle, msg=f"{net.__name__} {fmt}"):
@@ -443,6 +450,29 @@ if HAVE_STACK:
             return torch.softmax(y, dim=1) if self.softmax else y
 
     GRAPH_INPUT_SHAPE = (1, 2, 8, 24)
+
+    class PaddedPools(nn.Module):
+        """ResNet's padded 3x3 / 2 max pool, a padded 3x3 / 1 average pool
+        that averages its input taps only (count_include_pad=False, ONNX's
+        default), one that counts the padding (count_include_pad=True), and
+        odd sizes, so border windows of every kind occur."""
+
+        def __init__(self):
+            super().__init__()
+            self.c1 = nn.Conv2d(2, 6, 3, padding=1)
+            self.pw = nn.Conv2d(6, 6, 1)
+            self.f = nn.Linear(6, 4)
+
+        def forward(self, x):
+            h = torch.relu(self.c1(x))
+            h = torch.nn.functional.max_pool2d(h, 3, 2, 1)
+            h = torch.nn.functional.avg_pool2d(h, 3, 1, 1, count_include_pad=False)
+            h = torch.relu(self.pw(h))
+            h = torch.nn.functional.avg_pool2d(h, 3, 2, 1, count_include_pad=True)
+            h = torch.nn.functional.adaptive_avg_pool2d(h, 1).flatten(1)
+            return self.f(h)
+
+    PADDED_INPUT_SHAPE = (1, 2, 9, 14)
 
 
 def _out_size(layer, sizes):
@@ -696,6 +726,62 @@ class GraphModels(unittest.TestCase):
     def test_softmax_qoperator(self):
         """QOperator's QLinearSoftmax."""
         self.check("QOperator", False, True)
+
+    def check_padded(self, tag, edit_fp32=None, fmt="QDQ"):
+        torch.manual_seed(3)
+        path = export_and_quantize(PaddedPools(), PADDED_INPUT_SHAPE, self.workdir, fmt, True, tag,
+                                   edit_fp32=edit_fp32)
+        layers = ti.parse_onnx_model(path)
+        exe, gen = compile_model(layers, self.workdir, tag)
+        ref, got = run_graph(path, layers, exe)
+        last = layers[-1]
+        q_ref = np.rint(ref / last.output_scale).astype(np.int64) + last.output_zp
+        diff = np.abs(q_ref - got)
+        print(f"\n  padded pools {tag}: max |ort - tinymind| = {diff.max()} LSB, "
+              f"{100 * float(np.mean(diff == 0)):.1f}% exact over {got.size} outputs")
+        # As for the residual model: ONNX Runtime averages in float and
+        # rounds ties to even, the integer layers round them away from zero.
+        self.assertLessEqual(int(diff.max()), 3)
+        self.assertGreater(float(np.mean(diff == 0)), 0.5)
+        self.assertGreater(len(np.unique(q_ref)), 8, "outputs must vary, or the comparison is empty")
+        return layers
+
+    def test_padded_pools(self):
+        layers = self.check_padded("padpool")
+        kinds = [l.op_type for l in layers]
+        pools = [l for l in layers if l.op_type in ("MaxPool", "AvgPool2D", "AveragePool")]
+        self.assertIn("MaxPool", kinds)
+        self.assertTrue(any(l.geometry["PadTop"] for l in pools if l.op_type == "MaxPool"))
+        # count_include_pad=False: QAvgPool2D's padded form (when the grid
+        # holds), or a refusal; count_include_pad=True: the depthwise form
+        # with zero-point padding.
+        self.assertTrue(any(l.op_type == "AveragePool" and l.geometry["PadTop"] for l in pools))
+        print("  padded pool records:", [(l.op_type, l.geometry.get("PadTop")) for l in pools])
+
+    def test_auto_pad_same(self):
+        """auto_pad=SAME_UPPER on the 3x3 convolution and SAME_LOWER on the
+        3x3 / 2 max pool, set in the float graph in place of explicit pads:
+        tinymind must compute what ONNX Runtime computes for that graph."""
+        def edit(m):
+            seen = set()
+            for node in m.graph.node:
+                if node.op_type in ("Conv", "MaxPool") and node.op_type not in seen:
+                    seen.add(node.op_type)
+                    for a in list(node.attribute):
+                        if a.name == "pads":
+                            node.attribute.remove(a)
+                    node.attribute.append(onnx.helper.make_attribute(
+                        "auto_pad", "SAME_UPPER" if node.op_type == "Conv" else "SAME_LOWER"))
+            self.assertEqual(seen, {"Conv", "MaxPool"})
+        layers = self.check_padded("autopad", edit_fp32=edit)
+        conv = next(l for l in layers if l.op_type == "Conv")
+        self.assertEqual([conv.geometry[k] for k in ("PadTop", "PadLeft", "PadBottom", "PadRight")], [1, 1, 1, 1])
+        pool = next(l for l in layers if l.op_type == "MaxPool")
+        # 3x3 / 2 over 9 rows needs 2 rows of padding, one each side; over
+        # 14 columns it needs 1, which SAME_LOWER puts first.
+        g = pool.geometry
+        self.assertEqual((g["OutputHeight"], g["OutputWidth"]), (5, 7))
+        self.assertEqual([g[k] for k in ("PadTop", "PadBottom", "PadLeft", "PadRight")], [1, 1, 1, 0])
 
     def test_requantization_between_layers_is_refused(self):
         """A Q -> DQ pair at another scale between two layers changes the

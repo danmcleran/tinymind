@@ -45,8 +45,10 @@ biases, batch 1):
                            weights; the input is flattened in NHWC order, as
                            TFLite flattens it, so no column permutation
     ADD                 -> QAdd (same shapes, no broadcasting)
-    MAX_POOL_2D         -> QMaxPool2D (no padding)
-    AVERAGE_POOL_2D     -> QAvgPool2D / QGlobalAvgPool2D (no padding)
+    MAX_POOL_2D         -> QMaxPool2D, SAME padding included (padded taps
+                           are no taps)
+    AVERAGE_POOL_2D     -> QAvgPool2D / QGlobalAvgPool2D; with SAME padding
+                           each window divides by its own tap count, as TFLM
     MEAN over H and W   -> TFLM's integer mean (a window sum and one
                            requantizer), what Keras' GlobalAveragePooling2D
                            converts to
@@ -64,7 +66,7 @@ biases, batch 1):
 
 Anything else raises ValueError naming the operator: int16 activations
 (TFLite's 16x8 models), uint8 tensors, dilated convolutions, depth
-multipliers above 1, padded pooling, broadcasting ADD, a softmax that is not
+multipliers above 1, broadcasting ADD, a softmax that is not
 the model's output, ops on more than one subgraph, and every operator not
 listed.
 """
@@ -599,16 +601,20 @@ def parse_tflite_model(model) -> list:
             h, w, c = nhwc(x, label)
             oh_t, ow_t, _ = nhwc(y, label)
             kh, kw, sh, sw = o["filter_height"], o["filter_width"], o["stride_h"], o["stride_w"]
+            pt = pb = pl = pr = 0
             if o["padding"] == fb.PADDING_SAME:
-                pads = _same_pads(h, kh, sh)[:2] + _same_pads(w, kw, sw)[:2]
-                if any(pads):
-                    raise ValueError(f"{label}: padded pooling is not supported")
-            oh, ow = (h - kh) // sh + 1, (w - kw) // sw + 1
+                # TFLite's SAME padding: the odd row or column after.
+                pt, pb, _ = _same_pads(h, kh, sh)
+                pl, pr, _ = _same_pads(w, kw, sw)
+                if pt >= kh or pb >= kh or pl >= kw or pr >= kw:
+                    raise ValueError(f"{label}: a padding of a whole window or more is not supported")
+            oh, ow = (h + pt + pb - kh) // sh + 1, (w + pl + pr - kw) // sw + 1
             if (oh, ow) != (oh_t, ow_t):
                 raise ValueError(f"{label}: computed output {oh}x{ow}, the model says {oh_t}x{ow_t}")
             act_min, act_max = activation_range(o["fused_activation_function"], s_out, z_out, label)
             geometry = {"InputHeight": h, "InputWidth": w, "InputChannels": c, "KernelHeight": kh,
-                        "KernelWidth": kw, "StrideH": sh, "StrideW": sw, "OutputHeight": oh, "OutputWidth": ow}
+                        "KernelWidth": kw, "StrideH": sh, "StrideW": sw, "OutputHeight": oh, "OutputWidth": ow,
+                        "PadTop": pt, "PadBottom": pb, "PadLeft": pl, "PadRight": pr}
             if op.op == "MAX_POOL_2D" and (act_min, act_max) != (-128, 127):
                 # Max pooling commutes with the clamp; keep it exact by refusing
                 # what QMaxPool2D cannot clamp.
