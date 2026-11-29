@@ -140,7 +140,7 @@ apps/import_tflite/
 | `DEPTHWISE_CONV_2D` (depth multiplier 1) | `QDepthwiseConv2D` |
 | `FULLY_CONNECTED` | `QDense`, or `QConv2DPerChannel` with a 1x1 kernel for per-channel weights |
 | `ADD` (same shapes) | `QAdd` |
-| `MAX_POOL_2D`, `AVERAGE_POOL_2D` (no padding) | `QMaxPool2D`, `QAvgPool2D` / `QGlobalAvgPool2D` |
+| `MAX_POOL_2D`, `AVERAGE_POOL_2D` (`VALID` or `SAME`) | `QMaxPool2D`, `QAvgPool2D` / `QGlobalAvgPool2D`; a padded window covers its input taps only, and an average divides by their count, as TFLM's do |
 | `MEAN` over H and W (Keras' `GlobalAveragePooling2D`) | a window sum through one `Requantizer`, as TFLM computes it |
 | `SOFTMAX` (the model's output) | `QSoftmaxFixedPoint1D` |
 | `LOGISTIC`, `TANH` | 256-entry tables of TFLM's fixed-point results |
@@ -155,8 +155,8 @@ convolution needs no column permutation.
 Anything else raises `ValueError` naming the operator and the reason; a layer
 is never skipped. Refused: int16 activations (TFLite's 16x8 models), uint8
 tensors, a weight zero point other than 0, dilated convolutions (the converter
-writes `SPACE_TO_BATCH_ND` around them), depth multipliers above 1, padded
-pooling, a broadcasting `ADD`, a softmax that is not the model's output, a
+writes `SPACE_TO_BATCH_ND` around them), depth multipliers above 1, a
+broadcasting `ADD`, a softmax that is not the model's output, a
 `QUANTIZE` between two layers, models with more than one subgraph, input or
 output, and every operator not in the table.
 
@@ -215,8 +215,12 @@ make test PY=.venv/bin/python
     model whose output depends on only 5 of its 20 frames, checked from the
     5th frame on. Each sequence runs twice with different bytes in the state
     before `reset()`, and the outputs, warm-up included, must be the same.
-  * Refusals: dilation, depth multiplier 2, padded pooling and an unsupported
-    op each raise `ValueError`, and so do a stride or padding along time, a
+  * SAME pooling: a model with 3x3 / 2 and 2x2 max pools and 3x3 / 1 and 2x3
+    average pools, all SAME over odd sizes, so every split and every border
+    divisor occurs, is bit-exact with TFLM, and so is its weight-blob build;
+    swapping the SAME split fails it.
+  * Refusals: dilation, depth multiplier 2 and an unsupported op each raise
+    `ValueError`, and so do a stride or padding along time, a
     single-frame input and a model that starts with a dense layer when
     streaming.
 

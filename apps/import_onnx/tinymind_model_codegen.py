@@ -436,6 +436,14 @@ def input_size(layer) -> Optional[int]:
     return None
 
 
+
+def _pool_pads(g) -> str:
+    """The pad template arguments of a pooling layer: none when it is
+    unpadded, so unpadded models generate the code they always did."""
+    pads = [g.get(k, 0) for k in ("PadTop", "PadBottom", "PadLeft", "PadRight")]
+    return "" if not any(pads) else ", " + ", ".join(str(int(v)) for v in pads)
+
+
 def _rq(m: int, s: int, zp: int, qmin: int = -128, qmax: int = 127) -> str:
     return f"{{{m}, {s}, {zp}, {qmin}, {qmax}}}"
 
@@ -855,7 +863,7 @@ def _emit_layer_16x8(p: list, body: list, layer, nm: str, k: str, src: str, dst:
     if op == "MaxPool":
         p.append(f"        typedef tinymind::QMaxPool2D<int16_t, {g['InputHeight']}, {g['InputWidth']}, "
                  f"{g['InputChannels']}, {g['KernelHeight']}, {g['KernelWidth']}, {g['StrideH']}, "
-                 f"{g['StrideW']}> {nm}_type;\n")
+                 f"{g['StrideW']}{_pool_pads(g)}> {nm}_type;\n")
         p.append(f"        constexpr {nm}_type {nm}_layer = {{}};\n")
         p.append(f"        static_assert({nm}_type::OutputSize == {n}, \"{nm}: output size\");\n")
         body.append(f"        model_detail::{nm}_layer.forward({src}, {dst});\n")
@@ -1034,17 +1042,18 @@ def _blob_layers(layers, palette_bits: Optional[int] = None, palette_per_channel
         elif op == "MaxPool":
             typedef = (f"typedef tinymind::QMaxPool2D<int8_t, {g['InputHeight']}, {g['InputWidth']}, "
                        f"{g['InputChannels']}, {g['KernelHeight']}, {g['KernelWidth']}, {g['StrideH']}, "
-                       f"{g['StrideW']}> {nm}_type;")
+                       f"{g['StrideW']}{_pool_pads(g)}> {nm}_type;")
             code = (f"        {{\n            const model_detail::{nm}_type layer = {{}};\n"
                     f"            layer.forward(@SRC@, @DST@);\n        }}\n")
         elif op == "AvgPool2D":
-            if g["KernelHeight"] == g["InputHeight"] and g["KernelWidth"] == g["InputWidth"]:
+            if (g["KernelHeight"] == g["InputHeight"] and g["KernelWidth"] == g["InputWidth"]
+                    and not _pool_pads(g)):
                 typedef = (f"typedef tinymind::QGlobalAvgPool2D<int8_t, int32_t, {g['InputHeight']}, "
                            f"{g['InputWidth']}, {g['InputChannels']}> {nm}_type;")
             else:
                 typedef = (f"typedef tinymind::QAvgPool2D<int8_t, int32_t, {g['InputHeight']}, {g['InputWidth']}, "
                            f"{g['InputChannels']}, {g['KernelHeight']}, {g['KernelWidth']}, {g['StrideH']}, "
-                           f"{g['StrideW']}> {nm}_type;")
+                           f"{g['StrideW']}{_pool_pads(g)}> {nm}_type;")
             fields.append(BlobField(f"{nm}_qmin", "i8", 1, int(layer.act_min)))
             fields.append(BlobField(f"{nm}_qmax", "i8", 1, int(layer.act_max)))
             code = (f"        {{\n            const model_detail::{nm}_type layer = {{{P}qmin, {P}qmax}};\n"
@@ -1694,18 +1703,19 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
         elif layer.op_type == "MaxPool":
             p.append(f"        typedef tinymind::QMaxPool2D<int8_t, {g['InputHeight']}, {g['InputWidth']}, "
                      f"{g['InputChannels']}, {g['KernelHeight']}, {g['KernelWidth']}, {g['StrideH']}, "
-                     f"{g['StrideW']}> {nm}_type;\n")
+                     f"{g['StrideW']}{_pool_pads(g)}> {nm}_type;\n")
             p.append(f"        constexpr {nm}_type {nm}_layer = {{}};\n")
             p.append(f"        static_assert({nm}_type::OutputSize == {n}, \"{nm}: output size\");\n")
             body.append(f"        model_detail::{nm}_layer.forward({src}, {dst});\n")
         elif layer.op_type == "AvgPool2D":
-            if g["KernelHeight"] == g["InputHeight"] and g["KernelWidth"] == g["InputWidth"]:
+            if (g["KernelHeight"] == g["InputHeight"] and g["KernelWidth"] == g["InputWidth"]
+                    and not _pool_pads(g)):
                 p.append(f"        typedef tinymind::QGlobalAvgPool2D<int8_t, int32_t, {g['InputHeight']}, "
                          f"{g['InputWidth']}, {g['InputChannels']}> {nm}_type;\n")
             else:
                 p.append(f"        typedef tinymind::QAvgPool2D<int8_t, int32_t, {g['InputHeight']}, {g['InputWidth']}, "
                          f"{g['InputChannels']}, {g['KernelHeight']}, {g['KernelWidth']}, {g['StrideH']}, "
-                         f"{g['StrideW']}> {nm}_type;\n")
+                         f"{g['StrideW']}{_pool_pads(g)}> {nm}_type;\n")
             p.append(f"        constexpr {nm}_type {nm}_layer = {{{layer.act_min}, {layer.act_max}}};\n")
             p.append(f"        static_assert({nm}_type::OutputSize == {n}, \"{nm}: output size\");\n")
             body.append(f"        model_detail::{nm}_layer.forward({src}, {dst});\n")

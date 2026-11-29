@@ -40,8 +40,13 @@ Mapping onto tinymind's int8 layers:
     Conv with group = channels  -> QDepthwiseConv2D (one filter per channel,
       (depthwise, multiplier 1)    weights [C][KH][KW], one requantizer per
                                    channel)
-    MaxPool (no padding)        -> QMaxPool2D; input and output share one grid
-    AveragePool / GlobalAveragePool (no padding)
+    MaxPool (pads, auto_pad)    -> QMaxPool2D (padded taps are no taps);
+                                   input and output share one grid
+    AveragePool with padding and count_include_pad = 0 (the default)
+                                -> an "AvgPool2D" record: QAvgPool2D's padded
+                                   form, each window divided by its own tap
+                                   count; input and output share one grid
+    AveragePool / GlobalAveragePool (unpadded, or count_include_pad = 1)
                                 -> an "AveragePool" record: a QDepthwiseConv2D
                                    whose weights are all AVG_POOL_WEIGHT and
                                    whose requantizer scales the window sum by
@@ -79,8 +84,9 @@ needs to wire its buffers.
 Anything else is refused with ValueError rather than skipped: an op this
 module does not map, a weight zero point other than 0 (tinymind weights are
 symmetric), uint8 tensors, grouped convolutions other than depthwise ones,
-dilated convolutions, padded, dilated or ceil_mode pooling, Gemm with
-transA / alpha / beta other than the defaults, auto_pad SAME_*, an Add with
+dilated convolutions, dilated or ceil_mode pooling, a padding of a whole
+pooling window, a padded count_include_pad = 0 AveragePool that changes the
+grid, Gemm with transA / alpha / beta other than the defaults, an Add with
 broadcasting or a constant operand (other than a MatMul's bias), a Softmax
 over another axis than the last, a compute layer whose output is not
 quantized, and a tensor requantized between two layers.
@@ -352,23 +358,38 @@ def parse_onnx_model(model_path: str) -> list[OnnxQuantizedLayer]:
             flat_chw[dst] = flat_chw[src]
         shapes[dst] = [shape[0], int(np.prod(shape[1:]))]
 
+    def explicit_pads(a, label, h, w, kh, kw, strides):
+        """ONNX pads [top, left, bottom, right] from a node's pads or
+        auto_pad: SAME_UPPER puts the odd row or column of padding at the
+        end (TensorFlow's SAME), SAME_LOWER at the start."""
+        auto_pad = a.get("auto_pad", b"NOTSET")
+        auto_pad = auto_pad.decode() if isinstance(auto_pad, bytes) else auto_pad
+        if auto_pad == "NOTSET":
+            return list(a.get("pads", [0, 0, 0, 0]))
+        if auto_pad == "VALID":
+            return [0, 0, 0, 0]
+        if auto_pad not in ("SAME_UPPER", "SAME_LOWER"):
+            raise ValueError(f"{label}: auto_pad={auto_pad} is not supported")
+        out = []
+        for size, k, s in ((h, kh, strides[0]), (w, kw, strides[1])):
+            total = max(((size + s - 1) // s - 1) * s + k - size, 0)
+            small, large = total // 2, total - total // 2
+            out.append((small, large) if auto_pad == "SAME_UPPER" else (large, small))
+        return [out[0][0], out[1][0], out[0][1], out[1][1]]
+
     def conv_geometry(node, x_name, weight_oihw):
         """(geometry, output shape, depthwise) of a Conv."""
         a = attrs(node)
         group = a.get("group", 1)
         if any(d != 1 for d in a.get("dilations", [1, 1])):
             raise ValueError(f"{node.name}: dilated Conv is not supported")
-        auto_pad = a.get("auto_pad", b"NOTSET")
-        auto_pad = auto_pad.decode() if isinstance(auto_pad, bytes) else auto_pad
-        if auto_pad not in ("NOTSET", "VALID"):
-            raise ValueError(f"{node.name}: auto_pad={auto_pad} is not supported; export explicit pads")
-        pads = a.get("pads", [0, 0, 0, 0]) if auto_pad == "NOTSET" else [0, 0, 0, 0]
         strides = a.get("strides", [1, 1])
         x_shape = shapes.get(x_name)
         if x_shape is None or len(x_shape) != 4:
             raise ValueError(f"{node.name}: Conv input shape is unknown or not 4D")
         _, c, h, w = x_shape
         f, wc, kh, kw = weight_oihw.shape
+        pads = explicit_pads(a, node.name, h, w, kh, kw, strides)
         depthwise = group != 1
         if depthwise and not (group == c and f == c and wc == 1):
             raise ValueError(f"{node.name}: grouped Conv (group={group}) is supported only as a depthwise "
@@ -384,7 +405,8 @@ def parse_onnx_model(model_path: str) -> list[OnnxQuantizedLayer]:
                 "OutputHeight": oh, "OutputWidth": ow}, [x_shape[0], f, oh, ow], depthwise
 
     def pool_geometry(node, x_name, global_pool=False):
-        """(geometry, output shape) of an unpadded pooling node."""
+        """(geometry, output shape) of a pooling node, its padding in
+        PadTop / PadLeft / PadBottom / PadRight."""
         a = attrs(node)
         label = node_label(node)
         x_shape = shapes.get(x_name)
@@ -393,24 +415,24 @@ def parse_onnx_model(model_path: str) -> list[OnnxQuantizedLayer]:
         if a.get("channels_last", 0) != 0:
             raise ValueError(f"{label}: channels_last pooling is not supported")
         _, c, h, w = x_shape
+        pads = [0, 0, 0, 0]
         if global_pool:
             kh, kw, sh, sw = h, w, 1, 1
         else:
-            auto_pad = a.get("auto_pad", b"NOTSET")
-            auto_pad = auto_pad.decode() if isinstance(auto_pad, bytes) else auto_pad
-            if auto_pad not in ("NOTSET", "VALID") or any(p != 0 for p in a.get("pads", [0, 0, 0, 0])):
-                raise ValueError(f"{label}: padded pooling is not supported")
             if a.get("ceil_mode", 0) != 0:
                 raise ValueError(f"{label}: ceil_mode pooling is not supported")
             if any(d != 1 for d in a.get("dilations", [1, 1])):
                 raise ValueError(f"{label}: dilated pooling is not supported")
             kh, kw = a["kernel_shape"]
             sh, sw = a.get("strides", [1, 1])
-        oh = (h - kh) // sh + 1
-        ow = (w - kw) // sw + 1
+            pads = explicit_pads(a, label, h, w, kh, kw, (sh, sw))
+            if pads[0] >= kh or pads[2] >= kh or pads[1] >= kw or pads[3] >= kw:
+                raise ValueError(f"{label}: a padding of a whole window or more is not supported")
+        oh = (h + pads[0] + pads[2] - kh) // sh + 1
+        ow = (w + pads[1] + pads[3] - kw) // sw + 1
         return {"InputHeight": h, "InputWidth": w, "InputChannels": c,
                 "KernelHeight": kh, "KernelWidth": kw, "StrideH": sh, "StrideW": sw,
-                "NumFilters": c, "PadTop": 0, "PadLeft": 0, "PadBottom": 0, "PadRight": 0,
+                "NumFilters": c, "PadTop": pads[0], "PadLeft": pads[1], "PadBottom": pads[2], "PadRight": pads[3],
                 "OutputHeight": oh, "OutputWidth": ow}, [x_shape[0], c, oh, ow]
 
     def oihw_to_ohwi(weight):
@@ -720,8 +742,7 @@ def parse_onnx_model(model_path: str) -> list[OnnxQuantizedLayer]:
         if np.float32(x_scale) != np.float32(y_scale) or x_zp != y_zp:
             raise ValueError(f"{label}: MaxPool that changes the grid is not supported")
         geometry, out_shape = pool_geometry(node, x)
-        for key in ("NumFilters", "PadTop", "PadLeft", "PadBottom", "PadRight"):
-            del geometry[key]
+        del geometry["NumFilters"]
         shapes[y_name] = out_shape
         layers.append(OnnxQuantizedLayer(op_type="MaxPool", name=label, input_name=x,
                                          input_scale=x_scale, input_zp=x_zp, output_name=y_name,
@@ -744,6 +765,21 @@ def parse_onnx_model(model_path: str) -> list[OnnxQuantizedLayer]:
         geometry, out_shape = pool_geometry(node, x, global_pool)
         c, kh, kw = geometry["InputChannels"], geometry["KernelHeight"], geometry["KernelWidth"]
         shapes[y_name] = out_shape
+        padded = any(geometry[k] for k in ("PadTop", "PadLeft", "PadBottom", "PadRight"))
+        if padded and not attrs(node).get("count_include_pad", 0):
+            # Each window averages its input taps only (count_include_pad =
+            # 0, ONNX's default), so a border window has its own divisor:
+            # QAvgPool2D's padded form, which needs the grid unchanged.
+            if np.float32(x_scale) != np.float32(y_scale) or x_zp != y_zp:
+                raise ValueError(f"{label}: a padded AveragePool with count_include_pad=0 that changes the "
+                                 "grid is not supported")
+            del geometry["NumFilters"]
+            layers.append(OnnxQuantizedLayer(op_type="AvgPool2D", name=label, input_name=x,
+                                             input_scale=x_scale, input_zp=x_zp, output_name=y_name,
+                                             output_scale=y_scale, output_zp=y_zp, geometry=geometry))
+            return
+        # count_include_pad = 1: padding counts as zero (the zero point), as
+        # the depthwise layer pads.
         # The window sum of (x - x_zp) * AVG_POOL_WEIGHT, rescaled by
         # x_scale / (AVG_POOL_WEIGHT * area * y_scale): the average, in the
         # output's grid.

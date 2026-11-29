@@ -26,10 +26,11 @@ apps/import_onnx/
 
 | ONNX (QDQ form / QOperator form) | tinymind |
 |---|---|
-| `Conv` / `QLinearConv` (group 1, dilation 1, explicit pads) | `QConv2D`, or `QConv2DPerChannel` for per-channel weights |
+| `Conv` / `QLinearConv` (group 1, dilation 1; explicit pads or `auto_pad` `SAME_UPPER` / `SAME_LOWER` / `VALID`) | `QConv2D`, or `QConv2DPerChannel` for per-channel weights |
 | `Conv` / `QLinearConv` with group = channels = filters (depthwise) | `QDepthwiseConv2D` (weights `[C][KH][KW]`, one requantizer per channel) |
-| `MaxPool` (QDQ, or on the int8 tensor in QOperator form; no padding, `ceil_mode` 0) | `QMaxPool2D`; input and output share one grid |
-| `AveragePool` / `QLinearAveragePool`, `GlobalAveragePool` / `QLinearGlobalAveragePool` (no padding, `ceil_mode` 0) | an `AveragePool` record for `QDepthwiseConv2D` (see below) |
+| `MaxPool` (QDQ, or on the int8 tensor in QOperator form; padded or `auto_pad` `SAME_*`, `ceil_mode` 0) | `QMaxPool2D`, padded taps skipped; input and output share one grid |
+| `AveragePool` / `QLinearAveragePool` padded with `count_include_pad` 0 (ONNX's default) | an `AvgPool2D` record for `QAvgPool2D`'s padded form, each window divided by the number of its input taps; input and output share one grid |
+| `AveragePool` / `QLinearAveragePool` unpadded or with `count_include_pad` 1, `GlobalAveragePool` / `QLinearGlobalAveragePool` (`ceil_mode` 0) | an `AveragePool` record for `QDepthwiseConv2D` (see below), padding with the zero point |
 | `Add` / `QLinearAdd` of two activations (same shape) | an `Add` record for `QAdd` with `buildQAddParams` |
 | `Gemm` / `QGemm`, `MatMul` / `QLinearMatMul` | `QDense`, or (per-channel) `QConv2DPerChannel<..., 1, 1, NumInputs, 1, 1, 1, 1, NumOutputs>`, a dense layer with one requantizer per output |
 | `MatMul` + bias `Add` / `QLinearMatMul` + `QLinearAdd` | folded into one dense layer with that bias |
@@ -40,8 +41,9 @@ Anything else raises `ValueError`; a layer is never skipped silently. The
 importer also refuses a nonzero weight zero point (tinymind weights are
 symmetric), uint8 tensors (quantize with `QuantType.QInt8` for both
 weights and activations), grouped convolutions other than depthwise ones,
-dilated convolutions, `auto_pad` `SAME_*`, padded, dilated or `ceil_mode`
-pooling, a `Gemm` with `transA` / `alpha` / `beta` other than 0 / 1 / 1, an
+dilated convolutions, dilated or `ceil_mode` pooling, a padding of a whole
+pooling window, a padded `count_include_pad` 0 `AveragePool` that changes the
+grid, a `Gemm` with `transA` / `alpha` / `beta` other than 0 / 1 / 1, an
 `Add` with broadcasting or a constant operand (other than a `MatMul`'s
 bias), a `Softmax` over another axis than the last, and a weight layer whose
 output is not quantized.
@@ -302,9 +304,13 @@ exactly). In QDQ form ONNX Runtime averages in float and rounds ties to
 even, where the integer pool rounds them away from zero (one output in eight
 of a 2x2 pool), and the global pool and dense layer after it carry that
 difference: within 3 LSB, more than half exact. Softmax probabilities agree
-to within 3/256. Further cases check the refusals: padded and `ceil_mode`
-pooling, `Concat`, groupings other than depthwise, a softmax over another
-axis, and a tensor requantized between two layers.
+to within 3/256. A model with ResNet's padded 3x3 / 2 max pool and padded
+3x3 average pools of both `count_include_pad` kinds, over odd sizes, matches
+ONNX Runtime to within 1 LSB (98% exactly), and so does the same model with
+`auto_pad` `SAME_UPPER` on its convolution and `SAME_LOWER` on its max pool
+(swapping the two splits fails it). Further cases check the refusals:
+`ceil_mode` pooling, `Concat`, groupings other than depthwise, a softmax over
+another axis, and a tensor requantized between two layers.
 
 The model code generation tests build `model.hpp` for the same models,
 freestanding (`FLOAT=0`, `STD=0`), and require its outputs to equal the

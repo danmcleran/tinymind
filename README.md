@@ -117,7 +117,7 @@ Continuous-time recurrent cells from the MIT liquid-network line of work. Both a
 
 A parallel TFLite/CMSIS-NN style affine quantization path that runs **alongside** the existing single-`ValueType` pipeline (no changes to `QValue`, `NeuralNet<>`, or any current layer):
 
-- **Convolution / dense family** -- `QConv2D`, `QConv2DPerChannel`, `QDepthwiseConv2D` (per-channel weight scale, TFLite mandate), `QPointwiseConv2D`, `QPointwiseConv2DPerChannel`, `QMaxPool2D`, `QAvgPool2D`, `QGlobalAvgPool2D`, `QDense` -- int8 weights/activations, int32 accumulators, integer requantization between layers via gemmlowp-style `Requantizer<int32, int8>` (Q0.31 multiplier + shift). The convolutions and `QDepthwiseConv2D` take optional `PadTop/PadBottom/PadLeft/PadRight` template parameters for TFLite SAME padding (input zero point), with no separate pad pass or padded copy
+- **Convolution / dense family** -- `QConv2D`, `QConv2DPerChannel`, `QDepthwiseConv2D` (per-channel weight scale, TFLite mandate), `QPointwiseConv2D`, `QPointwiseConv2DPerChannel`, `QMaxPool2D`, `QAvgPool2D`, `QGlobalAvgPool2D`, `QDense` -- int8 weights/activations, int32 accumulators, integer requantization between layers via gemmlowp-style `Requantizer<int32, int8>` (Q0.31 multiplier + shift). The convolutions and `QDepthwiseConv2D` take optional `PadTop/PadBottom/PadLeft/PadRight` template parameters for TFLite SAME padding (input zero point), with no separate pad pass or padded copy; `QMaxPool2D` and `QAvgPool2D` take them too, where a padded tap is no tap and a padded average divides by the window's input taps, as TFLite Micro's SAME pooling and ONNX's `count_include_pad=0` do
 - **Composition ops** -- `QAdd` (TFLite ADD semantics, left_shift + 3 multiplier/shift triples), `QMul` (single-Requantizer elementwise multiply), `QConcat2_2D` (channel-axis concat with per-input rescaler), `QPad2D` (constant pad using input zero_point so padded cells decode to true zero)
 - **Normalization** -- `QBatchNorm1D` / `QBatchNorm2D` (per-channel (multiplier, shift, bias) triple), `QLayerNorm1D` (integer mean/variance per row, `qInvSqrtQ30` Newton iteration), `QSoftmax1D` (two-pass int8->int8 softmax via 256-entry int32 exp LUT, output 1/256, zp -128), `QSoftmaxFixedPoint1D` (bit-exact with the TFLite int8 softmax)
 - **Recurrent cells** -- `QLSTMCell` (4 gates, TFLite ordering, int8 or int16 cell state via `TINYMIND_ENABLE_INT16_ACCUM=1`), `QGRUCell` (3 gates, reset-before-multiply), and `QCfCCell` (closed-form continuous-time: backbone trunk + tanh heads + folded-`ts` time-gate + interpolation). Standalone single-step; caller owns time loop and hidden/cell buffers
@@ -1089,7 +1089,7 @@ tinymind/
     qconv2d.hpp                 # Quantized 2D convolution (per-tensor + per-channel)
     qdepthwiseconv2d.hpp        # Quantized depthwise 2D conv (per-channel weight scale, TFLite mandate)
     qpointwiseconv2d.hpp        # Quantized 1x1 pointwise conv (per-tensor + per-channel)
-    qpool2d.hpp                 # QMaxPool2D, QAvgPool2D, QGlobalAvgPool2D
+    qpool2d.hpp                 # QMaxPool2D, QAvgPool2D (both optionally padded), QGlobalAvgPool2D
     qdense.hpp                  # Quantized fully-connected layer
     qactivations.hpp            # Quantized ReLU / ReLU6 + fused-clamp helpers + int8 sigmoid/tanh LUTs
     qadd.hpp                    # QAdd (TFLite ADD semantics)

@@ -233,8 +233,19 @@ def build_model(blob, workdir, tag, edit=None, **kwargs):
         gen = tt.cg.emit_model_header(header, tag, layers, os.path.basename(weights), generator=tt.GENERATOR,
                                       **kwargs)
     src = os.path.join(workdir, f"{tag}_driver.cpp")
+    driver = MODEL_DRIVER.replace("@HEADER@", os.path.basename(header)).replace("@NS@", tag)
+    if gen.blob is not None:
+        # Blob mode: bind the generated blob first, and pass its params.
+        data = ", ".join(str(b) for b in gen.blob.data)
+        driver = driver.replace("int main()\n{\n",
+                                f"static const uint8_t kBlob[] = {{{data}}};\n\nint main()\n{{\n"
+                                f"    static {tag}::ModelParams params;\n"
+                                f"    if ({tag}::bindWeights(kBlob, sizeof(kBlob), params) != "
+                                "tinymind::WeightBlobStatus::Ok) { return 3; }\n", 1)
+        driver = driver.replace(f"{tag}::forward(input,", f"{tag}::forward(params, input,")
+        driver = driver.replace(f"{tag}::forwardLayer(layer, input_copy,", f"{tag}::forwardLayer(layer, params, input_copy,")
     with open(src, "w") as f:
-        f.write(MODEL_DRIVER.replace("@HEADER@", os.path.basename(header)).replace("@NS@", tag))
+        f.write(driver)
     exe = os.path.join(workdir, f"{tag}_driver")
     subprocess.run([GXX, "-std=c++14", "-O1", "-Wall", "-Wextra", "-Werror", "-Wpedantic",
                     "-DTINYMIND_ENABLE_QUANTIZATION=1", "-DTINYMIND_ENABLE_FLOAT=0", "-DTINYMIND_ENABLE_STD=0",
@@ -447,6 +458,23 @@ def global_avgpool_relu():
     y = L.Reshape((4,))(y)
     y = L.Dense(2)(y)
     return tf.keras.Model(x, y)
+
+
+def same_pooling():
+    """TFLite SAME pooling, every split: 3x3 stride 2 over 9 rows (one row
+    before and after) and 11 columns, 2x2 stride 2 over odd sizes (the odd
+    row after), and 3x3 stride 1 average pooling, whose border windows
+    divide by their own tap count."""
+    L = tf.keras.layers
+    x = L.Input((9, 11, 3))
+    y = L.Conv2D(6, 3, padding="same", activation="relu")(x)
+    y = L.MaxPooling2D(3, strides=2, padding="same")(y)
+    y = L.AveragePooling2D(3, strides=1, padding="same")(y)
+    y = L.Conv2D(5, 1)(y)
+    y = L.MaxPooling2D(2, padding="same")(y)
+    y = L.AveragePooling2D((2, 3), strides=(2, 2), padding="same")(y)
+    y = L.Flatten()(y)
+    return tf.keras.Model(x, L.Dense(4)(y))
 
 
 def input_residual():
@@ -700,6 +728,21 @@ class EndToEnd(unittest.TestCase):
         self.assertTrue(lo < hi)
         np.testing.assert_array_equal(got, np.clip(want, lo, hi))
 
+    def test_same_pooling(self):
+        layers, gen = self.check(same_pooling(), 11, ["MAX_POOL_2D", "AVERAGE_POOL_2D"])
+        pools = [l for l in layers if l.op_type in ("MaxPool", "AvgPool2D")]
+        self.assertEqual(len(pools), 4)
+        self.assertTrue(all(any(l.geometry[k] for k in ("PadTop", "PadBottom", "PadLeft", "PadRight"))
+                            for l in pools), "every pool is padded")
+        # Blob mode carries the padded pools too.
+        blob = convert(same_pooling(), seed=11)
+        qs = random_inputs(blob, 16, 11)
+        want = tflm_int8_outputs(blob, qs, False)
+        with tempfile.TemporaryDirectory() as d:
+            exe, _, _ = build_model(blob, d, "sameblob", weights_blob=True)
+            got = run_exe(exe, qs)
+        np.testing.assert_array_equal(got, want)
+
     def test_input_read_twice(self):
         layers, _ = self.check(input_residual(), 10, ["CONV_2D", "ADD", "FULLY_CONNECTED"])
         self.assertEqual([i for i, l in enumerate(layers) if -1 in l.sources], [0, 1])
@@ -863,10 +906,6 @@ class Refusals(unittest.TestCase):
         x = L.Input((6, 6, 2))
         self.refuses(tf.keras.Model(x, L.DepthwiseConv2D(3, depth_multiplier=2)(x)), "depth multiplier")
 
-    def test_padded_pooling(self):
-        L = tf.keras.layers
-        x = L.Input((5, 5, 2))
-        self.refuses(tf.keras.Model(x, L.MaxPooling2D(2, padding="same")(x)), "padded pooling")
 
     def test_unsupported_op(self):
         L = tf.keras.layers
