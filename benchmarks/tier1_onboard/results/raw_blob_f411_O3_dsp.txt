@@ -1,0 +1,8 @@
+img=blob board=f411 level=O3 dsp=1 compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
+size   27608	      4	   2572	  30184	   75e8	build/f411/O3_dsp/blob.elf
+# begin bench
+work=digits_blob_bind med=72502 min=72498 max=72502 stack=0 match=1 
+blob_bytes=4316 params_ram=892 
+work=digits_blob med=176577 min=176577 max=176579 stack=900 match=1 
+stack_baseline=232 static_ram=2576 
+# end bench

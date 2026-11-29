@@ -101,6 +101,7 @@
 #include "qanomaly.hpp"
 #include "qint4.hpp"
 #include "qpalette.hpp"
+#include "qweightblob.hpp"
 #include "qattention1d.hpp"
 #include "qattention_softmax.hpp"
 #include "qcausalattention1d.hpp"
@@ -865,6 +866,37 @@ bool exerciseQuantPipeline()
     int8_t pal_out[2] = {0, 0};
     pal_layer.forward(i4_x, pal_out);
 
+    // Weight blob: a header over a 12-byte payload (one requantizer), checked
+    // and decoded freestanding.
+    uint8_t wb[tinymind::kWeightBlobHeaderSize + 12] = {0};
+    const uint8_t wb_rq[12] = {0x00, 0x00, 0x00, 0x40, 0x02, 0, 0, 0, 0, 0x80, 0x7F, 0};
+    for (std::size_t i = 0; i < 12; ++i)
+    {
+        wb[tinymind::kWeightBlobHeaderSize + i] = wb_rq[i];
+    }
+    const uint32_t wb_fields[4] = {tinymind::kWeightBlobMagic, 0x00200001u, 0x12345678u, 12u};
+    for (std::size_t f = 0; f < 4; ++f)
+    {
+        for (std::size_t b = 0; b < 4; ++b)
+        {
+            wb[4 * f + b] = static_cast<uint8_t>(wb_fields[f] >> (8 * b));
+        }
+    }
+    const uint32_t wb_payload_crc = tinymind::crc32(wb + tinymind::kWeightBlobHeaderSize, 12);
+    for (std::size_t b = 0; b < 4; ++b)
+    {
+        wb[16 + b] = static_cast<uint8_t>(wb_payload_crc >> (8 * b));
+    }
+    const uint32_t wb_header_crc = tinymind::crc32(wb, 28);
+    for (std::size_t b = 0; b < 4; ++b)
+    {
+        wb[28 + b] = static_cast<uint8_t>(wb_header_crc >> (8 * b));
+    }
+    tinymind::Requantizer<int32_t, int8_t> wb_requantizer = {0, 0, 0, 0, 0};
+    const bool wb_ok =
+        tinymind::checkWeightBlob(wb, sizeof(wb), 0x12345678u, 12u, nullptr) == tinymind::WeightBlobStatus::Ok &&
+        tinymind::weight_blob::readRequantizer(wb + tinymind::kWeightBlobHeaderSize, wb_requantizer);
+
     // 16x8: int16 activations, int8 weights, int64 accumulator and requantizer,
     // then a 513-entry int16 activation table.
     static const int8_t w16x8[6] = {-128, 127, 3, -7, 64, 1};
@@ -1084,6 +1116,7 @@ bool exerciseQuantPipeline()
         && valueIsLive(km_score) && valueIsLive(dg_score)
         && valueIsLive(i4_out[0])
         && valueIsLive(pal_out[0])
+        && wb_ok && wb_requantizer.shift == 2
         && valueIsLive(out16x8[1]) && valueIsLive(act16)
         && valueIsLive(attn_out[0])
         && valueIsLive(sm_out[0])

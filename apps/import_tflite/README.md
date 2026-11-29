@@ -168,7 +168,13 @@ palettized int8 (`cpp/qpalette.hpp`), in the layout of TFLite Micro's own
 LUT compression: the model still matches TFLM bit for bit when every output
 channel already takes at most 2^N distinct codes (a weight-clustered
 model), and each channel's codes are clustered by 1-D k-means first when it
-does not. `activation_bits=16` is not available for a TFLite model.
+does not. `weights_blob` (`--weights-blob`, writing `--blob`, `weights.bin` by
+default) generates code that binds every trained value from a weight blob at
+run time (`cpp/qweightblob.hpp`), for weights updated after the firmware
+ships; `--blob-for HASH` writes only the blob of a retrained model for code
+whose `kModelLayoutHash` is `HASH`, and refuses a model of another
+architecture. `--model-version` sets the version in the blob's header.
+`activation_bits=16` is not available for a TFLite model.
 
 ## Tests
 

@@ -4,7 +4,8 @@ Cycles per call, measured on two Cortex-M boards, for what #295 to #300 added:
 
 * the generated digits model of [`examples/onnx_digits_int8`](../../examples/onnx_digits_int8) in its four
   variants: int8 (`model.hpp`), int8 with every weight layer on packed int4 weights (`model_int4.hpp`), with
-  every weight layer on 3-bit palettized weights (`model_palette.hpp`), and int16
+  every weight layer on 3-bit palettized weights (`model_palette.hpp`), the int8 model bound at run time from
+  its weight blob (`model_blob.hpp`, with the bind timed too), and int16
   activations with int8 weights, 16x8 (`model_int16x8.hpp`);
 * a 256-sample log-mel frame with 32 bands (`QLogMelSpectrogram<256, 32>`, pre-emphasis 0.97) and its 13
   MFCCs (`QMfcc<32, 13>`), the configuration of `examples/vibration_anomaly`;
@@ -21,7 +22,7 @@ Cycles per call, measured on two Cortex-M boards, for what #295 to #300 added:
   board code extends SysTick to a 32-bit cycle counter.
 * arm-none-eabi-gcc 13.2.1, `-std=c++14`, at `-O2` and `-O3`. The board support and the ST-LINK selection are
   shared with [`../framework_comparison_f411`](../framework_comparison_f411).
-* One workload group per image (`IMG=int8 | int4 | palette | 16x8 | features`), so that each fits the L031K6's flash.
+* One workload group per image (`IMG=int8 | int4 | palette | blob | 16x8 | features`), so that each fits the L031K6's flash.
   On the F411 the model images also time each layer on its own (`LAYERS=1`, too big for the L031K6): the
   seven layer objects of the generated model, called in `forward()`'s order, each in its own `noinline`
   function, with the final output checked against `forward()`'s.
@@ -59,6 +60,22 @@ Cycles per call; milliseconds at the board's clock in brackets.
 | int4 / int8 | 0.95 | 1.04 | 0.95 | 1.02 | 1.03 | 1.03 |
 | palettized / int8 | 1.01 | 1.11 | 0.99 | 1.16 | 1.09 | 1.04 |
 | 16x8 / int8 | 0.95 | 1.22 | 1.11 | 1.28 | 1.13 | 1.29 |
+
+### Weight blob (`model_blob.hpp`)
+
+The blob image builds without per-layer timing (`LAYERS=0`; its layers are built from `ModelParams` inside
+`forward()`), so its int8 comparison is an int8 image built the same way, whose F411 figures differ by a
+few hundred cycles from the `LAYERS=1` ones above. The blob is the int8 model's, so its outputs hash as the
+int8 image's, and they matched.
+
+| | F411 -O3 scalar | F411 -O3 DSP | F411 -O2 scalar | F411 -O2 DSP | L031 -O3 | L031 -O2 |
+|---|---:|---:|---:|---:|---:|---:|
+| int8, `LAYERS=0` | 476,031 | 165,476 | 482,216 | 182,216 | 755,739 | 788,671 |
+| bound to its blob | 478,564 | 176,577 | 494,606 | 193,573 | 818,154 | 851,486 |
+| blob / int8 | 1.005 | 1.067 | 1.026 | 1.062 | 1.083 | 1.080 |
+| bind (CRCs and decode, 4,316 bytes) | 72,502 | 72,502 | 68,586 | 68,574 | 109,247 | 118,001 |
+
+`ModelParams` is 892 bytes of RAM. The L031 -O3 image is 28,860 bytes of flash, 3.8 KB under the part's 32 KB.
 
 ### Per layer, F411 -O3
 
@@ -126,6 +143,14 @@ The deepest stack each workload adds, above what the harness itself uses at the 
   on the F411 with scalar kernels, 10.5% with the DSP backend and 8.9% on the Cortex-M0+ (`-O3`); at `-O2`
   1.0% faster, 15.9% slower and 4.5% slower. With a bit-at-a-time index reader the dense layer took 40.2k
   cycles with SMLAD. The decoded convolution weights add 528 bytes of stack on the F411 and 544 on the L031.
+* **A weight blob costs a bind once and a few percent per call.** Binding checks the header and payload
+  CRCs (a 16-entry table, four bits per step) and decodes 51 requantizers and every bias into RAM: 0.7 ms on
+  the F411 and 3.4 ms on the L031, once per update. The bound model then reads its parameters at run time
+  instead of folding them: 0.5% slower than int8 with scalar kernels on the F411, 6.7% with SMLAD and 8.3% on
+  the Cortex-M0+. Inlined at every field, the decoders made the L031's `bindWeights` 2.3 KB and the -O3
+  image overflowed the 32 KB flash by 688 bytes; out of line, the image is 28,860 bytes. `QAdd` keeps its
+  out-of-line reference loop in the blob image (1.5 KB on the Cortex-M0+), which the int8 image's constants
+  let the compiler drop.
 * **16x8 costs 22% on the F411 with the DSP backend, 13% on the Cortex-M0+, and nothing on the F411 without
   it** (5% less than scalar int8: the 16x8 c2_conv, 346k cycles, beats the scalar int8 one, 381k). At #300
   these were 3.28 times, 58% and 17%. #303 added an SMLAD kernel for the int16 x int8 dot product (zero

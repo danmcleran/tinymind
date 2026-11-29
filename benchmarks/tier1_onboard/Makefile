@@ -4,7 +4,7 @@
 # learning step. Shares the board support and the ST-LINK selection of
 # ../framework_comparison_f411. See README.md.
 #
-# One workload group per image (IMG=int8 | int4 | palette | 16x8 | features), so each
+# One workload group per image (IMG=int8 | int4 | palette | blob | 16x8 | features), so each
 # fits the L031K6's 32 KB of flash:
 #
 #   make IMG=int8                build build/<BOARD>/<LEVEL>/<IMG>.elf
@@ -41,12 +41,14 @@ else ifeq ($(IMG),int4)
   WORK = WORK_INT4
 else ifeq ($(IMG),palette)
   WORK = WORK_PALETTE
+else ifeq ($(IMG),blob)
+  WORK = WORK_BLOB
 else ifeq ($(IMG),16x8)
   WORK = WORK_16X8
 else ifeq ($(IMG),features)
   WORK = WORK_FEATURES
 else
-  $(error IMG must be int8, int4, palette, 16x8 or features)
+  $(error IMG must be int8, int4, palette, blob, 16x8 or features)
 endif
 
 # DSP=1 (F411 only) turns on the Arm DSP backend (SMLAD dot products),
@@ -67,7 +69,11 @@ endif
 # LAYERS=1 also times each layer of the digits models on its own. The extra
 # copies of the layers do not fit the L031K6's flash, so it defaults on for
 # the F411 only.
-ifeq ($(BOARD),f411)
+# The blob image's layers are built from ModelParams inside forward(), so it
+# has no layer objects to time one by one.
+ifeq ($(BOARD)$(IMG),f411blob)
+  LAYERS ?= 0
+else ifeq ($(BOARD),f411)
   LAYERS ?= 1
 else
   LAYERS ?= 0
@@ -102,8 +108,8 @@ build/gen_tables: gen_tables.cpp tier1_common.hpp $(TM_HDRS)
 	$(HOST_CXX) -std=c++14 -O2 -Wall -Wextra -Werror $(TM_INC) -DTINYMIND_ENABLE_FLOAT=1 -DTINYMIND_ENABLE_STD=1 \
 	    -I. gen_tables.cpp -o $@
 
-build/tables.h: build/gen_tables $(TM)/examples/optical_digits/optdigits.tes
-	./build/gen_tables $(TM)/examples/optical_digits/optdigits.tes $@
+build/tables.h: build/gen_tables $(TM)/examples/optical_digits/optdigits.tes $(DIGITS)/models/digits_int8.bin
+	./build/gen_tables $(TM)/examples/optical_digits/optdigits.tes $@ $(DIGITS)/models/digits_int8.bin
 
 $(B)/$(IMG).elf: tier1_bench.cpp tier1_common.hpp build/tables.h $(BOARD_SRC) $(TM_HDRS) Makefile
 	@mkdir -p $(@D)
@@ -132,7 +138,7 @@ run: $(B)/$(IMG).elf
 	@cp $(B)/$(IMG).txt $(RAW)
 
 all-run:
-	@for img in int8 int4 palette 16x8 features; do $(MAKE) --no-print-directory IMG=$$img DSP=$(DSP) run || exit 1; done
+	@for img in int8 int4 palette blob 16x8 features; do $(MAKE) --no-print-directory IMG=$$img DSP=$(DSP) run || exit 1; done
 
 clean:
 	rm -rf build

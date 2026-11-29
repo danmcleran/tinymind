@@ -610,6 +610,7 @@ class GeneratedModel:
     weight_bytes: int = 0      # int8 / int4 weight bytes the layers read
     int4_layers: list = field(default_factory=list)
     palette_layers: dict = field(default_factory=dict)   # layer index -> Palette
+    blob: Optional["WeightsBlob"] = None   # weights_blob=True: these records' blob
     stream: Optional["StreamPlan"] = None   # set for a streaming model
 
 
@@ -896,12 +897,360 @@ def _emit_layer_16x8(p: list, body: list, layer, nm: str, k: str, src: str, dst:
     raise ValueError(f"{layer.name}: no 16x8 code generation for {op}")
 
 
+# ----------------------------------------------------------------------------
+# Weight blobs: every trained constant in one byte image (cpp/qweightblob.hpp).
+# ----------------------------------------------------------------------------
+
+WEIGHT_BLOB_MAGIC = 0x42574D54          # "TMWB"
+WEIGHT_BLOB_FORMAT_VERSION = 1
+WEIGHT_BLOB_HEADER_SIZE = 32
+INT32_MIN, INT32_MAX = -(1 << 31), (1 << 31) - 1
+
+# Bytes per element of each field kind, and its ModelParams member.
+#   i8v / u8v  int8 / uint8 array, read in place from the blob
+#   i32a       int32 array, decoded into RAM
+#   rqa / rq   Requantizer<int32_t, int8_t> array / one, decoded and checked
+#   i32 / i8   int32 / int8 scalar (four bytes), decoded and range-checked
+#   f32        float, IEEE 754 bits
+_BLOB_ELEMENT_BYTES = {"i8v": 1, "u8v": 1, "i32a": 4, "rqa": 12, "rq": 12, "i32": 4, "i8": 4, "f32": 4}
+
+
+@dataclass
+class BlobField:
+    name: str
+    kind: str
+    count: int
+    values: object
+    lo: int = INT32_MIN
+    hi: int = INT32_MAX
+
+
+@dataclass
+class BlobLayer:
+    typedef: Optional[str]   # "typedef ... X_type;" or None
+    fields: list             # BlobField, in blob order
+    code: str                # forward code; @SRC@, @SRCB@ and @DST@ stand for the buffers
+    weight_bytes: int = 0    # weight (or palette) bytes, as kModelWeightBytes counts them
+
+
+def _rq_tuple(m, s, zp, qmin=-128, qmax=127) -> tuple:
+    return (int(m), int(s), int(zp), int(qmin), int(qmax))
+
+
+def _blob_layers(layers, palette_bits: Optional[int] = None, palette_per_channel: bool = True) -> list:
+    """The ModelParams fields and forward code of each record, for a model
+    whose trained values all live in a weight blob. The field list (kinds and
+    counts, not names or values) is the architecture the blob's layout hash
+    covers; emit_model_header(weights_blob=True) and weights_blob() both
+    build it here, so a header and a blob agree by construction."""
+    import numpy as np
+    out = []
+    for layer in layers:
+        nm = ti.sanitize(layer.name)
+        g = layer.geometry
+        op = layer.op_type
+        P = f"params.{nm}_"
+        fields: list = []
+        typedef = None
+        wbytes = 0
+
+        def rq_values(count):
+            if layer.per_channel:
+                return [_rq_tuple(m, s, layer.output_zp, layer.act_min, layer.act_max)
+                        for m, s in zip(layer.multipliers, layer.shifts)]
+            return [_rq_tuple(layer.multipliers[0], layer.shifts[0], layer.output_zp,
+                              layer.act_min, layer.act_max)] * count
+
+        if op in ("Conv", "Dense", "DepthwiseConv", "AveragePool"):
+            palette_here = palette_bits is not None and op in ("Conv", "Dense", "DepthwiseConv")
+            bias = "nullptr"
+            if palette_here:
+                stride = 1 << palette_bits
+                pal = palettize_int8(layer.weight, palette_bits, palette_per_channel)
+                packed = pack_palette_indices(pal.indices.reshape(-1).tolist(), palette_bits)
+                tables = [list(t) + [0] * (stride - len(t)) for t in pal.tables]
+                values = [v for t in tables for v in t]
+                fields.append(BlobField(f"{nm}_indices", "u8v", len(packed), packed))
+                fields.append(BlobField(f"{nm}_values", "i8v", len(values), values))
+                weights = f"{{{P}indices, {P}values}}"
+                wbytes = len(packed) + len(values)
+            else:
+                w = [int(v) for v in np.asarray(layer.weight).reshape(-1)]
+                fields.append(BlobField(f"{nm}_weights", "i8v", len(w), w))
+                weights = f"{P}weights"
+                wbytes = len(w)
+            if layer.bias is not None:
+                b = [int(v) for v in np.asarray(layer.bias).reshape(-1)]
+                fields.append(BlobField(f"{nm}_biases", "i32a", len(b), b))
+                bias = f"{P}biases"
+            fields.append(BlobField(f"{nm}_input_zp", "i8", 1, int(layer.input_zp)))
+            outs = g["NumOutputs"] if op == "Dense" else g["NumFilters"]
+            pointwise = (op == "Conv" and _is_pointwise(layer)) or (op == "Dense" and layer.per_channel)
+            one_rq = not palette_here and not layer.per_channel and op in ("Conv", "Dense")
+            if one_rq:
+                fields.append(BlobField(f"{nm}_requantizer", "rq", 1, rq_values(1)))
+                rq = f"{P}requantizer"
+            else:
+                fields.append(BlobField(f"{nm}_requantizers", "rqa", outs, rq_values(outs)))
+                rq = f"{P}requantizers"
+            if palette_here:
+                tail = f"{palette_bits}, {'true' if palette_per_channel else 'false'}, {1 << palette_bits}"
+                if op == "Dense":
+                    typedef = (f"typedef tinymind::QDensePalettized<int8_t, int32_t, int8_t, {g['NumInputs']}, "
+                               f"{g['NumOutputs']}, {tail}> {nm}_type;")
+                elif op == "Conv":
+                    typedef = (f"typedef tinymind::QConv2DPalettized<int8_t, int32_t, int8_t, {g['InputHeight']}, "
+                               f"{g['InputWidth']}, {g['InputChannels']}, {g['KernelHeight']}, {g['KernelWidth']}, "
+                               f"{g['StrideH']}, {g['StrideW']}, {g['NumFilters']}, "
+                               f"{g['PadTop']}, {g['PadBottom']}, {g['PadLeft']}, {g['PadRight']}, {tail}> {nm}_type;")
+                else:
+                    typedef = (f"typedef tinymind::QDepthwiseConv2DPalettized<int8_t, int32_t, int8_t, "
+                               f"{g['InputHeight']}, {g['InputWidth']}, {g['InputChannels']}, {g['KernelHeight']}, "
+                               f"{g['KernelWidth']}, {g['StrideH']}, {g['StrideW']}, "
+                               f"{g['PadTop']}, {g['PadBottom']}, {g['PadLeft']}, {g['PadRight']}, {tail}> {nm}_type;")
+            elif pointwise:
+                if op == "Dense":
+                    dims = f"1, 1, {g['NumInputs']}, {g['NumOutputs']}"
+                else:
+                    dims = f"{g['InputHeight']}, {g['InputWidth']}, {g['InputChannels']}, {g['NumFilters']}"
+                kind = "QPointwiseConv2DPerChannel" if layer.per_channel else "QPointwiseConv2D"
+                typedef = f"typedef tinymind::{kind}<int8_t, int8_t, int32_t, int8_t, {dims}> {nm}_type;"
+            elif op == "Conv":
+                dims = (f"{g['InputHeight']}, {g['InputWidth']}, {g['InputChannels']}, {g['KernelHeight']}, "
+                        f"{g['KernelWidth']}, {g['StrideH']}, {g['StrideW']}, {g['NumFilters']}, "
+                        f"{g['PadTop']}, {g['PadBottom']}, {g['PadLeft']}, {g['PadRight']}")
+                kind = "QConv2DPerChannel" if layer.per_channel else "QConv2D"
+                typedef = f"typedef tinymind::{kind}<int8_t, int8_t, int32_t, int8_t, {dims}> {nm}_type;"
+            elif op == "Dense":
+                typedef = (f"typedef tinymind::QDense<int8_t, int8_t, int32_t, int8_t, "
+                           f"{g['NumInputs']}, {g['NumOutputs']}> {nm}_type;")
+            else:
+                dims = (f"{g['InputHeight']}, {g['InputWidth']}, {g['InputChannels']}, {g['KernelHeight']}, "
+                        f"{g['KernelWidth']}, {g['StrideH']}, {g['StrideW']}, "
+                        f"{g['PadTop']}, {g['PadBottom']}, {g['PadLeft']}, {g['PadRight']}")
+                typedef = f"typedef tinymind::QDepthwiseConv2D<int8_t, int8_t, int32_t, int8_t, {dims}> {nm}_type;"
+            code = (f"        {{\n            const model_detail::{nm}_type layer = {{{weights}, {bias}, "
+                    f"{P}input_zp, {rq}}};\n            layer.forward(@SRC@, @DST@);\n        }}\n")
+        elif op == "MaxPool":
+            typedef = (f"typedef tinymind::QMaxPool2D<int8_t, {g['InputHeight']}, {g['InputWidth']}, "
+                       f"{g['InputChannels']}, {g['KernelHeight']}, {g['KernelWidth']}, {g['StrideH']}, "
+                       f"{g['StrideW']}> {nm}_type;")
+            code = (f"        {{\n            const model_detail::{nm}_type layer = {{}};\n"
+                    f"            layer.forward(@SRC@, @DST@);\n        }}\n")
+        elif op == "AvgPool2D":
+            if g["KernelHeight"] == g["InputHeight"] and g["KernelWidth"] == g["InputWidth"]:
+                typedef = (f"typedef tinymind::QGlobalAvgPool2D<int8_t, int32_t, {g['InputHeight']}, "
+                           f"{g['InputWidth']}, {g['InputChannels']}> {nm}_type;")
+            else:
+                typedef = (f"typedef tinymind::QAvgPool2D<int8_t, int32_t, {g['InputHeight']}, {g['InputWidth']}, "
+                           f"{g['InputChannels']}, {g['KernelHeight']}, {g['KernelWidth']}, {g['StrideH']}, "
+                           f"{g['StrideW']}> {nm}_type;")
+            fields.append(BlobField(f"{nm}_qmin", "i8", 1, int(layer.act_min)))
+            fields.append(BlobField(f"{nm}_qmax", "i8", 1, int(layer.act_max)))
+            code = (f"        {{\n            const model_detail::{nm}_type layer = {{{P}qmin, {P}qmax}};\n"
+                    f"            layer.forward(@SRC@, @DST@);\n        }}\n")
+        elif op == "Mean":
+            area = g["InputHeight"] * g["InputWidth"]
+            ch = g["InputChannels"]
+            fields.append(BlobField(f"{nm}_input_zp", "i8", 1, int(layer.input_zp)))
+            fields.append(BlobField(f"{nm}_requantizer", "rq", 1,
+                                    [_rq_tuple(layer.multipliers[0], layer.shifts[0], layer.output_zp,
+                                               layer.act_min, layer.act_max)]))
+            code = (f"        for (std::size_t c = 0; c < {ch}; ++c)\n        {{\n"
+                    f"            int32_t sum = 0;\n"
+                    f"            for (std::size_t j = 0; j < {area}; ++j)\n            {{\n"
+                    f"                sum += static_cast<int32_t>(@SRC@[j * {ch} + c]) - {P}input_zp;\n"
+                    f"            }}\n"
+                    f"            @DST@[c] = {P}requantizer.apply(sum);\n"
+                    f"        }}\n")
+        elif op == "Add":
+            a = qadd_params(layer.input_scale, layer.input_b_scale, layer.output_scale)
+            fields.append(BlobField(f"{nm}_a_zp", "i8", 1, int(layer.input_zp)))
+            fields.append(BlobField(f"{nm}_b_zp", "i8", 1, int(layer.input_b_zp)))
+            fields.append(BlobField(f"{nm}_left_shift", "i32", 1, int(a["left_shift"]), 0, 22))
+            fields.append(BlobField(f"{nm}_a_multiplier", "i32", 1, int(a["input_a_multiplier"]), 0, INT32_MAX))
+            fields.append(BlobField(f"{nm}_a_shift", "i32", 1, int(a["input_a_shift"]), -31, 31))
+            fields.append(BlobField(f"{nm}_b_multiplier", "i32", 1, int(a["input_b_multiplier"]), 0, INT32_MAX))
+            fields.append(BlobField(f"{nm}_b_shift", "i32", 1, int(a["input_b_shift"]), -31, 31))
+            fields.append(BlobField(f"{nm}_requantizer", "rq", 1,
+                                    [_rq_tuple(a["output_multiplier"], a["output_shift"], layer.output_zp,
+                                               layer.act_min, layer.act_max)]))
+            typedef = f"typedef tinymind::QAdd<int8_t, int8_t, int8_t, @SIZE@> {nm}_type;"
+            code = (f"        {{\n            const model_detail::{nm}_type layer = {{{P}a_zp, {P}b_zp, "
+                    f"{P}left_shift, {P}a_multiplier, {P}a_shift, {P}b_multiplier, {P}b_shift, "
+                    f"{P}requantizer}};\n            layer.forward(@SRC@, @SRCB@, @DST@);\n        }}\n")
+        elif op == "Softmax":
+            mult, left, diff = softmax_params(layer.input_scale, layer.beta)
+            fields.append(BlobField(f"{nm}_multiplier", "i32", 1, int(mult), 0, INT32_MAX))
+            fields.append(BlobField(f"{nm}_left_shift", "i32", 1, int(left), 0, 31))
+            fields.append(BlobField(f"{nm}_diff_min", "i32", 1, int(diff), INT32_MIN, 0))
+            typedef = f"typedef tinymind::QSoftmaxFixedPoint1D<1, @SIZE@> {nm}_type;"
+            code = (f"        {{\n            const model_detail::{nm}_type layer = {{{P}multiplier, "
+                    f"{P}left_shift, {P}diff_min}};\n            layer.forward(@SRC@, @DST@);\n        }}\n")
+        elif op in ("Sigmoid", "Tanh"):
+            if layer.lut is not None:
+                lut = [int(v) for v in layer.lut]
+                if len(lut) != 256 or any(v < -128 or v > 127 for v in lut):
+                    raise ValueError(f"{layer.name}: a lookup table needs 256 int8 entries")
+            else:
+                lut = activation_lut(op, layer.input_scale, layer.input_zp, layer.output_scale, layer.output_zp)
+            fields.append(BlobField(f"{nm}_lut", "i8v", 256, lut))
+            code = (f"        for (std::size_t j = 0; j < @SIZE@; ++j)\n        {{\n"
+                    f"            @DST@[j] = tinymind::qApplyLUT(@SRC@[j], {P}lut);\n        }}\n")
+        elif op == "Relu":
+            fields.append(BlobField(f"{nm}_output_zp", "i8", 1, int(layer.output_zp)))
+            code = (f"        for (std::size_t j = 0; j < @SIZE@; ++j)\n        {{\n"
+                    f"            @DST@[j] = tinymind::qrelu<int8_t>(@SRC@[j], {P}output_zp);\n        }}\n")
+        else:
+            raise ValueError(f"{layer.name}: no weight-blob code generation for {op}")
+        out.append(BlobLayer(typedef=typedef, fields=fields, code=code, weight_bytes=wbytes))
+    return out
+
+
+def _blob_model_fields(layers) -> list:
+    """The model's input and output grids, which a retrained model may move."""
+    out_layer = layers[-1]
+    if out_layer.op_type == "Softmax":
+        out_scale, out_zp = SOFTMAX_OUTPUT_SCALE, SOFTMAX_OUTPUT_ZERO_POINT
+    else:
+        out_scale, out_zp = out_layer.output_scale, out_layer.output_zp
+    first = next(l for l in layers if -1 in l.sources)
+    return [BlobField("input_scale", "f32", 1, _f32(first.input_scale)),
+            BlobField("input_zero_point", "i32", 1, int(first.input_zp), -128, 127),
+            BlobField("output_scale", "f32", 1, _f32(out_scale)),
+            BlobField("output_zero_point", "i32", 1, int(out_zp), -128, 127)]
+
+
+def _blob_offsets(fields) -> tuple:
+    """Each field's offset in the payload (each at a multiple of 4) and the
+    payload size."""
+    offsets, at = [], 0
+    for f in fields:
+        offsets.append(at)
+        at += _BLOB_ELEMENT_BYTES[f.kind] * f.count
+        at = (at + 3) & ~3
+    return offsets, at
+
+
+def _blob_layout_hash(layers, blob_layers, model_fields) -> int:
+    """FNV-1a over the architecture: each layer's kind and C++ type, and the
+    kind and count of every field. Not the names or the values, so a model
+    retrained (and re-exported, whatever its node names) with the same
+    architecture binds into the same code."""
+    parts = [f"tinymind-weight-blob-{WEIGHT_BLOB_FORMAT_VERSION}"]
+    parts += [f"{f.kind}/{f.count}" for f in model_fields]
+    for layer, bl in zip(layers, blob_layers):
+        typedef = (bl.typedef or "").replace(f"{ti.sanitize(layer.name)}_type", "T")
+        parts.append(f"{layer.op_type}|{typedef}|{tuple(layer.sources)}|"
+                     + ";".join(f"{f.kind}/{f.count}" for f in bl.fields))
+    h = 0x811C9DC5
+    for byte in "\n".join(parts).encode():
+        h = ((h ^ byte) * 0x01000193) & 0xFFFFFFFF
+    return h
+
+
+def _pack_field(f: BlobField) -> bytes:
+    import struct
+    vals = f.values if isinstance(f.values, (list, tuple)) else [f.values]
+    if f.kind == "i8v":
+        if any(not -128 <= int(v) <= 127 for v in vals):
+            raise ValueError(f"{f.name}: an int8 array value is out of range")
+        return bytes((int(v) & 0xFF) for v in vals)
+    if f.kind == "u8v":
+        return bytes(int(v) for v in vals)
+    if f.kind == "i32a":
+        return b"".join(struct.pack("<i", int(v)) for v in vals)
+    if f.kind in ("rq", "rqa"):
+        out = []
+        for m, sh, zp, qmin, qmax in vals:
+            if m < 0 or not -31 <= sh <= 31 or qmin > qmax:
+                raise ValueError(f"{f.name}: a requantizer bindWeights would refuse")
+            out.append(struct.pack("<iibbbx", m, sh, zp, qmin, qmax))
+        return b"".join(out)
+    if f.kind in ("i32", "i8"):
+        v = int(vals[0])
+        lo, hi = (-128, 127) if f.kind == "i8" else (f.lo, f.hi)
+        if not lo <= v <= hi:
+            raise ValueError(f"{f.name}: {v} is outside [{lo}, {hi}]")
+        return struct.pack("<i", v)
+    if f.kind == "f32":
+        return struct.pack("<f", float(vals[0]))
+    raise ValueError(f"{f.name}: unknown field kind {f.kind}")
+
+
+@dataclass
+class WeightsBlob:
+    data: bytes          # header + payload, ready to write or flash
+    layout_hash: int
+    payload_size: int
+    model_version: int
+
+
+def weights_blob(layers, palette_bits: Optional[int] = None, palette_per_channel: bool = True,
+                 model_version: int = 0, layout_hash: Optional[int] = None) -> WeightsBlob:
+    """The weight blob for these records: what a model.hpp generated with
+    weights_blob=True (and the same palette options) binds. layout_hash, when
+    given (a GeneratedModel's, or the kModelLayoutHash of the code on the
+    device), must match these records' architecture, so that a retrained
+    model's blob is checked against the code it is meant for before it is
+    shipped. CRC-32 is zlib's."""
+    import zlib
+    blob_layers = _blob_layers(layers, palette_bits, palette_per_channel)
+    model_fields = _blob_model_fields(layers)
+    fields = model_fields + [f for bl in blob_layers for f in bl.fields]
+    offsets, size = _blob_offsets(fields)
+    payload = bytearray(size)
+    for f, off in zip(fields, offsets):
+        b = _pack_field(f)
+        payload[off:off + len(b)] = b
+    h = _blob_layout_hash(layers, blob_layers, model_fields)
+    if layout_hash is not None and layout_hash != h:
+        raise ValueError(f"layout hash {h:#010x} differs from the code's {layout_hash:#010x}: "
+                         "these records are a different architecture (or palette options)")
+    import struct
+    head = struct.pack("<IHHIIIII", WEIGHT_BLOB_MAGIC, WEIGHT_BLOB_FORMAT_VERSION, WEIGHT_BLOB_HEADER_SIZE,
+                       h, size, zlib.crc32(bytes(payload)), model_version & 0xFFFFFFFF, 0)
+    head += struct.pack("<I", zlib.crc32(head))
+    return WeightsBlob(data=head + bytes(payload), layout_hash=h, payload_size=size, model_version=model_version)
+
+
+def weights_blob_for(layers, palette_bits, palette_per_channel):
+    return weights_blob(layers, palette_bits, palette_per_channel)
+
+
+_BLOB_MEMBER = {"i8v": "const int8_t* {n};", "u8v": "const uint8_t* {n};", "i32a": "int32_t {n}[{c}];",
+                "rqa": "tinymind::Requantizer<int32_t, int8_t> {n}[{c}];",
+                "rq": "tinymind::Requantizer<int32_t, int8_t> {n};", "i32": "int32_t {n};", "i8": "int8_t {n};",
+                "f32": "float {n};"}
+
+
+def _blob_bind_line(f: BlobField, off: int) -> str:
+    at = f"payload + {off}"
+    if f.kind == "i8v":
+        return f"        params.{f.name} = reinterpret_cast<const int8_t*>({at});\n"
+    if f.kind == "u8v":
+        return f"        params.{f.name} = {at};\n"
+    if f.kind == "i32a":
+        return f"        tinymind::weight_blob::readInt32s({at}, {f.count}, params.{f.name});\n"
+    if f.kind == "rqa":
+        return f"        ok = tinymind::weight_blob::readRequantizers({at}, {f.count}, params.{f.name}) && ok;\n"
+    if f.kind == "rq":
+        return f"        ok = tinymind::weight_blob::readRequantizer({at}, params.{f.name}) && ok;\n"
+    if f.kind == "i32":
+        lo = "INT32_MIN" if f.lo == INT32_MIN else str(f.lo)
+        hi = "INT32_MAX" if f.hi == INT32_MAX else str(f.hi)
+        return f"        ok = tinymind::weight_blob::readInt32({at}, {lo}, {hi}, params.{f.name}) && ok;\n"
+    if f.kind == "i8":
+        return f"        ok = tinymind::weight_blob::readInt8({at}, params.{f.name}) && ok;\n"
+    return f"        tinymind::weight_blob::readFloat({at}, params.{f.name});\n"
+
+
 def emit_model_header(path: str, namespace: str, layers, weights_header: str,
                       alignment: int = 4, in_place: bool = True, int4_dense: bool = False,
                       nested_namespace: Optional[str] = None, activation_bits: int = 8,
                       int4_conv: bool = False, generator: str = "tinymind_import_onnx",
                       streaming: bool = False, palette_bits: Optional[int] = None,
-                      palette_per_channel: bool = True) -> GeneratedModel:
+                      palette_per_channel: bool = True, weights_blob: bool = False) -> GeneratedModel:
     """Write model.hpp for parsed records whose constants weights_header
     (written by emit_weights_header with the same namespace) holds.
 
@@ -918,6 +1267,15 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
     tables in model.hpp. The scales, biases and requantizers stay the int8
     model's, so a model whose weights already take that few values per
     channel computes exactly what the int8 model computes.
+    weights_blob: keep no trained value in model.hpp. Every one (weights,
+    biases, requantizers, zero points, the add and softmax parameters,
+    activation tables, the model's input and output grids) is a ModelParams
+    member that the generated bindWeights() fills from a weight blob
+    (cpp/qweightblob.hpp; weights_blob() writes one, and the returned
+    GeneratedModel's blob holds these records'). forward() and
+    forwardLayer() then take the ModelParams first. weights_header is not
+    included. A blob from a retrained model with the same architecture binds
+    into the same code; one from a different architecture is refused.
     nested_namespace: put the model inside namespace::nested_namespace, so
     several generated variants can share one weights header.
     activation_bits: 16 runs the model with int16 activations and its int8
@@ -943,6 +1301,9 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
     elem = 2 if wide else 1
     if wide and (int4_dense or int4_conv):
         raise ValueError("int4 layers take int8 activations; int4_dense and int4_conv need activation_bits=8")
+    if weights_blob and (wide or int4_dense or int4_conv or streaming):
+        raise ValueError("weights_blob covers int8 activations with int8 or palettized weights; it excludes "
+                         "activation_bits=16, int4_dense, int4_conv and streaming")
     if palette_bits is not None:
         if not 1 <= palette_bits <= 7:
             raise ValueError(f"palette_bits must be 1 to 7, not {palette_bits}")
@@ -1028,13 +1389,18 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
         includes.append("qint4.hpp")
     if palette_bits is not None and ({"Dense", "Conv", "DepthwiseConv"} & set(ops)):
         includes.append("qpalette.hpp")
+    if weights_blob:
+        includes.append("qweightblob.hpp")
 
     p: list[str] = []
     p.append(ti.copyright_block(f"{generator} (model code generation)"))
     p.append("\n#pragma once\n\n#include <cstddef>\n#include <cstdint>\n\n")
     for hdr in includes:
         p.append(f'#include "{hdr}"\n')
-    p.append(f'#include "{weights_header}"\n\n')
+    if weights_blob:
+        p.append("\n")
+    else:
+        p.append(f'#include "{weights_header}"\n\n')
     p.append("#if !TINYMIND_ENABLE_QUANTIZATION\n"
              "#error \"a generated tinymind model needs TINYMIND_ENABLE_QUANTIZATION=1\"\n"
              "#endif\n\n")
@@ -1050,10 +1416,14 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
     p.append(f"    constexpr std::size_t kModelOutputSize     = {sizes[last]};\n")
     p.append(f"    constexpr std::size_t kModelArenaSize      = {plan.arena_size};\n")
     p.append(f"    constexpr std::size_t kModelArenaAlignment = {alignment};\n")
-    p.append(f"    constexpr float   kModelInputScale      = {_f32(in_scale)!r}f;\n")
-    p.append(f"    constexpr int32_t kModelInputZeroPoint  = {in_zp};\n")
-    p.append(f"    constexpr float   kModelOutputScale     = {_f32(out_scale)!r}f;\n")
-    p.append(f"    constexpr int32_t kModelOutputZeroPoint = {out_zp};\n\n")
+    if weights_blob:
+        p.append("    // The input and output grids are the bound blob's: ModelParams::input_scale,\n"
+                 "    // input_zero_point, output_scale and output_zero_point.\n\n")
+    else:
+        p.append(f"    constexpr float   kModelInputScale      = {_f32(in_scale)!r}f;\n")
+        p.append(f"    constexpr int32_t kModelInputZeroPoint  = {in_zp};\n")
+        p.append(f"    constexpr float   kModelOutputScale     = {_f32(out_scale)!r}f;\n")
+        p.append(f"    constexpr int32_t kModelOutputZeroPoint = {out_zp};\n\n")
 
     p.append(f"    // Memory plan: {len(plan.buffers)} arena buffers in {plan.arena_size} bytes "
              f"(unshared: {plan.unshared_size}; busiest layer: {plan.lower_bound}).\n")
@@ -1079,10 +1449,11 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
     grids = [grid(i) for i in range(len(layers))]
     p.append(f"    constexpr std::size_t kModelLayerOutputSize[{len(layers)}] = "
              f"{{{', '.join(str(sizes[i]) for i in range(len(layers)))}}};\n")
-    p.append(f"    constexpr float kModelLayerOutputScale[{len(layers)}] = "
-             f"{{{', '.join(f'{_f32(sc)!r}f' for sc, _ in grids)}}};\n")
-    p.append(f"    constexpr int32_t kModelLayerOutputZeroPoint[{len(layers)}] = "
-             f"{{{', '.join(str(int(zp)) for _, zp in grids)}}};\n")
+    if not weights_blob:
+        p.append(f"    constexpr float kModelLayerOutputScale[{len(layers)}] = "
+                 f"{{{', '.join(f'{_f32(sc)!r}f' for sc, _ in grids)}}};\n")
+        p.append(f"    constexpr int32_t kModelLayerOutputZeroPoint[{len(layers)}] = "
+                 f"{{{', '.join(str(int(zp)) for _, zp in grids)}}};\n")
     input_last = max(i for i, l in enumerate(layers) if -1 in l.sources)
     p.append(f"    constexpr std::size_t kModelInputLastReader = {input_last}; "
              "// the last layer that reads the input\n")
@@ -1114,6 +1485,7 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
     weight_bytes = 0
     int4_records: dict = {}
     palette_records: dict = {}
+    blob_layers = _blob_layers(layers, palette_bits, palette_per_channel) if weights_blob else None
 
     def ptr(j: int, reader: Optional[int] = None) -> str:
         """Where tensor j lives; for a streaming model, the frames of it that
@@ -1146,6 +1518,20 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
 
         if wide:
             weight_bytes += _emit_layer_16x8(p, body, layer, nm, k, src, dst, n, ptr)
+            continue
+        if weights_blob:
+            bl = blob_layers[i]
+            if bl.typedef is not None:
+                p.append(f"        {bl.typedef.replace('@SIZE@', str(n))}\n")
+                size_name = ("OutputLength" if bl.typedef.startswith(("typedef tinymind::QDense<",
+                                                                      "typedef tinymind::QDensePalettized<"))
+                             else "OutputSize")
+                if layer.op_type not in ("Add", "Softmax"):
+                    p.append(f"        static_assert({nm}_type::{size_name} == {n}, \"{nm}: output size\");\n")
+            srcb = ptr(layer.sources[1], i) if len(layer.sources) > 1 else ""
+            body.append(bl.code.replace("@SRCB@", srcb).replace("@SRC@", src).replace("@DST@", dst)
+                        .replace("@SIZE@", str(n)))
+            weight_bytes += bl.weight_bytes
             continue
 
         def rq_array(count: int) -> None:
@@ -1372,6 +1758,46 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
             raise ValueError(f"{layer.name}: no code generation for {layer.op_type}")
 
     p.append("    } // namespace model_detail\n\n")
+    blob = None
+    if weights_blob:
+        model_fields = _blob_model_fields(layers)
+        fields = model_fields + [f for bl in blob_layers for f in bl.fields]
+        offsets, payload_size = _blob_offsets(fields)
+        layout_hash = _blob_layout_hash(layers, blob_layers, model_fields)
+        blob = weights_blob_bytes = weights_blob_for(layers, palette_bits, palette_per_channel)
+        assert weights_blob_bytes.layout_hash == layout_hash and weights_blob_bytes.payload_size == payload_size
+        p.append("    /**\n"
+                 "     * Every trained value of the model, filled by bindWeights() from a weight\n"
+                 "     * blob: the int8 and uint8 arrays point into the blob, which must stay\n"
+                 "     * where it is for as long as these params are used; the rest are copies.\n"
+                 "     */\n")
+        p.append("    struct ModelParams\n    {\n")
+        for f in fields:
+            p.append("        " + _BLOB_MEMBER[f.kind].format(n=f.name, c=f.count) + "\n")
+        p.append("    };\n\n")
+        p.append(f"    constexpr uint32_t kModelLayoutHash = 0x{layout_hash:08X}u;\n")
+        p.append(f"    constexpr uint32_t kModelBlobPayloadSize = {payload_size};\n")
+        p.append(f"    constexpr std::size_t kModelBlobSize = tinymind::kWeightBlobHeaderSize + {payload_size};\n\n")
+        p.append("    /**\n"
+                 "     * Check a weight blob (size bytes at blob) and fill params from it. Anything\n"
+                 "     * but WeightBlobStatus::Ok leaves params unusable: keep the previous params\n"
+                 "     * (a second ModelParams) to fall back to. header, when not nullptr, receives\n"
+                 "     * the blob's model version and CRC.\n"
+                 "     */\n")
+        p.append("    inline tinymind::WeightBlobStatus bindWeights(const uint8_t* blob, std::size_t size, "
+                 "ModelParams& params,\n"
+                 "                                                  tinymind::WeightBlobHeader* header = nullptr)\n"
+                 "    {\n"
+                 "        const tinymind::WeightBlobStatus status =\n"
+                 "            tinymind::checkWeightBlob(blob, size, kModelLayoutHash, kModelBlobPayloadSize, header);\n"
+                 "        if (status != tinymind::WeightBlobStatus::Ok)\n        {\n"
+                 "            return status;\n        }\n"
+                 "        const uint8_t* const payload = blob + tinymind::kWeightBlobHeaderSize;\n"
+                 "        bool ok = true;\n")
+        for f, off in zip(fields, offsets):
+            p.append(_blob_bind_line(f, off))
+        p.append("        return ok ? tinymind::WeightBlobStatus::Ok : tinymind::WeightBlobStatus::ParameterOutOfRange;\n"
+                 "    }\n\n")
     starts.append(len(body))
     chunks = ["".join(body[starts[i]:starts[i + 1]]) for i in range(len(layers))]
     outs = [ptr(i) for i in range(len(layers))]
@@ -1403,15 +1829,17 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
                  "     * kept between calls. hook (see ModelNoHook) is called around\n"
                  "     * every layer.\n"
                  "     */\n")
+        pp = "const ModelParams& params, " if weights_blob else ""
+        pa = "params, " if weights_blob else ""
         p.append(f"    template<typename Hook>\n"
-                 f"    inline void forward(const {act}* input, {act}* output, {act}* arena, Hook& hook)\n    {{\n")
+                 f"    inline void forward({pp}const {act}* input, {act}* output, {act}* arena, Hook& hook)\n    {{\n")
         if unused_arena:
             p.append("        (void)arena;\n")
         p.append(hooked())
         p.append("    }\n\n")
-        p.append(f"    inline void forward(const {act}* input, {act}* output, {act}* arena)\n    {{\n"
+        p.append(f"    inline void forward({pp}const {act}* input, {act}* output, {act}* arena)\n    {{\n"
                  "        ModelNoHook hook;\n"
-                 "        forward(input, output, arena, hook);\n"
+                 f"        forward({pa}input, output, arena, hook);\n"
                  "    }\n\n")
         p.append("    /**\n"
                  "     * Run one layer of forward(): calling it for layer 0, 1, ...,\n"
@@ -1421,8 +1849,11 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
                  "     * layer kModelInputLastReader has run. A layer index out of range does\n"
                  "     * nothing.\n"
                  "     */\n")
-        p.append(f"    inline void forwardLayer(std::size_t layer, const {act}* input, {act}* output, {act}* arena)\n"
+        p.append(f"    inline void forwardLayer(std::size_t layer, {pp}const {act}* input, {act}* output, "
+                 f"{act}* arena)\n"
                  "    {\n        (void)input;\n        (void)output;\n        (void)arena;\n"
+                 + ("        (void)params;\n" if weights_blob else "")
+                 +
                  "        switch (layer)\n        {\n")
         for i in range(len(layers)):
             body_i = "".join("    " + line if line.strip() else line
@@ -1481,7 +1912,7 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
     return GeneratedModel(plan=plan, sizes=sizes, input_size=in_size, output_size=sizes[last],
                           weight_bytes=weight_bytes,
                           int4_layers=[int4_records[i] for i in sorted(int4_records)],
-                          palette_layers=palette_records, stream=stream)
+                          palette_layers=palette_records, stream=stream, blob=blob)
 
 
 def import_onnx_model_with_code(model_path: str, weights_path: str, model_header_path: str,
@@ -1489,14 +1920,16 @@ def import_onnx_model_with_code(model_path: str, weights_path: str, model_header
                                 int4_dense: bool = False, nested_namespace: Optional[str] = None,
                                 activation_bits: int = 8, int4_conv: bool = False,
                                 streaming: bool = False, palette_bits: Optional[int] = None,
-                                palette_per_channel: bool = True):
+                                palette_per_channel: bool = True, weights_blob: bool = False):
     """Parse an ONNX model and write both the weights header and model.hpp.
     Returns (layers, GeneratedModel). streaming: write step() instead of
-    forward() (see plan_stream)."""
+    forward() (see plan_stream). weights_blob: model.hpp binds its trained
+    values from a weight blob (GeneratedModel.blob; see emit_model_header)."""
     layers = ti.import_onnx_model(model_path, weights_path, namespace)
     generated = emit_model_header(model_header_path, namespace, layers,
                                   os.path.basename(weights_path), alignment=alignment, in_place=in_place,
                                   int4_dense=int4_dense, nested_namespace=nested_namespace,
                                   activation_bits=activation_bits, int4_conv=int4_conv, streaming=streaming,
-                                  palette_bits=palette_bits, palette_per_channel=palette_per_channel)
+                                  palette_bits=palette_bits, palette_per_channel=palette_per_channel,
+                                  weights_blob=weights_blob)
     return layers, generated
