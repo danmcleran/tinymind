@@ -28,9 +28,10 @@
 #include "qmel.hpp"
 #include "qanomaly.hpp"
 
-// The generated digits models: int8, int4 weights, and 16x8.
+// The generated digits models: int8, int4 weights, palettized weights, and 16x8.
 #include "model.hpp"
 #include "model_int4.hpp"
+#include "model_palette.hpp"
 #include "model_int16x8.hpp"
 #include "reference.hpp"
 
@@ -124,6 +125,11 @@ __attribute__((noinline)) inline void runDigitsInt8(const int8_t* in, int8_t* ou
 __attribute__((noinline)) inline void runDigitsInt4(const int8_t* in, int8_t* out, int8_t* arena)
 {
     digits::int4::forward(in, out, arena);
+}
+
+__attribute__((noinline)) inline void runDigitsPalette(const int8_t* in, int8_t* out, int8_t* arena)
+{
+    digits::palette::forward(in, out, arena);
 }
 
 __attribute__((noinline)) inline void runDigits16x8(const int16_t* in, int16_t* out, int16_t* arena)
@@ -222,6 +228,20 @@ inline uint32_t hashDigitsInt4(const uint8_t (*pixels)[64], int8_t* arena)
         int8_t out[digits::kModelOutputSize];
         digitsInput8(pixels[s], in);
         runDigitsInt4(in, out, arena);
+        h = fnv(h, out, digits::kModelOutputSize);
+    }
+    return h;
+}
+
+inline uint32_t hashDigitsPalette(const uint8_t (*pixels)[64], int8_t* arena)
+{
+    uint32_t h = 0x811C9DC5u;
+    for (uint32_t s = 0; s < kFrames; ++s)
+    {
+        int8_t in[digits::kModelInputSize];
+        int8_t out[digits::kModelOutputSize];
+        digitsInput8(pixels[s], in);
+        runDigitsPalette(in, out, arena);
         h = fnv(h, out, digits::kModelOutputSize);
     }
     return h;

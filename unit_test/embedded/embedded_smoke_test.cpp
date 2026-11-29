@@ -100,6 +100,7 @@
 #include "qmel.hpp"
 #include "qanomaly.hpp"
 #include "qint4.hpp"
+#include "qpalette.hpp"
 #include "qattention1d.hpp"
 #include "qattention_softmax.hpp"
 #include "qcausalattention1d.hpp"
@@ -853,6 +854,17 @@ bool exerciseQuantPipeline()
     int8_t i4_out[2] = {0, 0};
     i4_layer.forward(i4_x, i4_out);
 
+    // Palettized dense layer: 3 inputs x 2 outputs, 3-bit indices into one
+    // table per output (row 1 starts mid-byte).
+    static const uint8_t pal_indices[6] = {0, 7, 3, 1, 2, 6};
+    uint8_t pal_packed[tinymind::palettePackedBytes(6, 3)] = {0, 0, 0};
+    tinymind::packPaletteIndices(pal_indices, 6, 3, pal_packed);
+    static const int8_t pal_values[16] = {-128, -64, -8, 0, 4, 16, 64, 127, -3, -2, -1, 0, 1, 2, 3, 4};
+    const tinymind::PaletteTensor pal_tensor = {pal_packed, pal_values};
+    const tinymind::QDensePalettized<int8_t, int32_t, int8_t, 3, 2, 3> pal_layer = {pal_tensor, nullptr, 0, i4_rq};
+    int8_t pal_out[2] = {0, 0};
+    pal_layer.forward(i4_x, pal_out);
+
     // 16x8: int16 activations, int8 weights, int64 accumulator and requantizer,
     // then a 513-entry int16 activation table.
     static const int8_t w16x8[6] = {-128, 127, 3, -7, 64, 1};
@@ -1071,6 +1083,7 @@ bool exerciseQuantPipeline()
         && valueIsLive(mel_out[0]) && valueIsLive(mfcc_out[0])
         && valueIsLive(km_score) && valueIsLive(dg_score)
         && valueIsLive(i4_out[0])
+        && valueIsLive(pal_out[0])
         && valueIsLive(out16x8[1]) && valueIsLive(act16)
         && valueIsLive(attn_out[0])
         && valueIsLive(sm_out[0])

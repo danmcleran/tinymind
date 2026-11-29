@@ -26,6 +26,7 @@
 //
 //   WORK_INT8      the generated digits model, int8
 //   WORK_INT4      the same model with every weight layer on packed int4 weights
+//   WORK_PALETTE   the int8 model with every weight layer on 3-bit palettized weights
 //   WORK_16X8      the same model with int16 activations (16x8)
 //   WORK_FEATURES  a 256-sample log-mel frame (32 bands) and its 13 MFCCs,
 //                  k-means and Gaussian anomaly scores (32 features), and one
@@ -40,8 +41,9 @@
 #define REPS 33
 #endif
 
-#if !defined(WORK_INT8) && !defined(WORK_INT4) && !defined(WORK_16X8) && !defined(WORK_FEATURES)
-#error "define one of WORK_INT8, WORK_INT4, WORK_16X8, WORK_FEATURES"
+#if !defined(WORK_INT8) && !defined(WORK_INT4) && !defined(WORK_PALETTE) && !defined(WORK_16X8) && \
+    !defined(WORK_FEATURES)
+#error "define one of WORK_INT8, WORK_INT4, WORK_PALETTE, WORK_16X8, WORK_FEATURES"
 #endif
 
 namespace
@@ -100,7 +102,7 @@ void none()
 {
 }
 
-#if defined(WORK_INT8) || defined(WORK_INT4)
+#if defined(WORK_INT8) || defined(WORK_INT4) || defined(WORK_PALETTE)
 alignas(digits::kModelArenaAlignment) int8_t gArena[digits::kModelArenaSize];
 int8_t gIn[t1::kFrames][digits::kModelInputSize];
 int8_t gOut[digits::kModelOutputSize];
@@ -115,6 +117,11 @@ const char* const kName = "digits_int4";
 void runOne(int s) { t1::runDigitsInt4(gIn[s], gOut, gArena); }
 uint32_t hashOutputs() { return t1::hashDigitsInt4(kDigitPixels, gArena); }
 const uint32_t kExpect = HASH_INT4;
+#elif defined(WORK_PALETTE)
+const char* const kName = "digits_palette";
+void runOne(int s) { t1::runDigitsPalette(gIn[s], gOut, gArena); }
+uint32_t hashOutputs() { return t1::hashDigitsPalette(kDigitPixels, gArena); }
+const uint32_t kExpect = HASH_PALETTE;
 #elif defined(WORK_16X8)
 alignas(digits::int16x8::kModelArenaAlignment) int16_t gArena[digits::int16x8::kModelArenaSize / sizeof(int16_t)];
 int16_t gIn[t1::kFrames][digits::kModelInputSize];
@@ -133,6 +140,8 @@ const uint32_t kExpect = HASH_16X8;
 namespace mns = digits;
 #elif defined(WORK_INT4)
 namespace mns = digits::int4;
+#elif defined(WORK_PALETTE)
+namespace mns = digits::palette;
 #else
 namespace mns = digits::int16x8;
 #endif

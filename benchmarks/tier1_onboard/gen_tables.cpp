@@ -149,6 +149,7 @@ int main(int argc, char* argv[])
     static int16_t frame[t1::kMelN];
     const uint32_t hInt8 = t1::hashDigitsInt8(pixels, arena8);
     const uint32_t hInt4 = t1::hashDigitsInt4(pixels, arena8);
+    const uint32_t hPalette = t1::hashDigitsPalette(pixels, arena8);
     const uint32_t h16x8 = t1::hashDigits16x8(pixels, arena16);
     uint32_t hf[4];
     t1::hashFeatures(mel, mfcc, km, gauss, ws, frame, hf);
@@ -193,11 +194,13 @@ int main(int argc, char* argv[])
     array(f, "int8_t", "kGaussMeans", gMeans.data(), gMeans.size());
     array(f, "uint32_t", "kGaussPrecision", gPrecision.data(), gPrecision.size());
     array(f, "int32_t", "kGaussBias", gBias.data(), gBias.size());
+    std::fprintf(f, "#define HASH_PALETTE 0x%08Xu\n", hPalette);
     std::fprintf(f, "#define HASH_INT8 0x%08Xu\n#define HASH_INT4 0x%08Xu\n#define HASH_16X8 0x%08Xu\n"
                     "#define HASH_MEL 0x%08Xu\n#define HASH_MFCC 0x%08Xu\n#define HASH_KMEANS 0x%08Xu\n"
                     "#define HASH_GAUSSIAN 0x%08Xu\n#define HASH_LEARN 0x%08Xu\n",
                  hInt8, hInt4, h16x8, hf[0], hf[1], hf[2], hf[3], hLearn);
     std::fclose(f);
+    std::printf("palette %08X\n", hPalette);
     std::printf("int8 %08X int4 %08X 16x8 %08X mel %08X mfcc %08X kmeans %08X gaussian %08X learn %08X\n",
                 hInt8, hInt4, h16x8, hf[0], hf[1], hf[2], hf[3], hLearn);
     return 0;

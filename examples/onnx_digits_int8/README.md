@@ -14,6 +14,12 @@ ONNX model that ONNX Runtime quantized:
     (`QConv2DInt4`, `QDepthwiseConv2DInt4`, `QDenseInt4`), in namespace
     `digits::int4`. It includes `weights.hpp` but reads none of its
     constants.
+  * `model_palette.hpp` is the int8 model with every weight layer on
+    palettized weights (`QConv2DPalettized`, `QDepthwiseConv2DPalettized`,
+    `QDensePalettized`): each output channel's int8 codes clustered after
+    training to at most 8 values, stored as 3-bit indices into a per-channel
+    int8 table, in namespace `digits::palette`. No retraining; it reads the
+    int8 model's biases and requantizers from `weights.hpp`.
   * `model_int16x8.hpp` is the same model with int16 activations and its
     int8 weights (TFLite's 16x8 scheme), in namespace `digits::int16x8`. It
     shares `weights.hpp` too.
@@ -54,7 +60,8 @@ float (PyTorch) accuracy:       0.9699
 same class as ONNX Runtime:     1795 of 1797
 activation arena:               1024 bytes (unshared 2048, busiest layer 1024)
 int4 weights accuracy:          0.9705 (same class as int8 on 1784 of 1797)
-weights:                        3408 bytes int8, 1704 bytes in int4
+palettized accuracy:            0.9733 (same class as int8 on 1770 of 1797)
+weights:                        3408 bytes int8, 1704 bytes in int4, 1678 bytes palettized
 16x8 accuracy:                  0.9688 (arena 2048 bytes, same weights)
 same class as the float model:  int8 1791, 16x8 1795 of 1797
 logit error vs float activations (first 256 digits): mean 0.1619 int8, 0.00128 16x8; max 0.6565 int8, 0.00633 16x8
@@ -144,6 +151,66 @@ brings int4 to within 0.37 points of int8 on average. The code generator can
 also convert the dense layers alone (`int4_dense=True` without
 `int4_conv=True`): on this seed's model that gives 96.8% for 2,128 weight
 bytes.
+
+### Palettized weights
+
+`model_palette.hpp` stores every weight layer as palettized int8
+([`cpp/qpalette.hpp`](../../cpp/qpalette.hpp)): each weight is a 3-bit index
+into an 8-entry table of int8 codes, one table per output channel, in
+TFLite Micro's LUT compression layout. The code generator builds it from
+the int8 ONNX model after training (`palette_bits=3`): it clusters each
+channel's int8 codes into at most 8 groups by exact 1-D k-means (the
+grouping with the least squared error, found by dynamic programming over
+the sorted codes) and replaces each code by its group's rounded mean. The
+scales, biases and requantizers stay the int8 model's, so nothing is
+recalibrated and nothing is retrained. Each layer decodes its weights onto
+the stack (the whole tensor for a convolution of up to 1,024 weights, one
+row at a time for the dense layer) and runs the int8 kernels over them.
+
+| | int8 | int4 (QAT) | palettized, 3-bit |
+|---|---:|---:|---:|
+| Accuracy | 97.0% | 97.1% | 97.3% (6 errors fewer than int8 in 1,797) |
+| Same class as the int8 model | | 1,784 of 1,797 | 1,770 of 1,797 |
+| Retraining | | 10 epochs of QAT | none |
+| Weight bytes | 3,408 | 1,704 | 1,678 (1,278 of indices, 400 of tables) |
+
+Compiled for a Cortex-M0+ as above, `model_palette.hpp` is 6,284 bytes of
+code and read-only data.
+
+Palettization reaches int4's weight bytes with no fine-tuning, where int4
+requantized after training loses 1.7 points on average over 10 seeds
+(below). int4 rounds every channel onto 15 evenly spaced levels; the
+palette puts its 8 levels where that channel's weights are. The tables
+cost 8 bytes per output channel, which is why the two smallest layers (72
+weights each, 27 bytes of indices) take more bytes palettized than in
+int8; the code generator palettizes every weight layer it is asked to.
+Lower and higher widths, measured the same way (post-training, the whole
+1,797-digit test set):
+
+| Index width | One table per channel | One table per layer |
+|---|---|---|
+| 2 bits | 95.1%, 1,052 bytes | 79.5%, 872 bytes |
+| 3 bits | 97.3%, 1,678 bytes | 93.1%, 1,318 bytes |
+| 4 bits | 96.8%, 2,264 bytes | 96.9%, 1,784 bytes |
+| 5 bits | 97.1%, 2,978 bytes | 97.1%, 2,290 bytes |
+
+On the boards ([`benchmarks/tier1_onboard`](../../benchmarks/tier1_onboard),
+`-O3`):
+
+| | int8 | palettized, 3-bit |
+|---|---:|---:|
+| Cortex-M0+ (NUCLEO-L031K6, 32 MHz) | 755,739 cycles (23.6 ms) | 823,192 cycles (25.7 ms) |
+| Cortex-M4, scalar kernels (NUCLEO-F411RE, 100 MHz) | 477,010 (4.8 ms) | 482,218 (4.8 ms) |
+| Cortex-M4, Arm DSP backend | 166,055 (1.7 ms) | 183,503 (1.8 ms) |
+
+The convolutions run at the int8 layers' speed plus one pass over their
+weights. Nearly all of the difference is the dense layer, whose 2,560
+weights are decoded on every call (21.5k cycles against 6.9k with the DSP
+backend, about 5.7 cycles per weight): it costs 1.1% with scalar kernels,
+10.5% with the DSP backend and 8.9% on the Cortex-M0+. The decoded
+convolution weights cost stack, as int4's unpacked ones do: the deepest
+stack grows from 636 to 1,164 bytes on the Cortex-M4 and from 1,420 to
+1,964 on the Cortex-M0+.
 
 ### int16 activations (16x8)
 

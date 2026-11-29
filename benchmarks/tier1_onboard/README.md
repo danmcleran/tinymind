@@ -2,8 +2,9 @@
 
 Cycles per call, measured on two Cortex-M boards, for what #295 to #300 added:
 
-* the generated digits model of [`examples/onnx_digits_int8`](../../examples/onnx_digits_int8) in its three
-  variants: int8 (`model.hpp`), int8 with every weight layer on packed int4 weights (`model_int4.hpp`), and int16
+* the generated digits model of [`examples/onnx_digits_int8`](../../examples/onnx_digits_int8) in its four
+  variants: int8 (`model.hpp`), int8 with every weight layer on packed int4 weights (`model_int4.hpp`), with
+  every weight layer on 3-bit palettized weights (`model_palette.hpp`), and int16
   activations with int8 weights, 16x8 (`model_int16x8.hpp`);
 * a 256-sample log-mel frame with 32 bands (`QLogMelSpectrogram<256, 32>`, pre-emphasis 0.97) and its 13
   MFCCs (`QMfcc<32, 13>`), the configuration of `examples/vibration_anomaly`;
@@ -20,7 +21,7 @@ Cycles per call, measured on two Cortex-M boards, for what #295 to #300 added:
   board code extends SysTick to a 32-bit cycle counter.
 * arm-none-eabi-gcc 13.2.1, `-std=c++14`, at `-O2` and `-O3`. The board support and the ST-LINK selection are
   shared with [`../framework_comparison_f411`](../framework_comparison_f411).
-* One workload group per image (`IMG=int8 | int4 | 16x8 | features`), so that each fits the L031K6's flash.
+* One workload group per image (`IMG=int8 | int4 | palette | 16x8 | features`), so that each fits the L031K6's flash.
   On the F411 the model images also time each layer on its own (`LAYERS=1`, too big for the L031K6): the
   seven layer objects of the generated model, called in `forward()`'s order, each in its own `noinline`
   function, with the final output checked against `forward()`'s.
@@ -50,24 +51,26 @@ Cycles per call; milliseconds at the board's clock in brackets.
 | int8 | 477,010 (4.77) | 166,055 (1.66) | 490,431 | 189,958 | 755,739 (23.6) | 788,671 (24.6) |
 | int4 | 454,288 (4.54) | 172,028 (1.72) | 466,757 | 193,590 | 778,803 (24.3) | 809,169 (25.3) |
 | int4 dense layer only, #306 | 484,344 | 170,377 | 501,290 | 192,477 | 780,075 | 818,340 |
+| palettized, 3-bit | 482,218 (4.82) | 183,503 (1.84) | 485,446 | 220,218 | 823,192 (25.7) | 823,837 (25.7) |
 | 16x8 | 452,807 (4.53) | 202,690 (2.03) | 541,952 | 243,774 | 853,668 (26.7) | 1,021,008 (31.9) |
 | 16x8 at #304 | 470,563 | 220,380 | 559,546 | 261,051 | 906,538 | 1,079,017 |
 | 16x8 at #303 | 552,158 | 314,476 | 630,391 | 333,536 | 1,106,337 | 1,269,623 |
 | 16x8 at #300 | 561,802 | 561,802 | 660,141 | 660,141 | 1,202,720 | 1,407,416 |
 | int4 / int8 | 0.95 | 1.04 | 0.95 | 1.02 | 1.03 | 1.03 |
+| palettized / int8 | 1.01 | 1.11 | 0.99 | 1.16 | 1.09 | 1.04 |
 | 16x8 / int8 | 0.95 | 1.22 | 1.11 | 1.28 | 1.13 | 1.29 |
 
 ### Per layer, F411 -O3
 
-| Layer (MACs) | int8 scalar | int8 DSP | int4 DSP | 16x8 scalar | 16x8 DSP | 16x8 DSP at #303 |
-|---|---:|---:|---:|---:|---:|---:|
-| c1_conv 3x3, 1 -> 8 (4,608) | 40,011 | 30,020 | 30,085 | 35,141 | 32,511 | 60,980 |
-| c2_conv 3x3, 8 -> 8 (36,864) | 381,281 | 96,736 | 96,043 | 345,821 | 115,427 | 159,332 |
-| add (512 elements) | 12,349 | 12,349 | 12,349 | 17,331 | 17,315 | 35,036 |
-| maxpool 2x2 | 2,075 | 2,067 | 2,070 | 2,113 | 2,112 | 2,112 |
-| dw_conv 3x3 (1,152) | 9,054 | 9,050 | 9,983 | 10,495 | 10,484 | 17,762 |
-| pw_conv 1x1, 8 -> 16 (2,048) | 15,750 | 10,201 | 15,607 | 17,781 | 13,784 | 28,736 |
-| fc 256 -> 10 (2,560) | 17,395 | 6,925 | 7,598 | 23,616 | 11,533 | 11,530 |
+| Layer (MACs) | int8 scalar | int8 DSP | int4 DSP | palette scalar | palette DSP | 16x8 scalar | 16x8 DSP | 16x8 DSP at #303 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| c1_conv 3x3, 1 -> 8 (4,608) | 40,011 | 30,020 | 30,085 | 43,293 | 31,040 | 35,141 | 32,511 | 60,980 |
+| c2_conv 3x3, 8 -> 8 (36,864) | 381,281 | 96,736 | 96,043 | 368,447 | 96,168 | 345,821 | 115,427 | 159,332 |
+| add (512 elements) | 12,349 | 12,349 | 12,349 | 12,353 | 12,353 | 17,331 | 17,315 | 35,036 |
+| maxpool 2x2 | 2,075 | 2,067 | 2,070 | 2,067 | 2,066 | 2,113 | 2,112 | 2,112 |
+| dw_conv 3x3 (1,152) | 9,054 | 9,050 | 9,983 | 10,756 | 10,763 | 10,495 | 10,484 | 17,762 |
+| pw_conv 1x1, 8 -> 16 (2,048) | 15,750 | 10,201 | 15,607 | 17,137 | 10,836 | 17,781 | 13,784 | 28,736 |
+| fc 256 -> 10 (2,560) | 17,395 | 6,925 | 7,598 | 29,507 | 21,548 | 23,616 | 11,533 | 11,530 |
 
 At #300, before any 16x8 DSP path, the model's 16x8 layers took 62,423, 378,204, 43,750, 2,113, 17,997, 30,523
 and 24,844 cycles, with and without `DSP=1` alike.
@@ -92,6 +95,7 @@ The deepest stack each workload adds, above what the harness itself uses at the 
 |---|---:|---:|
 | digits int8 | 636 B | 1,420 B |
 | digits int4 | 1,340 B | 2,092 B |
+| digits palettized | 1,164 B | 1,964 B |
 | digits 16x8 | 936 B | 1,460 B |
 | log-mel frame | 88 B | 148 B |
 | MFCC, k-means, Gaussian, learning | 0 to 36 B | 0 to 36 B |
@@ -112,6 +116,16 @@ The deepest stack each workload adds, above what the harness itself uses at the 
   stack, 576 bytes for c2_conv: the deepest stack grows by 704 bytes on the F411 and 672 on the L031. A first version that
   computed every convolution from the packed nibbles directly was 38% slower than int8 with the DSP backend
   and 43% slower on the Cortex-M0+.
+* **Palettized weights reach int4's size with no retraining and cost decoding time on every call.** 3-bit
+  indices into per-channel tables take the weights to 1,678 bytes (int4: 1,704) and keep 97.3% accuracy
+  without fine-tuning. Each layer decodes its weights onto the stack and runs the int8 kernels, so the
+  convolutions take the int8 time plus one pass over their weights (c2_conv, 576 weights decoded whole, is
+  even faster than int8 without the DSP backend: 368k against 381k, as int4's is). The dense layer's 2,560
+  weights are decoded a row at a time on every call, eight indices from three bytes per step, about 5.7
+  cycles a weight on the M4: 21.5k cycles against int8's 6.9k with SMLAD. The model is 1.1% slower than int8
+  on the F411 with scalar kernels, 10.5% with the DSP backend and 8.9% on the Cortex-M0+ (`-O3`); at `-O2`
+  1.0% faster, 15.9% slower and 4.5% slower. With a bit-at-a-time index reader the dense layer took 40.2k
+  cycles with SMLAD. The decoded convolution weights add 528 bytes of stack on the F411 and 544 on the L031.
 * **16x8 costs 22% on the F411 with the DSP backend, 13% on the Cortex-M0+, and nothing on the F411 without
   it** (5% less than scalar int8: the 16x8 c2_conv, 346k cycles, beats the scalar int8 one, 381k). At #300
   these were 3.28 times, 58% and 17%. #303 added an SMLAD kernel for the int16 x int8 dot product (zero

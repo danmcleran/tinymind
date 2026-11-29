@@ -155,6 +155,26 @@ below. `nested_namespace="int4"` lets
 the int4 variant share a `weights.hpp` with the int8 one, and
 `kModelWeightBytes` gives the weight bytes each variant reads.
 
+`palette_bits=N` (1 to 7) runs every dense, convolution and depthwise layer
+over palettized weights (`cpp/qpalette.hpp`: `QDensePalettized`,
+`QConv2DPalettized`, `QDepthwiseConv2DPalettized`), emitted into `model.hpp`
+as N-bit indices into int8 value tables in TFLite Micro's LUT compression
+layout. `palettize_int8` clusters each output channel's int8 codes (each
+layer's, with `palette_per_channel=False`) into at most 2^N groups by exact
+1-D k-means, the grouping with the least squared error, found by dynamic
+programming over the sorted distinct codes, and replaces each code by its
+group's mean rounded to an integer. The table values are int8 codes on the
+layer's own scales, so the biases and requantizers are the int8 model's and
+nothing is recalibrated; a layer whose channels already hold at most 2^N
+distinct codes is reproduced exactly. Each table takes the length of the
+longest one in its layer (TFLite Micro's value-table stride). On
+`examples/onnx_digits_int8`, 3-bit per-channel palettes take the weights
+from 3,408 to 1,678 bytes with no retraining and score 97.3% against 97.0%
+for int8; 2-bit ones take 1,052 bytes for 95.1%. The tables cost 2^N bytes
+per output channel, so a small layer can grow: it is palettized all the
+same. `palette_bits` excludes `activation_bits=16`, `int4_dense`,
+`int4_conv` and `streaming`.
+
 ### Quantization-aware training for int4
 
 `tinymind_qat.py` (needs torch) trains a PyTorch model for the int4 options.
@@ -227,8 +247,9 @@ On `examples/onnx_digits_int8` (a residual CNN on the optical digits) the
 plan needs 1,024 bytes of the 2,048 that one buffer per output would take,
 which equals the busiest layer's live bytes. Compiled for a Cortex-M0+ at
 `-Os`, the model and its weights are 7.3 KB of flash (6.0 KB with
-`int4_dense=True`, 5.8 KB with `int4_dense` and `int4_conv`, 9.6 KB with
-`activation_bits=16`), with no `.data` and no heap.
+`int4_dense=True`, 5.8 KB with `int4_dense` and `int4_conv`, 6.3 KB with
+3-bit palettes, 9.6 KB with `activation_bits=16`), with no `.data` and no
+heap.
 
 The generator refuses a `Relu` whose output grid differs from its input's
 (no record carries that rescale) and a layer that reads a softmax's output
@@ -292,6 +313,24 @@ Five more cover `int4_dense`, `int4_conv` and quantization-aware training:
   int4 code is at most 0.5 / 18.1 of a step); the same models without QAT
   move by more than 0.3 of a step. A QAT grid of max |w| / 6 instead of / 7
   fails it.
+
+Three cover `palette_bits`:
+
+* The chain and residual models, per-channel and per-tensor weights, with
+  2-, 3-, 4- and 5-bit indices and both table modes, have their weights
+  snapped to the palette first (`palettize_int8` applied twice must not
+  move a code): the palettized model must then equal the int8 model bit for
+  bit, which checks the index packing (rows and filters that start
+  mid-byte), the tables, every layer kind and `kModelWeightBytes`.
+* Real clustering of a trained model against ONNX Runtime: 4-bit palettes
+  give correlation 0.9999 and a mean error of 0.28 LSB (int4: 0.996 and 3
+  LSB), and 2-bit ones less.
+* Widths outside 1 to 7, and `palette_bits` with `int4_dense` or
+  `activation_bits=16`, are refused.
+
+The clustering itself is checked against brute force: over 300 random
+small sets of codes and counts, `_cluster_1d`'s grouping has the least
+squared error of every assignment.
 
 Five cover `activation_bits=16`:
 

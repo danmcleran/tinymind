@@ -1293,7 +1293,8 @@ def generate_model(layers: Sequence[Layer],
     ONNX model (one constexpr layer object per layer, a static activation
     memory plan, forward(input, output, arena)). codegen passes through to
     the ONNX generator's emit_model_header: alignment, in_place,
-    int4_dense, int4_conv, nested_namespace, activation_bits.
+    int4_dense, int4_conv, nested_namespace, activation_bits, palette_bits,
+    palette_per_channel.
 
     Weights are symmetric int8 per tensor and activations asymmetric int8,
     as import_pytorch_model quantizes them. Returns (records,

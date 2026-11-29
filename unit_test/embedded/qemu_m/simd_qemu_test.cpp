@@ -46,7 +46,10 @@
 // QDenseInt4 are then checked end to end against direct evaluation, and
 // QConv2DInt4 / QDepthwiseConv2DInt4 against their int8 layers. The Arm
 // DSP backend's int4 kernels (one row and two rows of packed int4 weights)
-// get their own per-lane and length sweeps.
+// get their own per-lane and length sweeps. QDensePalettized and
+// QConv2DPalettized are checked against their int8 layers over the decoded
+// weights (the dense layer's four-row blocks run the four-row kernel on the
+// Arm DSP backend).
 //
 // The fp32 dot product is not bit-exact with a sequential sum by design, so
 // it is checked bit-exactly against a model of its own arithmetic (four
@@ -70,6 +73,7 @@
 #include "qdense.hpp"
 #include "qdepthwiseconv2d.hpp"
 #include "qint4.hpp"
+#include "qpalette.hpp"
 #include "qpointwiseconv2d.hpp"
 
 #include "semihost.hpp"
@@ -1003,6 +1007,118 @@ namespace {
         }
     }
 
+    // QDensePalettized / QConv2DPalettized against the int8 layers over the
+    // decoded weights, one table per output channel.
+    template<std::size_t Bits, std::size_t N, std::size_t O>
+    void testDensePaletteShape(const char* what)
+    {
+        typedef tinymind::QDensePalettized<int8_t, int32_t, int8_t, N, O, Bits> Layer;
+        typedef tinymind::QPointwiseConv2DPerChannel<int8_t, int8_t, int32_t, int8_t, 1, 1, N, O> Int8;
+        constexpr std::size_t kTable = static_cast<std::size_t>(1) << Bits;
+        static uint8_t indices[N * O];
+        static uint8_t packed[Layer::PackedWeightBytes];
+        static int8_t values[O * kTable];
+        static int8_t w[N * O];
+        static int32_t biases[O];
+        static tinymind::Requantizer<int32_t, int8_t> rqs[O];
+        static int8_t input[N];
+        static int8_t got[O];
+        static int8_t want[O];
+        static const int8_t kZeroPoints[] = {-128, 5, 127};
+        for (const int8_t zp : kZeroPoints)
+        {
+            for (int8_t& v : values) { v = nextByte(); }
+            for (std::size_t i = 0; i < N * O; ++i)
+            {
+                indices[i] = static_cast<uint8_t>(static_cast<uint8_t>(nextByte()) & (kTable - 1));
+                w[i] = values[(i / N) * kTable + indices[i]];
+            }
+            tinymind::packPaletteIndices(indices, N * O, Bits, packed);
+            for (std::size_t o = 0; o < O; ++o)
+            {
+                biases[o] = static_cast<int32_t>(nextByte()) * 64;
+                rqs[o] = makeRequantizer();
+            }
+            for (int8_t& v : input) { v = nextByte(); }
+            const tinymind::PaletteTensor tensor = {packed, values};
+            const Layer layer = {tensor, biases, zp, rqs};
+            const Int8 dense8 = {w, biases, zp, rqs};
+            layer.forward(input, got);
+            dense8.forward(input, want);
+            for (std::size_t o = 0; o < O; ++o)
+            {
+                ++g_cases;
+                if (got[o] != want[o])
+                {
+                    fail(what, static_cast<uint32_t>(o), static_cast<uint32_t>(zp + 128), got[o], want[o]);
+                }
+            }
+        }
+    }
+
+    template<std::size_t Bits, std::size_t H, std::size_t W, std::size_t C, std::size_t KH, std::size_t KW,
+             std::size_t S, std::size_t F, std::size_t P>
+    void testConvPaletteShape(const char* what)
+    {
+        typedef tinymind::QConv2DPalettized<int8_t, int32_t, int8_t, H, W, C, KH, KW, S, S, F, P, P, P, P, Bits> Layer;
+        typedef tinymind::QConv2DPerChannel<int8_t, int8_t, int32_t, int8_t, H, W, C, KH, KW, S, S, F,
+                                            P, P, P, P> Int8;
+        constexpr std::size_t kTable = static_cast<std::size_t>(1) << Bits;
+        constexpr std::size_t kPer = KH * KW * C;
+        static uint8_t indices[F * kPer];
+        static uint8_t packed[Layer::PackedWeightBytes];
+        static int8_t values[F * kTable];
+        static int8_t w[F * kPer];
+        static int32_t biases[F];
+        static tinymind::Requantizer<int32_t, int8_t> rqs[F];
+        static int8_t input[H * W * C];
+        static int8_t got[Layer::OutputSize];
+        static int8_t want[Layer::OutputSize];
+        static const int8_t kZeroPoints[] = {-128, 5, 127};
+        for (const int8_t zp : kZeroPoints)
+        {
+            for (int8_t& v : values) { v = nextByte(); }
+            for (std::size_t i = 0; i < F * kPer; ++i)
+            {
+                indices[i] = static_cast<uint8_t>(static_cast<uint8_t>(nextByte()) & (kTable - 1));
+                w[i] = values[(i / kPer) * kTable + indices[i]];
+            }
+            tinymind::packPaletteIndices(indices, F * kPer, Bits, packed);
+            for (std::size_t o = 0; o < F; ++o)
+            {
+                biases[o] = static_cast<int32_t>(nextByte()) * 64;
+                rqs[o] = makeRequantizer();
+            }
+            for (int8_t& v : input) { v = nextByte(); }
+            const tinymind::PaletteTensor tensor = {packed, values};
+            const Layer conv = {tensor, biases, zp, rqs};
+            Int8 conv8;
+            conv8.weights = w;
+            conv8.biases = biases;
+            conv8.input_zero_point = zp;
+            conv8.requantizers = rqs;
+            conv.forward(input, got);
+            conv8.forward(input, want);
+            for (std::size_t i = 0; i < Layer::OutputSize; ++i)
+            {
+                ++g_cases;
+                if (got[i] != want[i])
+                {
+                    fail(what, static_cast<uint32_t>(i), static_cast<uint32_t>(zp + 128), got[i], want[i]);
+                }
+            }
+        }
+    }
+
+    void testPalette()
+    {
+        testDensePaletteShape<3, 256, 10>("dense palette 256x10 o,zp"); // four-row blocks and a tail
+        testDensePaletteShape<4, 37, 6>("dense palette 37x6 o,zp");     // rows start mid-byte
+        testDensePaletteShape<2, 40, 7>("dense palette 40x7 o,zp");
+        testConvPaletteShape<3, 8, 8, 8, 3, 3, 1, 8, 1>("conv palette whole i,zp");
+        testConvPaletteShape<4, 6, 6, 16, 3, 3, 2, 9, 1>("conv palette per filter i,zp");
+    }
+
     void testConvInt4()
     {
         testConvInt4Shape<8, 8, 1, 3, 3, 1, 8, 1>("conv int4 c1 i,zp");   // odd 9-weight window
@@ -1349,6 +1465,7 @@ extern "C" int run_tests()
 #endif
     testInt4Dot();
     testConvInt4();
+    testPalette();
     testInt16x8Dot();
     testFastRequantizer64();
     testAddRescales16();

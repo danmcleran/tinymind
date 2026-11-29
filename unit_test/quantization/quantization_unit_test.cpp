@@ -65,6 +65,7 @@
 #include "qmel.hpp"
 #include "qanomaly.hpp"
 #include "qint4.hpp"
+#include "qpalette.hpp"
 #include "qattention1d.hpp"
 #include "qattention_softmax.hpp"
 #include "qcausalattention1d.hpp"
@@ -8996,6 +8997,7 @@ BOOST_AUTO_TEST_CASE(qstatic_gbdt_policies_match_qgbdt)
 #include "qmel_tests.hpp"
 #include "qanomaly_tests.hpp"
 #include "qint4_tests.hpp"
+#include "qpalette_tests.hpp"
 #include "qint16x8_tests.hpp"
 #include "qsoftmax16_tests.hpp"
 

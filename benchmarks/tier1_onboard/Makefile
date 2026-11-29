@@ -4,7 +4,7 @@
 # learning step. Shares the board support and the ST-LINK selection of
 # ../framework_comparison_f411. See README.md.
 #
-# One workload group per image (IMG=int8 | int4 | 16x8 | features), so each
+# One workload group per image (IMG=int8 | int4 | palette | 16x8 | features), so each
 # fits the L031K6's 32 KB of flash:
 #
 #   make IMG=int8                build build/<BOARD>/<LEVEL>/<IMG>.elf
@@ -39,12 +39,14 @@ ifeq ($(IMG),int8)
   WORK = WORK_INT8
 else ifeq ($(IMG),int4)
   WORK = WORK_INT4
+else ifeq ($(IMG),palette)
+  WORK = WORK_PALETTE
 else ifeq ($(IMG),16x8)
   WORK = WORK_16X8
 else ifeq ($(IMG),features)
   WORK = WORK_FEATURES
 else
-  $(error IMG must be int8, int4, 16x8 or features)
+  $(error IMG must be int8, int4, palette, 16x8 or features)
 endif
 
 # DSP=1 (F411 only) turns on the Arm DSP backend (SMLAD dot products),
@@ -130,7 +132,7 @@ run: $(B)/$(IMG).elf
 	@cp $(B)/$(IMG).txt $(RAW)
 
 all-run:
-	@for img in int8 int4 16x8 features; do $(MAKE) --no-print-directory IMG=$$img DSP=$(DSP) run || exit 1; done
+	@for img in int8 int4 palette 16x8 features; do $(MAKE) --no-print-directory IMG=$$img DSP=$(DSP) run || exit 1; done
 
 clean:
 	rm -rf build
