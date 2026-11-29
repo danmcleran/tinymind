@@ -498,6 +498,110 @@ def pack_int4(values) -> list:
 
 
 @dataclass
+class Palette:
+    """A weight layer's int8 codes clustered to at most 2^bits values per
+    table (palettize_int8()): the per-element table indices, the tables (each
+    padded to `stride` entries) and the codes the layer then computes with."""
+    bits: int
+    per_channel: bool
+    stride: int            # entries per value table: the longest table
+    indices: object        # uint8 numpy array, the record's weight shape
+    tables: list           # one list of int8 values per table
+    codes: object          # int8 numpy array: tables[...][indices], the weight shape
+
+
+def _cluster_1d(values, counts, k: int):
+    """Optimal 1-D k-means of the distinct sorted integers `values` with
+    multiplicities `counts` into at most k contiguous groups (dynamic
+    programming over the sorted values, exact minimum of the weighted sum of
+    squared errors). Returns each value's group and each group's center,
+    the weighted mean rounded to the nearest integer (ties to even)."""
+    import numpy as np
+    v = np.asarray(values, dtype=np.float64)
+    c = np.asarray(counts, dtype=np.float64)
+    u = len(v)
+    if u <= k:
+        return np.arange(u), [int(x) for x in values]
+    s0 = np.concatenate(([0.0], np.cumsum(c)))
+    s1 = np.concatenate(([0.0], np.cumsum(c * v)))
+    s2 = np.concatenate(([0.0], np.cumsum(c * v * v)))
+    # cost[i, j]: the error of one group holding values i..j (j >= i).
+    i = np.arange(u)[:, None]
+    j = np.arange(u)[None, :]
+    w = s0[j + 1] - s0[i]
+    m1 = s1[j + 1] - s1[i]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        cost = (s2[j + 1] - s2[i]) - np.where(w > 0, m1 * m1 / w, 0.0)
+    cost = np.where(j >= i, np.maximum(cost, 0.0), np.inf)
+    # best[g][j]: least error of values 0..j in g + 1 groups; arg = start of the last group.
+    best = cost[0].copy()
+    starts = []
+    for _ in range(1, k):
+        total = best[:-1, None] + cost[1:, :]          # row i - 1: groups end at i - 1, the last is i..j
+        total = np.vstack([np.full((1, u), np.inf), total])
+        start = np.argmin(total, axis=0)
+        best = total[start, np.arange(u)]
+        starts.append(start)
+    groups = np.zeros(u, dtype=np.int64)
+    centers = []
+    end = u - 1
+    bounds = []
+    for start in reversed(starts):
+        first = int(start[end])
+        bounds.append((first, end))
+        end = first - 1
+    bounds.append((0, end))
+    bounds.reverse()
+    for g, (a, b) in enumerate(bounds):
+        groups[a:b + 1] = g
+        mean = (s1[b + 1] - s1[a]) / (s0[b + 1] - s0[a])
+        centers.append(int(np.clip(np.round(mean), -128, 127)))
+    return groups, centers
+
+
+def palettize_int8(codes, bits: int, per_channel: bool = True) -> Palette:
+    """Cluster int8 weight codes (a record's weight array, output channels
+    on axis 0) to at most 2^bits values per output channel (per_channel) or
+    in the whole tensor, by optimal 1-D k-means over the codes themselves.
+    The scales, biases and requantizers are untouched: the clustered codes
+    are int8 codes on the same grid. A channel with at most 2^bits distinct
+    codes keeps them exactly (TFLite Micro's lossless LUT compression)."""
+    import numpy as np
+    if not 1 <= bits <= 7:
+        raise ValueError(f"palette bits must be 1 to 7, not {bits}")
+    w = np.asarray(codes).astype(np.int64)
+    flat = w.reshape(w.shape[0], -1) if per_channel else w.reshape(1, -1)
+    indices = np.zeros(flat.shape, dtype=np.uint8)
+    out = np.zeros(flat.shape, dtype=np.int8)
+    tables = []
+    for r in range(flat.shape[0]):
+        values, inverse, counts = np.unique(flat[r], return_inverse=True, return_counts=True)
+        groups, centers = _cluster_1d(values.tolist(), counts.tolist(), 1 << bits)
+        idx = groups[inverse.reshape(-1)]
+        indices[r] = idx
+        out[r] = np.asarray(centers, dtype=np.int64)[idx]
+        tables.append(centers)
+    stride = max(len(t) for t in tables)
+    tables = [t + [0] * (stride - len(t)) for t in tables]
+    return Palette(bits=bits, per_channel=per_channel, stride=stride,
+                   indices=indices.reshape(w.shape), tables=tables, codes=out.reshape(w.shape))
+
+
+def pack_palette_indices(indices, bits: int) -> list:
+    """TFLite Micro's LUT index packing (as packPaletteIndices): one
+    big-endian bit stream, element 0 in the most significant bits of byte 0,
+    trailing bits 0."""
+    stream = 0
+    n = 0
+    for v in indices:
+        stream = (stream << bits) | (int(v) & ((1 << bits) - 1))
+        n += bits
+    pad = (-n) % 8
+    stream <<= pad
+    return list(stream.to_bytes((n + pad) // 8, "big")) if n else []
+
+
+@dataclass
 class GeneratedModel:
     plan: MemoryPlan
     sizes: dict
@@ -505,6 +609,7 @@ class GeneratedModel:
     output_size: int
     weight_bytes: int = 0      # int8 / int4 weight bytes the layers read
     int4_layers: list = field(default_factory=list)
+    palette_layers: dict = field(default_factory=dict)   # layer index -> Palette
     stream: Optional["StreamPlan"] = None   # set for a streaming model
 
 
@@ -795,7 +900,8 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
                       alignment: int = 4, in_place: bool = True, int4_dense: bool = False,
                       nested_namespace: Optional[str] = None, activation_bits: int = 8,
                       int4_conv: bool = False, generator: str = "tinymind_import_onnx",
-                      streaming: bool = False) -> GeneratedModel:
+                      streaming: bool = False, palette_bits: Optional[int] = None,
+                      palette_per_channel: bool = True) -> GeneratedModel:
     """Write model.hpp for parsed records whose constants weights_header
     (written by emit_weights_header with the same namespace) holds.
 
@@ -805,6 +911,13 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
     int4_conv: the same for every Conv record (1x1 ones included), as a
     QConv2DInt4, and every DepthwiseConv record, as a QDepthwiseConv2DInt4.
     Average pools keep their int8 form.
+    palette_bits: run every Dense, Conv and DepthwiseConv record over
+    palettized weights (qpalette.hpp): its int8 codes clustered to at most
+    2^palette_bits values per output channel (palette_per_channel) or per
+    tensor by palettize_int8(), stored as packed indices plus int8 value
+    tables in model.hpp. The scales, biases and requantizers stay the int8
+    model's, so a model whose weights already take that few values per
+    channel computes exactly what the int8 model computes.
     nested_namespace: put the model inside namespace::nested_namespace, so
     several generated variants can share one weights header.
     activation_bits: 16 runs the model with int16 activations and its int8
@@ -830,6 +943,12 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
     elem = 2 if wide else 1
     if wide and (int4_dense or int4_conv):
         raise ValueError("int4 layers take int8 activations; int4_dense and int4_conv need activation_bits=8")
+    if palette_bits is not None:
+        if not 1 <= palette_bits <= 7:
+            raise ValueError(f"palette_bits must be 1 to 7, not {palette_bits}")
+        if wide or int4_dense or int4_conv:
+            raise ValueError("palettized layers take int8 activations and replace the int8 weights; "
+                             "palette_bits excludes activation_bits=16, int4_dense and int4_conv")
     if wide and alignment % elem != 0:
         raise ValueError("int16 activations need an even arena alignment")
     if wide:
@@ -844,7 +963,7 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
             raise ValueError(f"{layer.name}: reads a layer that runs after it")
     stream = None
     if streaming:
-        if wide or int4_dense or int4_conv:
+        if wide or int4_dense or int4_conv or palette_bits is not None:
             raise ValueError("streaming covers int8 activations with int8 weights")
         layers, stream = plan_stream(layers, alignment)
 
@@ -907,6 +1026,8 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
         includes.append("qpointwiseconv2d.hpp")
     if (int4_dense and "Dense" in ops) or (int4_conv and ({"Conv", "DepthwiseConv"} & set(ops))):
         includes.append("qint4.hpp")
+    if palette_bits is not None and ({"Dense", "Conv", "DepthwiseConv"} & set(ops)):
+        includes.append("qpalette.hpp")
 
     p: list[str] = []
     p.append(ti.copyright_block(f"{generator} (model code generation)"))
@@ -992,6 +1113,7 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
     body: list[str] = []
     weight_bytes = 0
     int4_records: dict = {}
+    palette_records: dict = {}
 
     def ptr(j: int, reader: Optional[int] = None) -> str:
         """Where tensor j lives; for a streaming model, the frames of it that
@@ -1076,6 +1198,47 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
                 size_name = "OutputSize"
             p.append(f"        constexpr {nm}_type {nm}_layer = {{{nm}_weights_int4, {bias4}, {layer.input_zp}, "
                      f"{nm}_requantizers}};\n")
+            p.append(f"        static_assert({nm}_type::{size_name} == {n}, \"{nm}: output size\");\n")
+            body.append(f"        model_detail::{nm}_layer.forward({src}, {dst});\n")
+            continue
+        if palette_bits is not None and layer.op_type in ("Dense", "Conv", "DepthwiseConv"):
+            pal = palette_records.setdefault(i, palettize_int8(layer.weight, palette_bits, palette_per_channel))
+            packed = pack_palette_indices(pal.indices.reshape(-1).tolist(), palette_bits)
+            table_values = [v for t in pal.tables for v in t]
+            weight_bytes += len(packed) + len(table_values)
+            changed = int((pal.codes.astype("int64") != layer.weight.astype("int64")).sum())
+            p.append(f"        // {palette_bits}-bit palette, {'one table per channel' if palette_per_channel else 'one table'} "
+                     f"of {pal.stride}: {len(packed)} index bytes + {len(table_values)} table bytes, "
+                     f"against {layer.weight.size} as int8; {changed} of {layer.weight.size} codes moved.\n")
+            prow = [", ".join(f"{v:3d}" for v in packed[r:r + 16]) for r in range(0, len(packed), 16)]
+            p.append(f"        constexpr uint8_t {nm}_palette_indices[{len(packed)}] = {{\n            "
+                     + ",\n            ".join(prow) + "\n        };\n")
+            trow = [", ".join(f"{v:4d}" for v in table_values[r:r + pal.stride])
+                    for r in range(0, len(table_values), pal.stride)]
+            p.append(f"        constexpr int8_t {nm}_palette_values[{len(table_values)}] = {{\n            "
+                     + ",\n            ".join(trow) + "\n        };\n")
+            outs = g["NumOutputs"] if layer.op_type == "Dense" else (
+                g["NumFilters"] if layer.op_type == "Conv" else g["InputChannels"])
+            rq_array(outs)
+            tail = f"{palette_bits}, {'true' if palette_per_channel else 'false'}, {pal.stride}"
+            if layer.op_type == "Dense":
+                p.append(f"        typedef tinymind::QDensePalettized<int8_t, int32_t, int8_t, {g['NumInputs']}, "
+                         f"{g['NumOutputs']}, {tail}> {nm}_type;\n")
+                size_name = "OutputLength"
+            elif layer.op_type == "Conv":
+                p.append(f"        typedef tinymind::QConv2DPalettized<int8_t, int32_t, int8_t, {g['InputHeight']}, "
+                         f"{g['InputWidth']}, {g['InputChannels']}, {g['KernelHeight']}, {g['KernelWidth']}, "
+                         f"{g['StrideH']}, {g['StrideW']}, {g['NumFilters']}, "
+                         f"{g['PadTop']}, {g['PadBottom']}, {g['PadLeft']}, {g['PadRight']}, {tail}> {nm}_type;\n")
+                size_name = "OutputSize"
+            else:
+                p.append(f"        typedef tinymind::QDepthwiseConv2DPalettized<int8_t, int32_t, int8_t, "
+                         f"{g['InputHeight']}, {g['InputWidth']}, {g['InputChannels']}, {g['KernelHeight']}, "
+                         f"{g['KernelWidth']}, {g['StrideH']}, {g['StrideW']}, "
+                         f"{g['PadTop']}, {g['PadBottom']}, {g['PadLeft']}, {g['PadRight']}, {tail}> {nm}_type;\n")
+                size_name = "OutputSize"
+            p.append(f"        constexpr {nm}_type {nm}_layer = {{{{{nm}_palette_indices, {nm}_palette_values}}, "
+                     f"{bias}, {layer.input_zp}, {nm}_requantizers}};\n")
             p.append(f"        static_assert({nm}_type::{size_name} == {n}, \"{nm}: output size\");\n")
             body.append(f"        model_detail::{nm}_layer.forward({src}, {dst});\n")
             continue
@@ -1317,14 +1480,16 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
         f.write("".join(p))
     return GeneratedModel(plan=plan, sizes=sizes, input_size=in_size, output_size=sizes[last],
                           weight_bytes=weight_bytes,
-                          int4_layers=[int4_records[i] for i in sorted(int4_records)], stream=stream)
+                          int4_layers=[int4_records[i] for i in sorted(int4_records)],
+                          palette_layers=palette_records, stream=stream)
 
 
 def import_onnx_model_with_code(model_path: str, weights_path: str, model_header_path: str,
                                 namespace: str, alignment: int = 4, in_place: bool = True,
                                 int4_dense: bool = False, nested_namespace: Optional[str] = None,
                                 activation_bits: int = 8, int4_conv: bool = False,
-                                streaming: bool = False):
+                                streaming: bool = False, palette_bits: Optional[int] = None,
+                                palette_per_channel: bool = True):
     """Parse an ONNX model and write both the weights header and model.hpp.
     Returns (layers, GeneratedModel). streaming: write step() instead of
     forward() (see plan_stream)."""
@@ -1332,5 +1497,6 @@ def import_onnx_model_with_code(model_path: str, weights_path: str, model_header
     generated = emit_model_header(model_header_path, namespace, layers,
                                   os.path.basename(weights_path), alignment=alignment, in_place=in_place,
                                   int4_dense=int4_dense, nested_namespace=nested_namespace,
-                                  activation_bits=activation_bits, int4_conv=int4_conv, streaming=streaming)
+                                  activation_bits=activation_bits, int4_conv=int4_conv, streaming=streaming,
+                                  palette_bits=palette_bits, palette_per_channel=palette_per_channel)
     return layers, generated

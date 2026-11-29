@@ -72,6 +72,7 @@ EPOCHS = 60
 QAT_EPOCHS = 10
 QAT_LR = 3e-4
 NAMESPACE = "digits"
+PALETTE_BITS = 3
 REFERENCE_LOGITS = 256
 
 
@@ -196,6 +197,13 @@ def main(out_dir=HERE, seed=SEED):
     with open(int4_path) as f:
         assert "_Weights" not in f.read()
     print(f"weights: {generated.weight_bytes} B int8, {int4.weight_bytes} B with every weight layer in int4")
+    # The palettized model: the int8 model's own weight codes, clustered
+    # after training to at most 8 values per output channel and stored as
+    # 3-bit indices into per-channel int8 tables (qpalette.hpp). No
+    # retraining; the scales, biases and requantizers stay the int8 model's.
+    palette = cg.emit_model_header(os.path.join(out_dir, "model_palette.hpp"), NAMESPACE, layers, "weights.hpp",
+                                   nested_namespace="palette", palette_bits=PALETTE_BITS)
+    print(f"palettized: {PALETTE_BITS}-bit indices, weights {palette.weight_bytes} B")
     wide = cg.emit_model_header(os.path.join(out_dir, "model_int16x8.hpp"), NAMESPACE, layers, "weights.hpp",
                                 nested_namespace="int16x8", activation_bits=16)
     print(f"16x8: arena {wide.plan.arena_size} B, weights {wide.weight_bytes} B")

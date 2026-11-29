@@ -162,8 +162,13 @@ output, and every operator not in the table.
 
 `int4_dense` / `int4_conv` (`--int4-dense`, `--int4-conv`) requantize those
 layers' weights to packed int4 as for an ONNX model; the result then no
-longer matches TFLM bit for bit. `activation_bits=16` is not available for a
-TFLite model.
+longer matches TFLM bit for bit. `palette_bits` / `palette_per_channel`
+(`--palette-bits N`, `--palette-per-tensor`) store the weight layers as
+palettized int8 (`cpp/qpalette.hpp`), in the layout of TFLite Micro's own
+LUT compression: the model still matches TFLM bit for bit when every output
+channel already takes at most 2^N distinct codes (a weight-clustered
+model), and each channel's codes are clustered by 1-D k-means first when it
+does not. `activation_bits=16` is not available for a TFLite model.
 
 ## Tests
 

@@ -40,6 +40,7 @@
 
 #include "model.hpp"
 #include "model_int4.hpp"
+#include "model_palette.hpp"
 #include "model_int16x8.hpp"
 #include "reference.hpp"
 
@@ -168,7 +169,7 @@ int main(int argc, char* argv[])
         std::fprintf(stderr, "cannot write %s\n", kResultsCsv);
         return 1;
     }
-    std::fprintf(results, "index,label,tinymind,tinymind_int4,tinymind_16x8,onnxruntime,float");
+    std::fprintf(results, "index,label,tinymind,tinymind_int4,tinymind_16x8,onnxruntime,float,tinymind_palette");
     for (std::size_t p = 0; p < digits::kModelInputSize; ++p)
     {
         std::fprintf(results, ",p%zu", p);
@@ -178,6 +179,8 @@ int main(int argc, char* argv[])
     std::size_t correct = 0;
     std::size_t correctInt4 = 0;
     std::size_t agreeInt4 = 0;
+    std::size_t correctPalette = 0;
+    std::size_t agreePalette = 0;
     std::size_t agreeOrt = 0;
     std::size_t correctOrt = 0;
     std::size_t correctFloat = 0;
@@ -228,13 +231,18 @@ int main(int argc, char* argv[])
         const int predictedInt4 = argmax(logits);
         correctInt4 += (predictedInt4 == labels[n]) ? 1u : 0u;
         agreeInt4 += (predictedInt4 == predicted) ? 1u : 0u;
+        digits::palette::forward(images[n], logits, arena);
+        const int predictedPalette = argmax(logits);
+        correctPalette += (predictedPalette == labels[n]) ? 1u : 0u;
+        agreePalette += (predictedPalette == predicted) ? 1u : 0u;
         const int ort = digits::kOrtPrediction[n];
         const int flt = digits::kFloatPrediction[n];
         correct += (predicted == labels[n]) ? 1u : 0u;
         agreeOrt += (predicted == ort) ? 1u : 0u;
         correctOrt += (ort == labels[n]) ? 1u : 0u;
         correctFloat += (flt == labels[n]) ? 1u : 0u;
-        std::fprintf(results, "%zu,%d,%d,%d,%d,%d,%d", n, labels[n], predicted, predictedInt4, predicted16, ort, flt);
+        std::fprintf(results, "%zu,%d,%d,%d,%d,%d,%d,%d", n, labels[n], predicted, predictedInt4, predicted16, ort, flt,
+                     predictedPalette);
         for (std::size_t p = 0; p < digits::kModelInputSize; ++p)
         {
             std::fprintf(results, ",%d", static_cast<int>(pixels[n][p]));
@@ -273,8 +281,10 @@ int main(int argc, char* argv[])
     std::fprintf(summary, "busiest_layer_bytes,%zu\n", digits::kModelPeakLiveSize);
     std::fprintf(summary, "weight_bytes_int8,%zu\n", digits::kModelWeightBytes);
     std::fprintf(summary, "weight_bytes_int4,%zu\n", digits::int4::kModelWeightBytes);
+    std::fprintf(summary, "weight_bytes_palette,%zu\n", digits::palette::kModelWeightBytes);
     std::fprintf(summary, "accuracy_int8,%.4f\n", correct / static_cast<double>(digits::kTestCount));
     std::fprintf(summary, "accuracy_int4,%.4f\n", correctInt4 / static_cast<double>(digits::kTestCount));
+    std::fprintf(summary, "accuracy_palette,%.4f\n", correctPalette / static_cast<double>(digits::kTestCount));
     std::fprintf(summary, "accuracy_16x8,%.4f\n", correct16 / static_cast<double>(digits::kTestCount));
     std::fprintf(summary, "arena_bytes_16x8,%zu\n", digits::int16x8::kModelArenaSize);
     std::fprintf(summary, "same_class_as_float_int8,%zu\n", agreeFloat);
@@ -295,8 +305,10 @@ int main(int argc, char* argv[])
                 digits::kModelArenaSize, digits::kModelUnsharedSize, digits::kModelPeakLiveSize);
     std::printf("int4 weights accuracy:          %.4f (same class as int8 on %zu of %zu)\n",
                 correctInt4 / total, agreeInt4, digits::kTestCount);
-    std::printf("weights:                        %zu bytes int8, %zu bytes in int4\n",
-                digits::kModelWeightBytes, digits::int4::kModelWeightBytes);
+    std::printf("palettized accuracy:            %.4f (same class as int8 on %zu of %zu)\n",
+                correctPalette / total, agreePalette, digits::kTestCount);
+    std::printf("weights:                        %zu bytes int8, %zu bytes in int4, %zu bytes palettized\n",
+                digits::kModelWeightBytes, digits::int4::kModelWeightBytes, digits::palette::kModelWeightBytes);
     std::printf("16x8 accuracy:                  %.4f (arena %zu bytes, same weights)\n", correct16 / total,
                 digits::int16x8::kModelArenaSize);
     std::printf("same class as the float model:  int8 %zu, 16x8 %zu of %zu\n", agreeFloat, agreeFloat16,

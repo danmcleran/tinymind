@@ -107,8 +107,8 @@ records, generated = generate_model(
     its input flattened in NHWC order; PyTorch flattens NCHW, so permute
     that layer's weights (`w.reshape(out, C, H, W).transpose(0, 2, 3, 1)`).
   * The code generator's options pass through: `activation_bits=16` (16x8,
-    its softmax included), `int4_dense` and `int4_conv`, `alignment`,
-    `in_place`, `nested_namespace`.
+    its softmax included), `int4_dense` and `int4_conv`, `palette_bits`
+    and `palette_per_channel`, `alignment`, `in_place`, `nested_namespace`.
 
 ## Observers
 

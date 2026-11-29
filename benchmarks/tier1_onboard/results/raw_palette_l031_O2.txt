@@ -1,0 +1,6 @@
+img=palette board=l031 level=O2 dsp=0 compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
+size   18676	      0	   1684	  20360	   4f88	build/l031/O2/palette.elf
+# begin bench
+work=digits_palette med=823837 min=823718 max=823899 stack=2180 match=1 
+stack_baseline=208 static_ram=1684 
+# end bench

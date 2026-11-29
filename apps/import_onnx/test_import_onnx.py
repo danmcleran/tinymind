@@ -934,6 +934,68 @@ def _compile(src_text, workdir, tag, defines):
     return exe
 
 
+class PaletteClustering(unittest.TestCase):
+    """palettize_int8's clustering and pack_palette_indices; numpy only."""
+
+    def test_cluster_1d_is_optimal(self):
+        """Over 300 random small sets of codes and counts, _cluster_1d's
+        grouping has the least weighted squared error of every assignment of
+        the codes to k groups (brute force). Putting the last group's start
+        one value late fails it."""
+        import itertools
+        rng = np.random.default_rng(1)
+
+        def error(values, counts, groups):
+            total = 0.0
+            for g in set(groups):
+                vv = [v for v, gg in zip(values, groups) if gg == g]
+                cc = [c for c, gg in zip(counts, groups) if gg == g]
+                m = sum(a * b for a, b in zip(vv, cc)) / sum(cc)
+                total += sum(c * (v - m) ** 2 for v, c in zip(vv, cc))
+            return total
+
+        for _ in range(300):
+            u = int(rng.integers(2, 8))
+            k = int(rng.integers(1, 5))
+            values = sorted(rng.choice(np.arange(-20, 20), u, replace=False).tolist())
+            counts = rng.integers(1, 6, u).tolist()
+            groups, centers = cg._cluster_1d(values, counts, k)
+            self.assertLessEqual(len(centers), k)
+            best = min(error(values, counts, list(p)) for p in itertools.product(range(k), repeat=u))
+            self.assertAlmostEqual(error(values, counts, list(groups)), best, places=9)
+
+    def test_palettize_int8(self):
+        rng = np.random.default_rng(2)
+        w = rng.integers(-128, 128, (6, 40)).astype(np.int8)
+        previous = None
+        for bits in range(1, 8):
+            for per_channel in (True, False):
+                pal = cg.palettize_int8(w, bits, per_channel)
+                self.assertLessEqual(pal.stride, 1 << bits)
+                self.assertLess(int(pal.indices.max()), pal.stride)
+                self.assertEqual(len(pal.tables), 6 if per_channel else 1)
+                for r in range(6):
+                    table = pal.tables[r if per_channel else 0]
+                    np.testing.assert_array_equal(np.asarray(table)[pal.indices[r]], pal.codes[r])
+            err = float(np.abs(cg.palettize_int8(w, bits).codes.astype(int) - w).mean())
+            if previous is not None:
+                self.assertLessEqual(err, previous)   # a wider index never loses
+            previous = err
+        # Few enough distinct codes: kept exactly.
+        few = np.array([[3, -3, 3, 7], [0, 0, 1, 1]], dtype=np.int8)
+        np.testing.assert_array_equal(cg.palettize_int8(few, 2).codes, few)
+        with self.assertRaisesRegex(ValueError, "1 to 7"):
+            cg.palettize_int8(w, 8)
+
+    def test_pack_palette_indices(self):
+        """TFLite Micro's bit order, as packPaletteIndices: element 0 in the
+        most significant bits of byte 0, trailing bits 0."""
+        self.assertEqual(cg.pack_palette_indices([1, 2], 4), [0x12])
+        self.assertEqual(cg.pack_palette_indices([1, 2, 3, 4, 5, 6, 7, 0], 3), [0x29, 0xCB, 0xB8])
+        self.assertEqual(cg.pack_palette_indices([1], 3), [0x20])
+        self.assertEqual(cg.pack_palette_indices([], 5), [])
+
+
 @unittest.skipIf(GXX is None, "needs g++")
 class BuilderMirrors(unittest.TestCase):
     """Runs without onnx: the constants model.hpp bakes in equal what the
@@ -1047,7 +1109,7 @@ int main()
 
 
 def compile_model(layers, workdir, tag, in_place=True, extra=(), int4_dense=False, activation_bits=8,
-                  int4_conv=False):
+                  int4_conv=False, palette_bits=None, palette_per_channel=True):
     """Generate weights.hpp + model.hpp and build a driver around forward().
     Built freestanding (FLOAT=0, STD=0): the generated model must not need
     the host-only builders."""
@@ -1056,7 +1118,8 @@ def compile_model(layers, workdir, tag, in_place=True, extra=(), int4_dense=Fals
     ti.emit_weights_header(weights, tag, layers)
     generated = cg.emit_model_header(model, tag, layers, os.path.basename(weights), in_place=in_place,
                                      int4_dense=int4_dense, activation_bits=activation_bits,
-                                     int4_conv=int4_conv)
+                                     int4_conv=int4_conv, palette_bits=palette_bits,
+                                     palette_per_channel=palette_per_channel)
     src = MODEL_DRIVER.replace("@HEADER@", os.path.basename(model)).replace("@NS@", tag)
     exe = _compile(src, workdir, f"{tag}_driver",
                    ["-DTINYMIND_ENABLE_QUANTIZATION=1", "-DTINYMIND_ENABLE_FLOAT=0", "-DTINYMIND_ENABLE_STD=0"]
@@ -1280,6 +1343,70 @@ class ModelCodegen(unittest.TestCase):
             np.testing.assert_array_equal(got, want)
             saved = sum(l.weight.size - (l.weight.size + 1) // 2 for l in weighted)
             self.assertEqual(g8.weight_bytes - g4.weight_bytes, saved)
+
+    def test_palette_is_exact_when_the_palette_can_hold_the_weights(self):
+        """Snap every weight layer's int8 codes to 2^bits values per output
+        channel (or per tensor): palettization then moves no code, and the
+        palettized model must equal the int8 model bit for bit, with every
+        layer kind (Conv, the 1x1 ones too, depthwise, dense), both table
+        modes and several widths, including ones whose rows start mid-byte."""
+        cases = ((ConvNet(), INPUT_SHAPE, 0, True, 4, True), (ResNetish(False), GRAPH_INPUT_SHAPE, 1, True, 3, True),
+                 (ResNetish(False), GRAPH_INPUT_SHAPE, 2, False, 2, False), (ConvNet(), INPUT_SHAPE, 3, True, 5, False))
+        for k, (net, shape, seed, per_channel, bits, table_per_channel) in enumerate(cases):
+            torch.manual_seed(seed)
+            tag = f"cg_pal_{k}"
+            path = export_and_quantize(net, shape, self.workdir, "QDQ", per_channel, tag)
+            layers = ti.parse_onnx_model(path)
+            weighted = [l for l in layers if l.op_type in ("Conv", "DepthwiseConv", "Dense")]
+            self.assertTrue({"Conv", "Dense"} <= {l.op_type for l in weighted})
+            for l in weighted:
+                snapped = cg.palettize_int8(l.weight, bits, table_per_channel)
+                l.weight = snapped.codes
+                again = cg.palettize_int8(l.weight, bits, table_per_channel)
+                np.testing.assert_array_equal(again.codes, l.weight)
+            exe8, g8 = compile_model(layers, self.workdir, tag + "_8")
+            exep, gp = compile_model(layers, self.workdir, tag + "_p", palette_bits=bits,
+                                     palette_per_channel=table_per_channel)
+            self.assertEqual(len(gp.palette_layers), len(weighted))
+            want, got = run_exes([exe8, exep], nhwc_inputs(shape, layers[0]))
+            np.testing.assert_array_equal(got, want)
+            # Packed indices plus tables per palettized layer; records that
+            # keep int8 weights (an average pool's) count as before. On these
+            # small layers the tables can outweigh the saving, so only the
+            # byte count is pinned, not a saving.
+            others = g8.weight_bytes - sum(int(l.weight.size) for l in weighted)
+            expected = others + sum((pal.indices.size * bits + 7) // 8 + len(pal.tables) * pal.stride
+                                    for pal in gp.palette_layers.values())
+            self.assertEqual(gp.weight_bytes, expected)
+
+    def test_palette_tracks_onnx_runtime(self):
+        """Real clustering of trained weights: 4-bit palettes per channel stay
+        close to ONNX Runtime, and closer than 2-bit ones."""
+        torch.manual_seed(0)
+        tag = "cg_palr"
+        path = export_and_quantize(ConvNet(), INPUT_SHAPE, self.workdir, "QDQ", True, tag)
+        layers = ti.parse_onnx_model(path)
+        corr = {}
+        for bits in (2, 4):
+            exe, g = compile_model(layers, self.workdir, f"{tag}_{bits}", palette_bits=bits)
+            ref, got = run_both(path, layers, exe, calibration_like=True)
+            err = np.abs(ref - got)
+            corr[bits] = float(np.corrcoef(ref.reshape(-1), got.reshape(-1))[0, 1])
+            print(f"\n  {bits}-bit palettes: mean |ort - tinymind| {err.mean():.2f} LSB, max {err.max()} LSB, "
+                  f"correlation {corr[bits]:.4f}, weights {g.weight_bytes} bytes")
+        self.assertGreater(corr[4], 0.97)
+        self.assertGreater(corr[4], corr[2])
+
+    def test_palette_refuses_what_it_cannot_run(self):
+        torch.manual_seed(0)
+        path = export_and_quantize(ConvNet(), INPUT_SHAPE, self.workdir, "QDQ", True, "cg_palx")
+        layers = ti.parse_onnx_model(path)
+        out = os.path.join(self.workdir, "cg_palx_model.hpp")
+        for kwargs, needle in (({"palette_bits": 0}, "1 to 7"), ({"palette_bits": 8}, "1 to 7"),
+                               ({"palette_bits": 4, "int4_dense": True}, "int4"),
+                               ({"palette_bits": 4, "activation_bits": 16}, "activation_bits=16")):
+            with self.assertRaisesRegex(ValueError, needle):
+                cg.emit_model_header(out, "x", layers, "w.hpp", **kwargs)
 
     def test_int4_conv_tracks_onnx_runtime(self):
         """Real int4 requantization of every weight layer: close to ONNX

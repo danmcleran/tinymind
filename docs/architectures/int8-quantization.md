@@ -193,6 +193,29 @@ The ONNX code generator produces either variant from an int8 ONNX Runtime model:
 
 Requantizing trained weights to int4 costs accuracy the training never saw. [`apps/import_onnx/tinymind_qat.py`](https://github.com/danmcleran/tinymind/blob/master/apps/import_onnx/tinymind_qat.py) is quantization-aware training for the int4 options, in PyTorch: it holds every `Conv2d` and `Linear` weight on exactly the grid the code generator will use, with a straight-through gradient, for a few epochs of fine-tuning. On the digits model over training seeds 1 to 10, int4 averages 96.46% with it against 95.11% without it and 96.83% for int8, and it wins on every seed.
 
+## Palettized Weights
+
+[`qpalette.hpp`](https://github.com/danmcleran/tinymind/blob/master/cpp/qpalette.hpp) stores a weight layer as small indices into tables of int8 codes, the layout TFLite Micro's DECODE operator reads for its LUT compression.
+
+| Layer | Notes |
+|---|---|
+| `QDensePalettized<In, Accum, Out, NumInputs, NumOutputs, Bits, PerChannelTables, TableStride>` | One requantizer per output. Decodes one row at a time onto the stack (four with the Arm DSP backend's four-row kernel) and runs the int8 single-pixel kernel over it; a row longer than `TINYMIND_PALETTE_DECODE_MAX_BYTES` is decoded and summed in pieces |
+| `QConv2DPalettized<..., Bits, PerChannelTables, TableStride>` | `QConv2DPerChannel`'s parameters. A tensor of up to `TINYMIND_PALETTE_DECODE_MAX_BYTES` (1,024) weights is decoded whole and the int8 layer runs over it (the pointwise kernels for an unpadded stride-1 1x1 kernel); a larger one is decoded one filter at a time |
+| `QDepthwiseConv2DPalettized<..., Bits, PerChannelTables, TableStride>` | `QDepthwiseConv2D` with the `PaletteWeights` storage tag: each channel's taps are decoded before its pixels are swept |
+
+The indices are 1 to 7 bits wide, packed as one big-endian bit stream (element 0 in the top bits of byte 0); a table holds `TableStride` int8 entries (2^Bits by default) and serves one output channel or the whole tensor. Because the table values are int8 codes on the layer's own scales, a palettized layer computes exactly what the int8 layer computes over the decoded weights, with the same biases and requantizers. That makes palettization a post-training step with no recalibration: the code generators' `palette_bits=N` clusters each output channel's int8 codes into at most 2^N groups by exact 1-D k-means (dynamic programming over the sorted distinct codes) and replaces each code by its group's rounded mean. A model whose channels already take few enough distinct codes, such as one trained with weight clustering, is reproduced exactly.
+
+On [`onnx_digits_int8`]({{ site.baseurl }}/examples/onnx_digits_int8), with no retraining:
+
+| | int8 | int4 (QAT) | palettized, 3-bit | palettized, 2-bit |
+|---|---:|---:|---:|---:|
+| Accuracy | 97.0% | 97.1% | 97.3% | 95.1% |
+| Weight bytes | 3,408 | 1,704 | 1,678 | 1,052 |
+
+The 3-bit model compiles to 6,284 bytes of code and read-only data for a Cortex-M0+ at `-Os`.
+
+int4 needs quantization-aware training to keep that accuracy: requantized after training it averages 1.7 points below int8 over 10 seeds. The tables cost 2^N bytes per output channel, so on a layer with few weights per channel they can outweigh the saving. The decoding costs time on every call: the 3-bit model takes 1.1% longer than int8 on a Cortex-M4 with scalar kernels, 10.5% with the Arm DSP backend and 8.9% on a Cortex-M0+, nearly all of it in the dense layer, whose 2,560 weights are decoded at about 5.7 cycles each. The decoded convolution weights cost stack, 528 to 544 bytes more than int8 at the deepest point.
+
 ## A Minimal int8 Pipeline
 
 ```cpp
@@ -333,7 +356,7 @@ The [PyTorch → tinymind int8 (importer)]({{ site.baseurl }}/getting-started/py
 The int8 path is intentionally minimal:
 
 - **Quantization-aware training only for int4 weights** — the int8 and 16x8 paths are post-training: train in your favorite float framework, calibrate and import. `tinymind_qat.py` covers the int4 weight options, and fake-quantizes no activations.
-- **int4 and int16 are limited** — most layers here are int8 weights, int8 activations, int32 accumulators. Packed int4 weights exist for dense, convolution and depthwise layers, and int16 activations with int8 weights (TFLite's 16x8) for dense, convolution, depthwise, max pooling, add, LUT activations and softmax (see [Int4 Weights and 16x8 Activations](#int4-weights-and-16x8-activations)). (Mixed precision *is* supported via the `qbridge.hpp` converters into the `QValue` Q-format pipeline and the `fp16_t` / `bf16_t` storage tier — see [Mixed Precision]({{ site.baseurl }}/architectures/mixed-precision).)
+- **int4 and int16 are limited** — most layers here are int8 weights, int8 activations, int32 accumulators. Packed int4 weights and palettized weights exist for dense, convolution and depthwise layers, and int16 activations with int8 weights (TFLite's 16x8) for dense, convolution, depthwise, max pooling, add, LUT activations and softmax (see [Int4 Weights and 16x8 Activations](#int4-weights-and-16x8-activations)). (Mixed precision *is* supported via the `qbridge.hpp` converters into the `QValue` Q-format pipeline and the `fp16_t` / `bf16_t` storage tier — see [Mixed Precision]({{ site.baseurl }}/architectures/mixed-precision).)
 - **No whole-graph conv+bn+relu auto-fusion pass** — each layer is standalone. ReLU folds into the upstream `Requantizer` via `clampForRelu`; Conv2D + BatchNorm fuses **pre-quantization** via `foldBatchNorm`. The library never walks the graph to do this for you — the importer / caller stitches the fused weights together at calibration time.
 - **No runtime CPU dispatch** — SIMD gates are compile-time; the library compiles for one ISA per build. Fat-binary dispatch is the caller's problem.
 
