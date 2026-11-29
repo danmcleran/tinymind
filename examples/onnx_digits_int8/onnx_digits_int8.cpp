@@ -41,6 +41,7 @@
 #include "model.hpp"
 #include "model_int4.hpp"
 #include "model_palette.hpp"
+#include "model_blob.hpp"
 #include "model_int16x8.hpp"
 #include "reference.hpp"
 
@@ -51,6 +52,12 @@ namespace
     const char* const kPlanCsv = "onnx_digits_int8_plan.csv";
     const char* const kSummaryCsv = "onnx_digits_int8_summary.csv";
     const char* const kLogitsCsv = "onnx_digits_int8_logits.csv";
+    const char* const kInt8Blob = "../models/digits_int8.bin";
+    const char* const kQatBlob = "../models/digits_qat_int8.bin";
+
+    // Two weight-blob slots, as a device keeps the bound blob and the update.
+    uint8_t blobSlot[2][digits::blob::kModelBlobSize];
+    digits::blob::ModelParams blobParams[2];
 
     alignas(digits::kModelArenaAlignment) int8_t arena[digits::kModelArenaSize];
     alignas(digits::int16x8::kModelArenaAlignment) int16_t arena16[digits::int16x8::kModelArenaSize / sizeof(int16_t)];
@@ -93,6 +100,20 @@ namespace
         }
         std::fclose(f);
         return true;
+    }
+
+    // Read a blob file into a slot; its size in bytes, or 0.
+    std::size_t loadBlob(const char* path, uint8_t* slot)
+    {
+        std::FILE* f = std::fopen(path, "rb");
+        if (f == nullptr)
+        {
+            std::fprintf(stderr, "cannot open %s\n", path);
+            return 0;
+        }
+        const std::size_t n = std::fread(slot, 1, digits::blob::kModelBlobSize, f);
+        std::fclose(f);
+        return n;
     }
 
     template<typename T>
@@ -253,6 +274,44 @@ int main(int argc, char* argv[])
     std::fclose(logitsCsv);
     const double referenceCount = static_cast<double>(digits::kReferenceLogitCount * digits::kModelOutputSize);
 
+    // The weight-blob model: bind the int8 model's blob (slot 0), then take
+    // an update to the QAT model's weights in slot 1. A corrupted update is
+    // refused and slot 0 stays in service; the intact one binds.
+    using digits::blob::bindWeights;
+    const std::size_t int8BlobSize = loadBlob(kInt8Blob, blobSlot[0]);
+    const tinymind::WeightBlobStatus int8Bound = bindWeights(blobSlot[0], int8BlobSize, blobParams[0]);
+    if (int8Bound != tinymind::WeightBlobStatus::Ok)
+    {
+        std::fprintf(stderr, "%s: %s\n", kInt8Blob, tinymind::weightBlobStatusName(int8Bound));
+        return 1;
+    }
+    std::size_t blobAgree = 0;
+    for (std::size_t n = 0; n < digits::kTestCount; ++n)
+    {
+        int8_t blobLogits[digits::kModelOutputSize];
+        digits::forward(images[n], logits, arena);
+        digits::blob::forward(blobParams[0], images[n], blobLogits, arena);
+        blobAgree += (std::memcmp(logits, blobLogits, sizeof(logits)) == 0) ? 1u : 0u;
+    }
+    const std::size_t qatBlobSize = loadBlob(kQatBlob, blobSlot[1]);
+    blobSlot[1][qatBlobSize / 2] = static_cast<uint8_t>(blobSlot[1][qatBlobSize / 2] ^ 0x10u);
+    const tinymind::WeightBlobStatus corrupted = bindWeights(blobSlot[1], qatBlobSize, blobParams[1]);
+    blobSlot[1][qatBlobSize / 2] = static_cast<uint8_t>(blobSlot[1][qatBlobSize / 2] ^ 0x10u);
+    tinymind::WeightBlobHeader update = {0, 0, 0, 0};
+    const tinymind::WeightBlobStatus updated = bindWeights(blobSlot[1], qatBlobSize, blobParams[1], &update);
+    if (corrupted == tinymind::WeightBlobStatus::Ok || updated != tinymind::WeightBlobStatus::Ok)
+    {
+        std::fprintf(stderr, "%s: corrupted copy %s, intact copy %s\n", kQatBlob,
+                     tinymind::weightBlobStatusName(corrupted), tinymind::weightBlobStatusName(updated));
+        return 1;
+    }
+    std::size_t correctUpdate = 0;
+    for (std::size_t n = 0; n < digits::kTestCount; ++n)
+    {
+        digits::blob::forward(blobParams[1], images[n], logits, arena);
+        correctUpdate += (argmax(logits) == labels[n]) ? 1u : 0u;
+    }
+
     std::FILE* plan = std::fopen(kPlanCsv, "w");
     if (plan == nullptr)
     {
@@ -282,6 +341,10 @@ int main(int argc, char* argv[])
     std::fprintf(summary, "weight_bytes_int8,%zu\n", digits::kModelWeightBytes);
     std::fprintf(summary, "weight_bytes_int4,%zu\n", digits::int4::kModelWeightBytes);
     std::fprintf(summary, "weight_bytes_palette,%zu\n", digits::palette::kModelWeightBytes);
+    std::fprintf(summary, "blob_bytes,%zu\n", digits::blob::kModelBlobSize);
+    std::fprintf(summary, "blob_params_ram_bytes,%zu\n", sizeof(digits::blob::ModelParams));
+    std::fprintf(summary, "blob_same_logits,%zu\n", blobAgree);
+    std::fprintf(summary, "accuracy_blob_update,%.4f\n", correctUpdate / static_cast<double>(digits::kTestCount));
     std::fprintf(summary, "accuracy_int8,%.4f\n", correct / static_cast<double>(digits::kTestCount));
     std::fprintf(summary, "accuracy_int4,%.4f\n", correctInt4 / static_cast<double>(digits::kTestCount));
     std::fprintf(summary, "accuracy_palette,%.4f\n", correctPalette / static_cast<double>(digits::kTestCount));
@@ -309,6 +372,14 @@ int main(int argc, char* argv[])
                 correctPalette / total, agreePalette, digits::kTestCount);
     std::printf("weights:                        %zu bytes int8, %zu bytes in int4, %zu bytes palettized\n",
                 digits::kModelWeightBytes, digits::int4::kModelWeightBytes, digits::palette::kModelWeightBytes);
+    std::printf("weight blob:                    %zu bytes, ModelParams %zu bytes of RAM\n",
+                digits::blob::kModelBlobSize, sizeof(digits::blob::ModelParams));
+    std::printf("blob-bound int8 model:          same logits as model.hpp on %zu of %zu\n", blobAgree,
+                digits::kTestCount);
+    std::printf("corrupted update:               refused (%s); the bound weights stay\n",
+                tinymind::weightBlobStatusName(corrupted));
+    std::printf("update to the QAT weights:      model version %u, accuracy %.4f\n",
+                static_cast<unsigned>(update.model_version), correctUpdate / total);
     std::printf("16x8 accuracy:                  %.4f (arena %zu bytes, same weights)\n", correct16 / total,
                 digits::int16x8::kModelArenaSize);
     std::printf("same class as the float model:  int8 %zu, 16x8 %zu of %zu\n", agreeFloat, agreeFloat16,

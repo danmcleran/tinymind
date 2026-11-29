@@ -1108,6 +1108,100 @@ int main()
 """
 
 
+BLOB_DRIVER = r"""
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include "@HEADER@"
+
+// The blob is loaded one byte past an aligned address: bindWeights must not
+// need an aligned blob.
+static uint8_t storage[(1 << 20) + 1];
+
+int main(int argc, char** argv)
+{
+    if (argc < 2) { return 4; }
+    uint8_t* const blob = storage + 1;
+    std::FILE* f = std::fopen(argv[1], "rb");
+    if (f == nullptr) { return 5; }
+    const std::size_t size = std::fread(blob, 1, sizeof(storage) - 1, f);
+    std::fclose(f);
+    static @NS@::ModelParams params;
+    const tinymind::WeightBlobStatus status = @NS@::bindWeights(blob, size, params);
+    if (status != tinymind::WeightBlobStatus::Ok)
+    {
+        std::printf("%s\n", tinymind::weightBlobStatusName(status));
+        return 3;
+    }
+    typedef @NS@::ModelActivationType T;
+    static T input[@NS@::kModelInputSize];
+    static T output[@NS@::kModelOutputSize];
+    alignas(@NS@::kModelArenaAlignment) static T arena[@NS@::kModelArenaSize > 0 ? @NS@::kModelArenaSize / sizeof(T) : 1];
+    std::memset(arena, 0x5A, sizeof(arena));
+    for (std::size_t i = 0; i < @NS@::kModelInputSize; ++i)
+    {
+        int v;
+        if (std::scanf("%d", &v) != 1) { return 2; }
+        input[i] = static_cast<T>(v);
+    }
+    @NS@::forward(params, input, output, arena);
+    for (std::size_t i = 0; i < @NS@::kModelOutputSize; ++i)
+    {
+        std::printf("%d\n", static_cast<int>(output[i]));
+    }
+    return 0;
+}
+"""
+
+
+def compile_blob_model(layers, workdir, tag, palette_bits=None, palette_per_channel=True, extra=()):
+    """model.hpp with weights_blob=True, its blob written next to it, and a
+    driver that binds a blob named on its command line. Freestanding."""
+    model = os.path.join(workdir, f"{tag}_model.hpp")
+    generated = cg.emit_model_header(model, tag, layers, "unused.hpp", palette_bits=palette_bits,
+                                     palette_per_channel=palette_per_channel, weights_blob=True)
+    blob = os.path.join(workdir, f"{tag}.bin")
+    with open(blob, "wb") as f:
+        f.write(generated.blob.data)
+    src = BLOB_DRIVER.replace("@HEADER@", os.path.basename(model)).replace("@NS@", tag)
+    exe = _compile(src, workdir, f"{tag}_driver",
+                   ["-DTINYMIND_ENABLE_QUANTIZATION=1", "-DTINYMIND_ENABLE_FLOAT=0", "-DTINYMIND_ENABLE_STD=0"]
+                   + list(extra))
+    return exe, generated, blob
+
+
+def run_blob(exe, blob, q_inputs):
+    outs = []
+    for q in q_inputs:
+        stdin = "\n".join(str(v) for v in q.reshape(-1).tolist()) + "\n"
+        res = subprocess.run([exe, blob], input=stdin, capture_output=True, text=True)
+        if res.returncode != 0:
+            raise RuntimeError(f"exit {res.returncode}: {res.stdout.strip()} {res.stderr.strip()}")
+        outs.append([int(v) for v in res.stdout.split()])
+    return np.array(outs)
+
+
+def blob_status(exe, blob_bytes, workdir, tag, q_input):
+    """bindWeights' refusal for these blob bytes ("ok" if it binds)."""
+    path = os.path.join(workdir, f"{tag}.bin")
+    with open(path, "wb") as f:
+        f.write(blob_bytes)
+    stdin = "\n".join(str(v) for v in q_input.reshape(-1).tolist()) + "\n"
+    res = subprocess.run([exe, path], input=stdin, capture_output=True, text=True)
+    return "ok" if res.returncode == 0 else res.stdout.strip()
+
+
+def refresh_crcs(data: bytes) -> bytes:
+    """Recompute a blob's payload and header CRCs, so that a planted value
+    reaches the range checks."""
+    import struct
+    import zlib
+    b = bytearray(data)
+    b[16:20] = struct.pack("<I", zlib.crc32(bytes(b[32:])))
+    b[28:32] = struct.pack("<I", zlib.crc32(bytes(b[:28])))
+    return bytes(b)
+
+
 def compile_model(layers, workdir, tag, in_place=True, extra=(), int4_dense=False, activation_bits=8,
                   int4_conv=False, palette_bits=None, palette_per_channel=True):
     """Generate weights.hpp + model.hpp and build a driver around forward().
@@ -1396,6 +1490,115 @@ class ModelCodegen(unittest.TestCase):
                   f"correlation {corr[bits]:.4f}, weights {g.weight_bytes} bytes")
         self.assertGreater(corr[4], 0.97)
         self.assertGreater(corr[4], corr[2])
+
+    def test_blob_model_equals_constexpr_model(self):
+        """weights_blob=True moves every trained value into the blob: bound,
+        the model must compute exactly what the constexpr model computes,
+        over every record kind the int8 generator emits (Conv, 1x1 Conv,
+        depthwise, dense per-channel and per-tensor, max, average and global
+        average pooling, Add, Softmax, Sigmoid, Tanh) and with palettized
+        weights. One build runs under ASan and UBSan."""
+        cases = ((ConvNet(), INPUT_SHAPE, True, None, ()), (ResNetish(False), GRAPH_INPUT_SHAPE, False, None, ()),
+                 (ResNetish(True), GRAPH_INPUT_SHAPE, True, None, ("-fsanitize=address,undefined",
+                                                                   "-fno-sanitize-recover=all")),
+                 (ActNet(), (1, 6), False, None, ()), (ResNetish(False), GRAPH_INPUT_SHAPE, True, 3, ()))
+        for k, (net, shape, per_channel, bits, extra) in enumerate(cases):
+            torch.manual_seed(k)
+            tag = f"cg_blob_{k}"
+            path = export_and_quantize(net, shape, self.workdir, "QDQ", per_channel, tag)
+            layers = ti.parse_onnx_model(path)
+            exe_c, _ = compile_model(layers, self.workdir, tag + "_c", palette_bits=bits)
+            exe_b, gb, blob = compile_blob_model(layers, self.workdir, tag + "_b", palette_bits=bits, extra=extra)
+            qs = nhwc_inputs(shape, layers[0]) if len(shape) == 4 else [
+                np.random.default_rng(i).integers(-128, 128, size=shape) for i in range(16)]
+            want = run_exes([exe_c], qs)[0]
+            got = run_blob(exe_b, blob, qs)
+            np.testing.assert_array_equal(got, want)
+            self.assertEqual(len(gb.blob.data), 32 + gb.blob.payload_size)
+
+    def test_blob_from_a_retrained_model_binds(self):
+        """The point of a blob: code generated from one training run, bound
+        to the blob of another run of the same architecture, computes exactly
+        what the second run's own constexpr model computes. A blob for a
+        different architecture is refused by weights_blob() when given the
+        code's layout hash, and by bindWeights() on the device."""
+        torch.manual_seed(11)
+        a = ti.parse_onnx_model(export_and_quantize(ResNetish(False), GRAPH_INPUT_SHAPE, self.workdir, "QDQ",
+                                                    True, "cg_blob_ra"))
+        torch.manual_seed(12)
+        b = ti.parse_onnx_model(export_and_quantize(ResNetish(False), GRAPH_INPUT_SHAPE, self.workdir, "QDQ",
+                                                    True, "cg_blob_rb"))
+        self.assertFalse(np.array_equal(a[0].weight, b[0].weight))
+        exe_a, ga, _ = compile_blob_model(a, self.workdir, "cg_blob_ca")
+        blob_b = cg.weights_blob(b, layout_hash=ga.blob.layout_hash, model_version=7)
+        path_b = os.path.join(self.workdir, "cg_blob_b.bin")
+        with open(path_b, "wb") as f:
+            f.write(blob_b.data)
+        exe_cb, _ = compile_model(b, self.workdir, "cg_blob_cb")
+        qs = nhwc_inputs(GRAPH_INPUT_SHAPE, b[0])
+        np.testing.assert_array_equal(run_blob(exe_a, path_b, qs), run_exes([exe_cb], qs)[0])
+        # A different architecture.
+        torch.manual_seed(0)
+        other = ti.parse_onnx_model(export_and_quantize(ConvNet(), INPUT_SHAPE, self.workdir, "QDQ", True,
+                                                        "cg_blob_rx"))
+        with self.assertRaisesRegex(ValueError, "layout hash"):
+            cg.weights_blob(other, layout_hash=ga.blob.layout_hash)
+        q0 = qs[0]
+        self.assertEqual(blob_status(exe_a, cg.weights_blob(other).data, self.workdir, "cg_blob_x", q0),
+                         "layout mismatch")
+        # Palettized weights are a different layout too.
+        self.assertEqual(blob_status(exe_a, cg.weights_blob(b, palette_bits=4).data, self.workdir, "cg_blob_x",
+                                     q0), "layout mismatch")
+
+    def test_blob_corruption_is_refused(self):
+        """Every check bindWeights() makes, each by a planted defect: a
+        flipped payload or header bit, a short blob, a wrong magic or format
+        version, and, with the CRCs recomputed so the blob gets as far as
+        the range checks, a requantizer shift of 40, a negative multiplier,
+        qmin above qmax and an Add left shift of 31."""
+        import struct
+        torch.manual_seed(5)
+        layers = ti.parse_onnx_model(export_and_quantize(ResNetish(False), GRAPH_INPUT_SHAPE, self.workdir,
+                                                         "QDQ", True, "cg_blob_k"))
+        exe, g, _ = compile_blob_model(layers, self.workdir, "cg_blob_k")
+        good = g.blob.data
+        q0 = nhwc_inputs(GRAPH_INPUT_SHAPE, layers[0])[0]
+        self.assertEqual(blob_status(exe, good, self.workdir, "cg_blob_k0", q0), "ok")
+        fields = cg._blob_model_fields(layers) + [f for bl in cg._blob_layers(layers) for f in bl.fields]
+        offsets, _ = cg._blob_offsets(fields)
+        at = {f.name: 32 + off for f, off in zip(fields, offsets)}
+        rq = next(f.name for f in fields if f.kind == "rqa")
+        add_shift = next(f.name for f in fields if f.name.endswith("_left_shift"))
+
+        def flip(i):
+            b = bytearray(good)
+            b[i] ^= 1
+            return bytes(b)
+
+        def put(i, fmt, *v):
+            b = bytearray(good)
+            b[i:i + struct.calcsize(fmt)] = struct.pack(fmt, *v)
+            return refresh_crcs(bytes(b))
+
+        cases = ((flip(len(good) - 5), "bad payload CRC"), (flip(20), "bad header CRC"),
+                 (good[:-1], "too small"), (good[:20], "too small"), (b"XMWB" + good[4:], "bad magic"),
+                 (put(4, "<H", 2), "unsupported version"),
+                 (put(at[rq] + 4, "<i", 40), "parameter out of range"),
+                 (put(at[rq], "<i", -5), "parameter out of range"),
+                 (put(at[rq] + 9, "<bb", 120, 100), "parameter out of range"),
+                 (put(at[add_shift], "<i", 31), "parameter out of range"),
+                 (put(at["input_zero_point"], "<i", 200), "parameter out of range"))
+        for k, (data, want) in enumerate(cases):
+            self.assertEqual(blob_status(exe, data, self.workdir, f"cg_blob_k{k + 1}", q0), want, f"case {k}")
+
+    def test_blob_refuses_what_it_cannot_carry(self):
+        torch.manual_seed(0)
+        layers = ti.parse_onnx_model(export_and_quantize(ConvNet(), INPUT_SHAPE, self.workdir, "QDQ", True,
+                                                         "cg_blobx"))
+        out = os.path.join(self.workdir, "cg_blobx_model.hpp")
+        for kwargs in ({"int4_dense": True}, {"int4_conv": True}, {"activation_bits": 16}, {"streaming": True}):
+            with self.assertRaisesRegex(ValueError, "weights_blob"):
+                cg.emit_model_header(out, "x", layers, "w.hpp", weights_blob=True, **kwargs)
 
     def test_palette_refuses_what_it_cannot_run(self):
         torch.manual_seed(0)

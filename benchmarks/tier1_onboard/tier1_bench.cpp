@@ -27,6 +27,8 @@
 //   WORK_INT8      the generated digits model, int8
 //   WORK_INT4      the same model with every weight layer on packed int4 weights
 //   WORK_PALETTE   the int8 model with every weight layer on 3-bit palettized weights
+//   WORK_BLOB      the int8 model's code with every trained value bound from its
+//                  weight blob in flash (model_blob.hpp), and the bind itself
 //   WORK_16X8      the same model with int16 activations (16x8)
 //   WORK_FEATURES  a 256-sample log-mel frame (32 bands) and its 13 MFCCs,
 //                  k-means and Gaussian anomaly scores (32 features), and one
@@ -41,9 +43,13 @@
 #define REPS 33
 #endif
 
-#if !defined(WORK_INT8) && !defined(WORK_INT4) && !defined(WORK_PALETTE) && !defined(WORK_16X8) && \
-    !defined(WORK_FEATURES)
-#error "define one of WORK_INT8, WORK_INT4, WORK_PALETTE, WORK_16X8, WORK_FEATURES"
+#if !defined(WORK_INT8) && !defined(WORK_INT4) && !defined(WORK_PALETTE) && !defined(WORK_BLOB) && \
+    !defined(WORK_16X8) && !defined(WORK_FEATURES)
+#error "define one of WORK_INT8, WORK_INT4, WORK_PALETTE, WORK_BLOB, WORK_16X8, WORK_FEATURES"
+#endif
+
+#if defined(WORK_BLOB)
+#include "model_blob.hpp"
 #endif
 
 namespace
@@ -102,7 +108,7 @@ void none()
 {
 }
 
-#if defined(WORK_INT8) || defined(WORK_INT4) || defined(WORK_PALETTE)
+#if defined(WORK_INT8) || defined(WORK_INT4) || defined(WORK_PALETTE) || defined(WORK_BLOB)
 alignas(digits::kModelArenaAlignment) int8_t gArena[digits::kModelArenaSize];
 int8_t gIn[t1::kFrames][digits::kModelInputSize];
 int8_t gOut[digits::kModelOutputSize];
@@ -122,6 +128,34 @@ const char* const kName = "digits_palette";
 void runOne(int s) { t1::runDigitsPalette(gIn[s], gOut, gArena); }
 uint32_t hashOutputs() { return t1::hashDigitsPalette(kDigitPixels, gArena); }
 const uint32_t kExpect = HASH_PALETTE;
+#elif defined(WORK_BLOB)
+// The blob is the int8 model's weights, so the outputs hash as the int8 image's.
+const char* const kName = "digits_blob";
+digits::blob::ModelParams gParams;
+tinymind::WeightBlobStatus gBound = tinymind::WeightBlobStatus::TooSmall;
+__attribute__((noinline)) void runBlob(const int8_t* in, int8_t* out)
+{
+    digits::blob::forward(gParams, in, out, gArena);
+}
+__attribute__((noinline)) tinymind::WeightBlobStatus bindBlob()
+{
+    return digits::blob::bindWeights(kDigitsBlob, sizeof(kDigitsBlob), gParams);
+}
+void runOne(int s) { runBlob(gIn[s], gOut); }
+uint32_t hashOutputs()
+{
+    uint32_t h = 0x811C9DC5u;
+    for (uint32_t s = 0; s < t1::kFrames; ++s)
+    {
+        int8_t in[digits::kModelInputSize];
+        int8_t out[digits::kModelOutputSize];
+        t1::digitsInput8(kDigitPixels[s], in);
+        runBlob(in, out);
+        h = t1::fnv(h, out, digits::kModelOutputSize);
+    }
+    return (gBound == tinymind::WeightBlobStatus::Ok) ? h : ~h;
+}
+const uint32_t kExpect = HASH_INT8;
 #elif defined(WORK_16X8)
 alignas(digits::int16x8::kModelArenaAlignment) int16_t gArena[digits::int16x8::kModelArenaSize / sizeof(int16_t)];
 int16_t gIn[t1::kFrames][digits::kModelInputSize];
@@ -253,6 +287,20 @@ int main()
         t1::digitsInput8(kDigitPixels[s], gIn[s]);
 #endif
     }
+#if defined(WORK_BLOB)
+    // The bind: header and payload CRCs, then every field decoded and checked.
+    gBound = bindBlob();
+    for (int r = 0; r < REPS; ++r)
+    {
+        const uint32_t a = board_cycles();
+        gBound = bindBlob();
+        gT[r] = board_cycles() - a;
+    }
+    report("digits_blob_bind", 0, gBound == tinymind::WeightBlobStatus::Ok);
+    kv("blob_bytes", static_cast<uint32_t>(sizeof(kDigitsBlob)));
+    kv("params_ram", static_cast<uint32_t>(sizeof(digits::blob::ModelParams)));
+    board_puts("\n");
+#endif
     const bool match = hashOutputs() == kExpect;
     runOne(0);
     for (int r = 0; r < REPS; ++r)

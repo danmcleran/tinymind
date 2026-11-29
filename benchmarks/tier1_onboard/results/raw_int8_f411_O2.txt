@@ -1,0 +1,6 @@
+img=int8 board=f411 level=O2 dsp=0 compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
+size   14648	      0	   1680	  16328	   3fc8	build/f411/O2/int8.elf
+# begin bench
+work=digits_int8 med=482216 min=482216 max=482218 stack=860 match=1 
+stack_baseline=200 static_ram=1680 
+# end bench

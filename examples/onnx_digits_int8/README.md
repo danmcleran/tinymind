@@ -20,6 +20,11 @@ ONNX model that ONNX Runtime quantized:
     training to at most 8 values, stored as 3-bit indices into a per-channel
     int8 table, in namespace `digits::palette`. No retraining; it reads the
     int8 model's biases and requantizers from `weights.hpp`.
+  * `model_blob.hpp` is the int8 model with no trained value in its code, in
+    namespace `digits::blob`: `bindWeights()` fills its `ModelParams` from a
+    weight blob at run time. `models/digits_int8.bin` is the int8 model's
+    blob and `models/digits_qat_int8.bin` the QAT model's (the same
+    architecture, other weights), which the driver binds as an update.
   * `model_int16x8.hpp` is the same model with int16 activations and its
     int8 weights (TFLite's 16x8 scheme), in namespace `digits::int16x8`. It
     shares `weights.hpp` too.
@@ -62,6 +67,10 @@ activation arena:               1024 bytes (unshared 2048, busiest layer 1024)
 int4 weights accuracy:          0.9705 (same class as int8 on 1784 of 1797)
 palettized accuracy:            0.9733 (same class as int8 on 1770 of 1797)
 weights:                        3408 bytes int8, 1704 bytes in int4, 1678 bytes palettized
+weight blob:                    4316 bytes, ModelParams 928 bytes of RAM
+blob-bound int8 model:          same logits as model.hpp on 1797 of 1797
+corrupted update:               refused (bad payload CRC); the bound weights stay
+update to the QAT weights:      model version 2, accuracy 0.9711
 16x8 accuracy:                  0.9688 (arena 2048 bytes, same weights)
 same class as the float model:  int8 1791, 16x8 1795 of 1797
 logit error vs float activations (first 256 digits): mean 0.1619 int8, 0.00128 16x8; max 0.6565 int8, 0.00633 16x8
@@ -211,6 +220,46 @@ backend, about 5.7 cycles per weight): it costs 1.1% with scalar kernels,
 convolution weights cost stack, as int4's unpacked ones do: the deepest
 stack grows from 636 to 1,164 bytes on the Cortex-M4 and from 1,420 to
 1,964 on the Cortex-M0+.
+
+### Weight blobs
+
+`model_blob.hpp` is the int8 model generated with `weights_blob=True`
+([`cpp/qweightblob.hpp`](../../cpp/qweightblob.hpp)): its code holds no
+trained value, and `bindWeights(blob, size, params)` fills a `ModelParams`
+from a weight blob at run time. A model retrained with the same
+architecture then ships as a new blob, over the air or from another flash
+bank, without rebuilding the firmware. The driver does what an updating
+device does:
+
+1. It binds `models/digits_int8.bin`, the int8 model's own blob; the bound
+   model gives the same logits as `model.hpp` on every test digit.
+2. It takes an update, `models/digits_qat_int8.bin`, the blob of the model
+   fine-tuned with int4 quantization-aware training, which has the same
+   architecture and different weights. With one bit flipped, `bindWeights`
+   refuses it (`bad payload CRC`) and the int8 weights stay bound.
+3. The intact copy binds, its header reports model version 2, and the same
+   code now scores 97.1%.
+
+The blob is 4,316 bytes: a 32-byte header with a layout hash of the
+architecture and CRC-32s, then every trained value. The weights are read in
+place, so they stay in flash; biases, requantizers and the other int32
+values are decoded into `ModelParams`, 892 bytes of RAM on Arm (928 on the
+64-bit host). The code bound to it is 4,484 bytes of code and read-only data
+on a Cortex-M0+ at `-Os`, with the blob in its own flash slot. On the boards
+([`benchmarks/tier1_onboard`](../../benchmarks/tier1_onboard), `-O3`, against
+an int8 image built the same way):
+
+| | int8 | bound to its blob | bind |
+|---|---:|---:|---:|
+| Cortex-M0+ (NUCLEO-L031K6, 32 MHz) | 755,739 cycles | 818,154 (+8.3%) | 109,247 (3.4 ms) |
+| Cortex-M4, scalar kernels (NUCLEO-F411RE, 100 MHz) | 476,031 | 478,564 (+0.5%) | 72,502 (0.7 ms) |
+| Cortex-M4, Arm DSP backend | 165,476 | 176,577 (+6.7%) | 72,502 |
+
+The bound model is slower because the parameters are no longer constants
+the compiler can fold, and `QAdd` keeps the out-of-line reference loop that
+the constants proved it never needs. Binding is mostly the CRC over the
+4,284-byte payload. CRC-32 detects corruption, not tampering: authenticate a
+blob that arrives over an untrusted channel before binding it.
 
 ### int16 activations (16x8)
 

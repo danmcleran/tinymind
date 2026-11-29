@@ -51,10 +51,26 @@ void array(FILE* f, const char* type, const char* name, const T* v, size_t n)
 
 int main(int argc, char* argv[])
 {
-    if (argc != 3)
+    if (argc != 4)
     {
-        std::fprintf(stderr, "usage: gen_tables <optdigits.tes> <out.h>\n");
+        std::fprintf(stderr, "usage: gen_tables <optdigits.tes> <out.h> <digits weight blob>\n");
         return 1;
+    }
+    // The digits model's weight blob, which the blob image binds from flash.
+    std::vector<uint8_t> blob;
+    {
+        FILE* b = std::fopen(argv[3], "rb");
+        if (b == nullptr)
+        {
+            std::fprintf(stderr, "cannot open %s\n", argv[3]);
+            return 1;
+        }
+        int c;
+        while ((c = std::fgetc(b)) != EOF)
+        {
+            blob.push_back(static_cast<uint8_t>(c));
+        }
+        std::fclose(b);
     }
 
     // The first kFrames test digits.
@@ -181,6 +197,7 @@ int main(int argc, char* argv[])
         std::fprintf(f, "}");
     }
     std::fprintf(f, "};\n");
+    array(f, "uint8_t", "kDigitsBlob", blob.data(), blob.size());
     array(f, "int16_t", "kWindow", window.data(), window.size());
     array(f, "int16_t", "kTwCos", twCos.data(), twCos.size());
     array(f, "int16_t", "kTwSin", twSin.data(), twSin.size());

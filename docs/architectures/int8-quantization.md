@@ -216,6 +216,25 @@ The 3-bit model compiles to 6,284 bytes of code and read-only data for a Cortex-
 
 int4 needs quantization-aware training to keep that accuracy: requantized after training it averages 1.7 points below int8 over 10 seeds. The tables cost 2^N bytes per output channel, so on a layer with few weights per channel they can outweigh the saving. The decoding costs time on every call: the 3-bit model takes 1.1% longer than int8 on a Cortex-M4 with scalar kernels, 10.5% with the Arm DSP backend and 8.9% on a Cortex-M0+, nearly all of it in the dense layer, whose 2,560 weights are decoded at about 5.7 cycles each. The decoded convolution weights cost stack, 528 to 544 bytes more than int8 at the deepest point.
 
+## Weight Blobs
+
+A generated model normally holds its weights as `constexpr` arrays in `model.hpp`, so new weights mean a new firmware build. With `weights_blob=True` the code generators (ONNX, TFLite, PyTorch) write a `model.hpp` with no trained value in it. Every value that training can move is a member of a `ModelParams` struct: weights, biases, requantizers, zero points, `QAdd` and softmax parameters, activation tables, pooling clamps, and the model's input and output grids. The generated `bindWeights(blob, size, params)` fills that struct from a weight blob at run time, and `forward(params, input, output, arena)` runs the model with it. A model retrained with the same architecture ships as a new blob, over the air or from another flash bank, and the code stays as it is.
+
+[`qweightblob.hpp`](https://github.com/danmcleran/tinymind/blob/master/cpp/qweightblob.hpp) holds what `bindWeights` uses: the header check, a 16-entry-table CRC-32 (zlib's), and field decoders. The blob has a 32-byte little-endian header: the magic `TMWB`, a format version, a layout hash of the architecture, the payload size, a model version of the writer's choosing, and CRC-32s of the payload and of the header. `bindWeights` returns a `WeightBlobStatus` for each way a blob can be wrong:
+
+| Status | Cause |
+|---|---|
+| `TooSmall` | shorter than its header and announced payload |
+| `BadMagic`, `BadHeaderCrc` | not a blob, or a corrupt header |
+| `UnsupportedVersion` | a format version this code does not read |
+| `LayoutMismatch` | built for another architecture (layer kinds, shapes, field kinds and counts; not names or values) |
+| `BadPayloadSize`, `BadPayloadCrc` | a payload of the wrong size, or corrupt |
+| `ParameterOutOfRange` | a requantizer with a negative multiplier, a shift outside [-31, 31] or qmin above qmax, an add shift above 22, a softmax shift outside [0, 31], or a zero point outside int8 |
+
+Anything but `Ok` leaves the params unusable, so a device keeps the previous `ModelParams` until a new blob binds. The int8 arrays (weights, palette indices and tables, activation tables) are read in place, so they stay in flash and the blob must stay where it is. int32 values and requantizers are decoded byte by byte into `ModelParams` in RAM, so the blob needs no alignment and the host's endianness does not matter. In blob mode palette tables always have 2^Bits entries, so no index can read past its table. CRC-32 detects corruption, not tampering: a blob from an untrusted channel should be authenticated by the update mechanism before it is bound. On the host, `weights_blob(layers, layout_hash=...)` writes a blob and refuses records whose architecture differs from the deployed code's `kModelLayoutHash`; the TFLite importer's command line does the same with `--blob-for HASH`.
+
+On [`onnx_digits_int8`]({{ site.baseurl }}/examples/onnx_digits_int8) the blob is 4,316 bytes, `ModelParams` takes 892 bytes of RAM on Arm, and the code bound to it is 4,484 bytes on a Cortex-M0+ at `-Os`. Bound to the blob of the QAT-trained model (the same architecture, other weights), the code computes exactly what that model's own `constexpr` build computes. Binding takes 72k cycles on a Cortex-M4 (0.7 ms at 100 MHz) and 109k on a Cortex-M0+ (3.4 ms at 32 MHz), mostly the CRC. The bound model is slower than the `constexpr` one because the compiler can no longer fold the parameters: 0.5% on a Cortex-M4 with scalar kernels, 6.7% with the Arm DSP backend and 8.3% on a Cortex-M0+ at `-O3`. `weights_blob` covers int8 activations with int8 or palettized weights; it excludes `activation_bits=16`, int4 weights and streaming.
+
 ## A Minimal int8 Pipeline
 
 ```cpp

@@ -204,6 +204,18 @@ def main(out_dir=HERE, seed=SEED):
     palette = cg.emit_model_header(os.path.join(out_dir, "model_palette.hpp"), NAMESPACE, layers, "weights.hpp",
                                    nested_namespace="palette", palette_bits=PALETTE_BITS)
     print(f"palettized: {PALETTE_BITS}-bit indices, weights {palette.weight_bytes} B")
+    # The weight-blob model: the same int8 model with no trained value in its
+    # code. bindWeights() fills its ModelParams from a blob at run time, so
+    # the blob can be replaced (over the air) without rebuilding. Two blobs:
+    # this model's, and the QAT model's (the same architecture, other
+    # weights), which the C++ driver binds as an update.
+    blob = cg.emit_model_header(os.path.join(out_dir, "model_blob.hpp"), NAMESPACE, layers, "weights.hpp",
+                                nested_namespace="blob", weights_blob=True)
+    with open(os.path.join(out_dir, "models", "digits_int8.bin"), "wb") as f:
+        f.write(cg.weights_blob(layers, layout_hash=blob.blob.layout_hash, model_version=1).data)
+    with open(os.path.join(out_dir, "models", "digits_qat_int8.bin"), "wb") as f:
+        f.write(cg.weights_blob(qat_layers, layout_hash=blob.blob.layout_hash, model_version=2).data)
+    print(f"weight blobs: {len(blob.blob.data)} B, layout hash {blob.blob.layout_hash:#010x}")
     wide = cg.emit_model_header(os.path.join(out_dir, "model_int16x8.hpp"), NAMESPACE, layers, "weights.hpp",
                                 nested_namespace="int16x8", activation_bits=16)
     print(f"16x8: arena {wide.plan.arena_size} B, weights {wide.weight_bytes} B")

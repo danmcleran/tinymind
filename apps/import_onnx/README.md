@@ -175,6 +175,30 @@ per output channel, so a small layer can grow: it is palettized all the
 same. `palette_bits` excludes `activation_bits=16`, `int4_dense`,
 `int4_conv` and `streaming`.
 
+`weights_blob=True` writes a `model.hpp` with no trained value in it, for
+weights that are updated after the firmware ships (`cpp/qweightblob.hpp`).
+Every value training can move (weights, biases, requantizers, zero points,
+the add and softmax parameters, activation tables, pooling clamps, and the
+model's input and output grids) is a member of a generated `ModelParams`;
+`bindWeights(blob, size, params)` checks a weight blob and fills it, and
+`forward(params, input, output, arena)` and `forwardLayer(layer, params,
+...)` take it first. The int8 arrays point into the blob, which must stay in
+place; int32 values and requantizers are decoded into `ModelParams` (RAM).
+The header no longer has `kModelInputScale` and the other grid constants or
+the per-layer output grids, which a new blob may change; `ModelParams` has
+the input and output grids, and `kModelLayoutHash`, `kModelBlobPayloadSize`
+and `kModelBlobSize` describe the blob it binds. `GeneratedModel.blob` is
+the blob of the records the code was generated from, and
+`weights_blob(layers, palette_bits, palette_per_channel, model_version,
+layout_hash)` writes one for any records: given the deployed code's layout
+hash, it refuses records of another architecture. The layout hash covers
+layer kinds, C++ types, sources and every field's kind and count, but not
+layer names or values, so a model retrained and re-exported with the same
+architecture binds into the same code. It works with `palette_bits` (the
+tables then always have 2^N entries) and excludes `activation_bits=16`,
+`int4_dense`, `int4_conv` and `streaming`. On `examples/onnx_digits_int8`
+the blob is 4,316 bytes and `ModelParams` 892 bytes of RAM.
+
 ### Quantization-aware training for int4
 
 `tinymind_qat.py` (needs torch) trains a PyTorch model for the int4 options.
@@ -313,6 +337,26 @@ Five more cover `int4_dense`, `int4_conv` and quantization-aware training:
   int4 code is at most 0.5 / 18.1 of a step); the same models without QAT
   move by more than 0.3 of a step. A QAT grid of max |w| / 6 instead of / 7
   fails it.
+
+Four cover `weights_blob`:
+
+* Blob-bound models must equal their `constexpr` builds bit for bit: the
+  chain model, the residual model per-tensor and with a softmax (that one
+  under ASan and UBSan), the sigmoid / tanh model and a palettized residual
+  model, with the blob loaded at an odd address. Packing the biases
+  big-endian fails it.
+* A residual model trained from another seed binds into the first model's
+  code and computes exactly what its own `constexpr` build computes;
+  `weights_blob` refuses another architecture given the first one's layout
+  hash, and `bindWeights` reports `layout mismatch` for it and for the same
+  model palettized.
+* Eleven planted defects, each refused with its own status: payload and
+  header bit flips, two truncations, a wrong magic and format version, and,
+  with the CRCs recomputed, a requantizer shift of 40, a negative
+  multiplier, qmin above qmax, an add shift of 31 and an input zero point of
+  200. Dropping the shift range check fails it.
+* `weights_blob` with `int4_dense`, `int4_conv`, `activation_bits=16` or
+  `streaming` is refused.
 
 Three cover `palette_bits`:
 
