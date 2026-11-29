@@ -219,6 +219,7 @@ class OnnxQuantizedLayer:
     act_max: int = 127
     lut: object = None
     beta: float = 1.0
+    inputs: list = field(default_factory=list)   # Concat: (name, scale, zero point) per input
 
 
 # The weight an average pool's depthwise record gives every tap. With weight
@@ -619,9 +620,15 @@ def parse_onnx_model(model_path: str) -> list[OnnxQuantizedLayer]:
             raise ValueError(f"{label}: {node.op_type} output is not quantized by a single QuantizeLinear")
         y_scale, y_zp, y_name = q_out
         same_shape(y_name, x_q)
+        lut = None
+        if node.op_type in ("HardSigmoid", "HardSwish"):
+            a = attrs(node)
+            alpha = a.get("alpha", 0.2 if node.op_type == "HardSigmoid" else 1.0 / 6.0)
+            beta = a.get("beta", 0.5)
+            lut = hard_activation_lut(node.op_type, alpha, beta, x_scale, x_zp, y_scale, y_zp)
         layers.append(OnnxQuantizedLayer(op_type=node.op_type, name=label, input_name=x_q,
                                          input_scale=x_scale, input_zp=x_zp, output_name=y_name,
-                                         output_scale=y_scale, output_zp=y_zp))
+                                         output_scale=y_scale, output_zp=y_zp, lut=lut))
 
     # ---------------------------------------------------------- QOperator
     def qop_activation_params(node, s_idx, z_idx, label):
@@ -819,6 +826,125 @@ def parse_onnx_model(model_path: str) -> list[OnnxQuantizedLayer]:
         y_scale, y_zp = qop_activation_params(node, 6, 7, label)
         add_record(label, a, a_scale, a_zp, b, b_scale, b_zp, node.output[0], y_scale, y_zp)
 
+    def mul_record(label, a, a_scale, a_zp, b, b_scale, b_zp, b_const, y_name, y_scale, y_zp):
+        """A Mul of activation a and b (an activation, or b_const: the int8
+        values of a constant), b possibly broadcast: a scalar, or a [1, C, 1,
+        1] vector over a [1, C, H, W] map (a squeeze-excite gate)."""
+        sa = shapes.get(a)
+        sb = list(b_const.shape) if b_const is not None else shapes.get(b)
+        if sa is None or sb is None:
+            raise ValueError(f"{label}: Mul operand shapes are unknown")
+        na, nb = int(np.prod(sa)), int(np.prod(sb))
+        if nb > na and b_const is None:
+            a, a_scale, a_zp, b, b_scale, b_zp = b, b_scale, b_zp, a, a_scale, a_zp
+            sa, sb, na, nb = sb, sa, nb, na
+        if nb > na:
+            raise ValueError(f"{label}: a Mul whose constant operand is the larger is not supported")
+        b_values = None
+        if b_const is not None:
+            b_values = np.asarray(b_const).astype(np.int64)
+        if nb == na:
+            if list(sa) != list(sb):
+                raise ValueError(f"{label}: Mul of shapes {sa} and {sb} is not supported")
+            if b_values is not None and len(sa) == 4:
+                b_values = np.transpose(b_values.reshape(sa), (0, 2, 3, 1))  # NCHW -> NHWC
+        elif nb != 1:
+            channel_vector = (len(sa) == 4 and len(sb) in (3, 4) and int(sa[1]) == nb
+                              and [int(d) for d in sb[-2:]] == [1, 1])
+            if not channel_vector:
+                raise ValueError(f"{label}: Mul broadcasting {sb} over {sa} is supported for a scalar or a "
+                                 "[1, C, 1, 1] channel vector only")
+        same_shape(y_name, a)
+        m, sh = quantize_multiplier(a_scale * b_scale / y_scale)
+        layers.append(OnnxQuantizedLayer(
+            op_type="Mul", name=label, input_name=a, input_scale=a_scale, input_zp=a_zp, output_name=y_name,
+            output_scale=y_scale, output_zp=y_zp, input_b_name=b if b_const is None else "",
+            input_b_scale=b_scale, input_b_zp=b_zp, multipliers=[m], shifts=[sh],
+            weight=None if b_values is None else np.clip(b_values, -128, 127).astype(np.int8).reshape(-1),
+            geometry={"Size": na, "BroadcastSize": nb}))
+
+    def parse_qdq_mul(node):
+        label = node_label(node)
+        q_out = quantized_output(node.output[0], label)
+        if q_out is None:
+            raise ValueError(f"{label}: Mul output is not quantized by a single QuantizeLinear")
+        operands = []
+        for t in node.input[:2]:
+            if is_constant(t):
+                real, q, scales, zp, _ = dq_constant(t, label)
+                if q is None or np.asarray(scales).size != 1 or np.asarray(q).dtype != np.int8:
+                    raise ValueError(f"{label}: a Mul constant must be a per-tensor int8 DequantizeLinear")
+                operands.append((None, float(np.asarray(scales).reshape(-1)[0]), int(zp[0]), q))
+            else:
+                x, xs, xz = dq_activation(t, label)
+                operands.append((x, xs, xz, None))
+        if operands[0][3] is not None:
+            operands.reverse()
+        (a, sa, za, qa), (b, sb, zb, qb) = operands
+        if qa is not None:
+            raise ValueError(f"{label}: a Mul of two constants is not supported")
+        mul_record(label, a, sa, za, b, sb, zb, qb, q_out[2], q_out[0], q_out[1])
+
+    def parse_qop_mul(node):
+        label = node_label(node)
+        a, b = node.input[0], node.input[3]  # (A, As, Az, B, Bs, Bz, Cs, Cz)
+        a_scale, a_zp = qop_activation_params(node, 1, 2, label)
+        b_scale, b_zp = qop_activation_params(node, 4, 5, label)
+        y_scale, y_zp = qop_activation_params(node, 6, 7, label)
+        if a in inits:
+            a, b = b, a
+            a_scale, a_zp, b_scale, b_zp = b_scale, b_zp, a_scale, a_zp
+        if a in inits:
+            raise ValueError(f"{label}: a QLinearMul of two constants is not supported")
+        b_const = np.asarray(inits[b]) if b in inits else None
+        if b_const is not None and b_const.dtype != np.int8:
+            raise ValueError(f"{label}: a QLinearMul constant must be int8")
+        mul_record(label, a, a_scale, a_zp, b, b_scale, b_zp, b_const, node.output[0], y_scale, y_zp)
+
+    def concat_record(label, node, ins, y_name, y_scale, y_zp):
+        """ins: (tensor, scale, zero point) per input, concatenated along the
+        channel axis of NCHW maps."""
+        axis = attrs(node).get("axis", 1)
+        shape0 = shapes.get(ins[0][0])
+        if shape0 is None or len(shape0) != 4:
+            raise ValueError(f"{label}: Concat is supported over 4D NCHW maps only")
+        if axis % 4 != 1:
+            raise ValueError(f"{label}: Concat along axis {axis} is not supported; only the channel axis (1)")
+        channels = []
+        for t, _, _ in ins:
+            st = shapes.get(t)
+            if t in inits or is_constant(t):
+                raise ValueError(f"{label}: a constant Concat operand is not supported")
+            if st is None or len(st) != 4 or st[0] != shape0[0] or st[2:] != shape0[2:]:
+                raise ValueError(f"{label}: Concat input {t} has shape {st}, unlike {shape0} but for channels")
+            channels.append(int(st[1]))
+        shapes[y_name] = [shape0[0], sum(channels), shape0[2], shape0[3]]
+        layers.append(OnnxQuantizedLayer(
+            op_type="Concat", name=label, input_name=ins[0][0], input_scale=ins[0][1], input_zp=ins[0][2],
+            output_name=y_name, output_scale=y_scale, output_zp=y_zp, inputs=list(ins),
+            geometry={"Pixels": int(shape0[2] * shape0[3]), "InputChannels": channels,
+                      "OutputChannels": sum(channels), "InputScales": [float(v[1]) for v in ins],
+                      "InputZeroPoints": [int(v[2]) for v in ins]}))
+
+    def parse_qdq_concat(node):
+        label = node_label(node)
+        q_out = quantized_output(node.output[0], label)
+        if q_out is None:
+            raise ValueError(f"{label}: Concat output is not quantized by a single QuantizeLinear")
+        ins = [dq_activation(t, label) for t in node.input]
+        concat_record(label, node, ins, q_out[2], q_out[0], q_out[1])
+
+    def parse_qop_concat(node):
+        label = node_label(node)  # (Ys, Yz, X1, X1s, X1z, X2, ...)
+        y_scale, y_zp = qop_activation_params(node, 0, 1, label)
+        if (len(node.input) - 2) % 3 != 0:
+            raise ValueError(f"{label}: QLinearConcat inputs are not (X, scale, zero point) triples")
+        ins = []
+        for k in range(2, len(node.input), 3):
+            xs, xz = qop_activation_params(node, k + 1, k + 2, label)
+            ins.append((node.input[k], xs, xz))
+        concat_record(label, node, ins, node.output[0], y_scale, y_zp)
+
     def parse_qop_softmax(node):
         label = node_label(node)  # (X, Xs, Xz, Ys, Yz)
         check_softmax_axis(node, node.input[0], label)
@@ -863,8 +989,20 @@ def parse_onnx_model(model_path: str) -> list[OnnxQuantizedLayer]:
                 if len(users) == 1 and users[0].op_type == "QLinearAdd":
                     skip_nodes.add(id(users[0]))
             continue
-        if op in ("Relu", "Sigmoid", "Tanh", "Softmax"):
+        if op in ("Relu", "Sigmoid", "Tanh", "Softmax", "HardSigmoid", "HardSwish"):
             parse_qdq_activation(node)
+            continue
+        if op == "Mul":
+            parse_qdq_mul(node)
+            continue
+        if op == "QLinearMul":
+            parse_qop_mul(node)
+            continue
+        if op == "Concat":
+            parse_qdq_concat(node)
+            continue
+        if op == "QLinearConcat":
+            parse_qop_concat(node)
             continue
         if op == "MaxPool":
             parse_maxpool(node)
@@ -892,10 +1030,30 @@ def parse_onnx_model(model_path: str) -> list[OnnxQuantizedLayer]:
             continue
         raise ValueError(f"unsupported ONNX op {op} (node {node.name or node.output[0]}); "
                          "tinymind_import_onnx maps Conv (depthwise too), Gemm, MatMul(+Add), Add, "
-                         "MaxPool, AveragePool, GlobalAveragePool, Relu, Sigmoid, Tanh, Softmax, "
+                         "Mul, Concat, MaxPool, AveragePool, GlobalAveragePool, Relu, Sigmoid, Tanh, Softmax, "
+                         "HardSigmoid, HardSwish, "
                          "Flatten, Reshape-to-2D and their QOperator forms")
     check_layer_graph(graph, inits, layers)
     return layers
+
+
+def hard_activation_lut(kind: str, alpha: float, beta: float, in_scale: float, in_zp: int,
+                        out_scale: float, out_zp: int) -> list:
+    """The 256-entry int8 table of ONNX's HardSigmoid (max(0, min(1, alpha
+    * x + beta))) or HardSwish (x times that) as ONNX Runtime evaluates it
+    between a DequantizeLinear and a QuantizeLinear: float32 throughout,
+    rounded half to even onto the output grid. Entry k is the output for the
+    int8 input k - 128."""
+    import numpy as np
+    f = np.float32
+    lut = []
+    for idx in range(256):
+        x = f(f(idx - 128 - in_zp) * f(in_scale))
+        g = f(max(f(0.0), min(f(1.0), f(f(f(alpha) * x) + f(beta)))))
+        y = g if kind == "HardSigmoid" else f(x * g)
+        q = int(np.rint(f(y / f(out_scale)))) + int(out_zp)
+        lut.append(max(-128, min(127, q)))
+    return lut
 
 
 def check_layer_graph(graph, inits, layers: list[OnnxQuantizedLayer]) -> None:
@@ -919,8 +1077,10 @@ def check_layer_graph(graph, inits, layers: list[OnnxQuantizedLayer]) -> None:
     written: dict[str, int] = {}
     for i, layer in enumerate(layers):
         reads = [(layer.input_name, layer.input_scale, layer.input_zp)]
-        if layer.op_type == "Add":
+        if layer.op_type == "Add" or (layer.op_type == "Mul" and layer.weight is None):
             reads.append((layer.input_b_name, layer.input_b_scale, layer.input_b_zp))
+        if layer.op_type == "Concat":
+            reads = list(layer.inputs)
         layer.sources = []
         for tensor, scale, zp in reads:
             src = origin(tensor)
@@ -1015,6 +1175,14 @@ def emit_weights_header(path: str,
         parts.append(f"    constexpr float   k{nm}_OutputScale     = {layer.output_scale!r}f;\n")
         parts.append(f"    constexpr int32_t k{nm}_OutputZeroPoint = {layer.output_zp};\n")
         for key, value in layer.geometry.items():
+            if isinstance(value, (list, tuple)):
+                # Per-input values (a concatenation's channels and grids).
+                if all(hasattr(v, "__index__") for v in value):  # ints, numpy ints included
+                    ctype = "std::size_t" if all(v >= 0 for v in value) else "int32_t"
+                    parts.append(_fmt_int_array(f"k{nm}_{key}", [int(v) for v in value], ctype))
+                else:
+                    parts.append(_fmt_float_array(f"k{nm}_{key}", [float(v) for v in value]))
+                continue
             parts.append(f"    constexpr std::size_t k{nm}_{key} = {value};\n")
         if (layer.act_min, layer.act_max) != (-128, 127):
             parts.append(f"    constexpr int32_t k{nm}_ActivationMin = {layer.act_min};\n")

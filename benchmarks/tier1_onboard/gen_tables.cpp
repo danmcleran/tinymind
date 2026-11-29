@@ -29,6 +29,8 @@
 #include "qcalibration.hpp"
 
 #include "tier1_common.hpp"
+// The MobileNetV3 example's reference: TFLM's outputs for every test digit.
+#include "../../examples/tflite_mobilenet_v3_int8/reference.hpp"
 
 #include <cstdio>
 #include <vector>
@@ -212,6 +214,14 @@ int main(int argc, char* argv[])
     array(f, "uint32_t", "kGaussPrecision", gPrecision.data(), gPrecision.size());
     array(f, "int32_t", "kGaussBias", gBias.data(), gBias.size());
     std::fprintf(f, "#define HASH_PALETTE 0x%08Xu\n", hPalette);
+    // The MobileNetV3 image's expected hash: TFLM's own outputs for the same
+    // kFrames test digits, so a match on the board is a match with TFLM.
+    uint32_t hMnv3 = 0x811C9DC5u;
+    for (size_t s = 0; s < t1::kFrames; ++s)
+    {
+        hMnv3 = t1::fnv(hMnv3, &mnv3::kTflmOutput[s * 10], 10);
+    }
+    std::fprintf(f, "#define HASH_MNV3 0x%08Xu\n", hMnv3);
     std::fprintf(f, "#define HASH_INT8 0x%08Xu\n#define HASH_INT4 0x%08Xu\n#define HASH_16X8 0x%08Xu\n"
                     "#define HASH_MEL 0x%08Xu\n#define HASH_MFCC 0x%08Xu\n#define HASH_KMEANS 0x%08Xu\n"
                     "#define HASH_GAUSSIAN 0x%08Xu\n#define HASH_LEARN 0x%08Xu\n",

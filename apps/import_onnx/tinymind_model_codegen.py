@@ -103,7 +103,10 @@ def _align(n: int, alignment: int) -> int:
 
 # Records whose kernel reads element j before it writes element j and touches
 # no other element, so the output may overwrite an input of the same size.
-IN_PLACE_OPS = ("Relu", "Sigmoid", "Tanh", "Add")
+IN_PLACE_OPS = ("Relu", "Sigmoid", "Tanh", "HardSwish", "HardSigmoid", "Add", "Mul")
+
+# Element-wise activations a 256-entry int8 table computes (layer.lut).
+LUT_OPS = ("Sigmoid", "Tanh", "HardSwish", "HardSigmoid")
 
 
 def plan_memory(layers, sizes: dict, alignment: int = 4, in_place: bool = True,
@@ -424,6 +427,8 @@ def output_size(layer, sizes: dict) -> int:
         return g["InputChannels"]
     if layer.op_type == "Dense":
         return g["NumOutputs"]
+    if layer.op_type == "Concat":
+        return g["Pixels"] * g["OutputChannels"]
     return sizes[layer.sources[0]]
 
 
@@ -435,6 +440,27 @@ def input_size(layer) -> Optional[int]:
         return g["InputHeight"] * g["InputWidth"] * g["InputChannels"]
     return None
 
+
+
+def _concat_slices(layer, nm: str) -> list:
+    """(C++ type, initializer, blob fields) of each input slice of a Concat
+    record: a copy when the input is on the output's grid, else a requantized
+    slice with input_scale / output_scale."""
+    g = layer.geometry
+    out, offset = [], 0
+    for k, (c, sc, zp) in enumerate(zip(g["InputChannels"], g["InputScales"], g["InputZeroPoints"])):
+        if _f32(sc) == _f32(layer.output_scale) and int(zp) == int(layer.output_zp):
+            out.append((f"tinymind::QConcatSlice<int8_t, {g['Pixels']}, {c}, {g['OutputChannels']}, {offset}>",
+                        None, []))
+        else:
+            m, sh = ti.quantize_multiplier(float(sc) / float(layer.output_scale))
+            rq = _rq_tuple(m, sh, layer.output_zp)
+            out.append((f"tinymind::QConcatSliceRequantized<int8_t, int8_t, {g['Pixels']}, {c}, "
+                        f"{g['OutputChannels']}, {offset}>", (int(zp), rq),
+                        [BlobField(f"{nm}_{k}_input_zp", "i8", 1, int(zp)),
+                         BlobField(f"{nm}_{k}_requantizer", "rq", 1, [rq])]))
+        offset += c
+    return out
 
 
 def _pool_pads(g) -> str:
@@ -1096,7 +1122,31 @@ def _blob_layers(layers, palette_bits: Optional[int] = None, palette_per_channel
             typedef = f"typedef tinymind::QSoftmaxFixedPoint1D<1, @SIZE@> {nm}_type;"
             code = (f"        {{\n            const model_detail::{nm}_type layer = {{{P}multiplier, "
                     f"{P}left_shift, {P}diff_min}};\n            layer.forward(@SRC@, @DST@);\n        }}\n")
-        elif op in ("Sigmoid", "Tanh"):
+        elif op == "Mul":
+            g = layer.geometry
+            fields.append(BlobField(f"{nm}_a_zp", "i8", 1, int(layer.input_zp)))
+            fields.append(BlobField(f"{nm}_b_zp", "i8", 1, int(layer.input_b_zp)))
+            fields.append(BlobField(f"{nm}_requantizer", "rq", 1,
+                                    [_rq_tuple(layer.multipliers[0], layer.shifts[0], layer.output_zp,
+                                               layer.act_min, layer.act_max)]))
+            b = "@SRCB@"
+            if layer.weight is not None:
+                vals = [int(v) for v in np.asarray(layer.weight).reshape(-1)]
+                fields.append(BlobField(f"{nm}_b", "i8v", len(vals), vals))
+                b = f"{P}b"
+            typedef = (f"typedef tinymind::QMulBroadcast<int8_t, int8_t, int8_t, {g['Size']}, "
+                       f"{g['BroadcastSize']}> {nm}_type;")
+            code = (f"        {{\n            const model_detail::{nm}_type layer = {{{P}a_zp, {P}b_zp, "
+                    f"{P}requantizer}};\n            layer.forward(@SRC@, {b}, @DST@);\n        }}\n")
+        elif op == "Concat":
+            lines = []
+            for k, (ctype, init, fs) in enumerate(_concat_slices(layer, nm)):
+                fields.extend(fs)
+                ini = "{}" if init is None else f"{{{P}{k}_input_zp, {P}{k}_requantizer}}"
+                lines.append(f"            {{\n                const {ctype} slice = {ini};\n"
+                             f"                slice.forward(@SRC{k}@, @DST@);\n            }}\n")
+            code = "        {\n" + "".join(lines) + "        }\n"
+        elif op in LUT_OPS:
             if layer.lut is not None:
                 lut = [int(v) for v in layer.lut]
                 if len(lut) != 256 or any(v < -128 or v > 127 for v in lut):
@@ -1386,7 +1436,9 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
                     ("AveragePool", "qdepthwiseconv2d.hpp"), ("MaxPool", "qpool2d.hpp"),
                     ("AvgPool2D", "qpool2d.hpp"), ("Add", "qadd.hpp"),
                     ("Softmax", "qsoftmax_fixedpoint.hpp"), ("Relu", "qactivations.hpp"),
-                    ("Sigmoid", "qactivations.hpp"), ("Tanh", "qactivations.hpp")):
+                    ("Sigmoid", "qactivations.hpp"), ("Tanh", "qactivations.hpp"),
+                    ("HardSwish", "qactivations.hpp"), ("HardSigmoid", "qactivations.hpp"),
+                    ("Mul", "qmul.hpp"), ("Concat", "qconcat.hpp")):
         if op in ops and hdr not in includes:
             includes.append(hdr)
     if any(l.op_type == "Dense" and l.per_channel for l in layers) and "qconv2d.hpp" not in includes:
@@ -1535,10 +1587,13 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
                 size_name = ("OutputLength" if bl.typedef.startswith(("typedef tinymind::QDense<",
                                                                       "typedef tinymind::QDensePalettized<"))
                              else "OutputSize")
-                if layer.op_type not in ("Add", "Softmax"):
+                if layer.op_type not in ("Add", "Softmax", "Mul"):
                     p.append(f"        static_assert({nm}_type::{size_name} == {n}, \"{nm}: output size\");\n")
             srcb = ptr(layer.sources[1], i) if len(layer.sources) > 1 else ""
-            body.append(bl.code.replace("@SRCB@", srcb).replace("@SRC@", src).replace("@DST@", dst)
+            code = bl.code
+            for kk, jj in enumerate(layer.sources):
+                code = code.replace(f"@SRC{kk}@", ptr(jj, i))
+            body.append(code.replace("@SRCB@", srcb).replace("@SRC@", src).replace("@DST@", dst)
                         .replace("@SIZE@", str(n)))
             weight_bytes += bl.weight_bytes
             continue
@@ -1746,7 +1801,22 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
             p.append(f"        typedef tinymind::QSoftmaxFixedPoint1D<1, {n}> {nm}_type;\n")
             p.append(f"        constexpr {nm}_type {nm}_layer = {{{mult}, {left}, {diff}}};\n")
             body.append(f"        model_detail::{nm}_layer.forward({src}, {dst});\n")
-        elif layer.op_type in ("Sigmoid", "Tanh"):
+        elif layer.op_type == "Mul":
+            p.append(f"        typedef tinymind::QMulBroadcast<int8_t, int8_t, int8_t, {g['Size']}, "
+                     f"{g['BroadcastSize']}> {nm}_type;\n")
+            p.append(f"        constexpr {nm}_type {nm}_layer = {{{layer.input_zp}, {layer.input_b_zp}, "
+                     f"{_rq(layer.multipliers[0], layer.shifts[0], layer.output_zp, layer.act_min, layer.act_max)}}};\n")
+            b = ptr(layer.sources[1], i) if layer.weight is None else f"model_detail::{nm}_b"
+            if layer.weight is not None:
+                vals = [int(v) for v in layer.weight.reshape(-1)]
+                p.append(f"        constexpr int8_t {nm}_b[{len(vals)}] = {{{', '.join(str(v) for v in vals)}}};\n")
+            body.append(f"        model_detail::{nm}_layer.forward({src}, {b}, {dst});\n")
+        elif layer.op_type == "Concat":
+            for kk, (ctype, init, _) in enumerate(_concat_slices(layer, nm)):
+                ini = "{}" if init is None else f"{{{init[0]}, {_rq(*init[1])}}}"
+                p.append(f"        constexpr {ctype} {nm}_{kk}_slice = {ini};\n")
+                body.append(f"        model_detail::{nm}_{kk}_slice.forward({ptr(layer.sources[kk], i)}, {dst});\n")
+        elif layer.op_type in LUT_OPS:
             if layer.lut is not None:
                 lut = [int(v) for v in layer.lut]
                 if len(lut) != 256 or any(v < -128 or v > 127 for v in lut):

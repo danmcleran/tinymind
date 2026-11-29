@@ -45,6 +45,10 @@ biases, batch 1):
                            weights; the input is flattened in NHWC order, as
                            TFLite flattens it, so no column permutation
     ADD                 -> QAdd (same shapes, no broadcasting)
+    MUL                 -> QMulBroadcast: element-wise, by a constant scalar,
+                           or by a [1, 1, 1, C] channel vector
+    CONCATENATION       -> one QConcatSlice per input, along the channels
+    HARD_SWISH          -> a 256-entry table of TFLM's fixed-point results
     MAX_POOL_2D         -> QMaxPool2D, SAME padding included (padded taps
                            are no taps)
     AVERAGE_POOL_2D     -> QAvgPool2D / QGlobalAvgPool2D; with SAME padding
@@ -317,6 +321,77 @@ def tanh_lut(input_scale: float, input_zero_point: int) -> list:
     return lut
 
 
+def _i16(x: int) -> int:
+    return ((x + 32768) & 0xFFFF) - 32768
+
+
+def _trunc_div(a: int, b: int) -> int:
+    """C integer division: truncation toward zero."""
+    q = abs(a) // abs(b)
+    return q if (a >= 0) == (b > 0) else -q
+
+
+def _srdhm16(a: int, b: int) -> int:
+    """SaturatingRoundingDoublingHighMul (int16)."""
+    if a == b == -32768:
+        return 32767
+    ab = a * b
+    nudge = (1 << 14) if ab >= 0 else 1 - (1 << 14)
+    return _i16(_trunc_div(ab + nudge, 1 << 15))
+
+
+def _sdhm16(a: int, b: int) -> int:
+    """TFLM's SaturatingDoublingHighMul (int16): truncating, like SQDMULH."""
+    if a == b == -32768:
+        return 32767
+    return _i16(_trunc_div(a * b, 1 << 15))
+
+
+def _sls16(value: int, amount: int) -> int:
+    """TFLM's SaturatingLeftShift (int16)."""
+    return max(-32768, min(32767, value * (1 << amount)))
+
+
+def _downscale_int16(multiplier: int) -> int:
+    """TFLM's DownScaleInt32ToInt16Multiplier."""
+    if multiplier >= INT32_MAX - (1 << 15):
+        return 32767
+    return (multiplier + (1 << 15)) >> 16
+
+
+def hard_swish_lut(input_scale: float, input_zero_point: int, output_scale: float, output_zero_point: int) -> list:
+    """TFLM's int8 HARD_SWISH (reference_ops::HardSwish with the parameters
+    HardSwishPrepare computes) for every int8 input; entry k is the output
+    for input k - 128. The op is element-wise on one int8 value, so the
+    table is the op."""
+    f = np.float32
+    hires_input_scale = f(f(1.0 / 128.0) * f(input_scale))
+    reluish_scale = f(3.0 / 32768.0)
+    out_mult, out_exp = quantize_multiplier_tflite(float(hires_input_scale) / float(f(output_scale)))
+    out_m16 = _downscale_int16(out_mult)
+    if out_exp > 0:
+        raise ValueError("HARD_SWISH: the output scale is below the input's 1/128 (TFLM refuses it too)")
+    rel_mult, rel_exp = quantize_multiplier_tflite(float(hires_input_scale) / float(reluish_scale))
+    rel_m16 = _downscale_int16(rel_mult)
+    lut = []
+    for q in range(-128, 128):
+        hires = _i16((q - input_zero_point) * (1 << 7))
+        preshift = _srdhm16(hires, out_m16)
+        reluish = hires
+        if rel_exp > 0:
+            reluish = _sls16(reluish, rel_exp - 1)
+        reluish = _srdhm16(reluish, rel_m16)
+        if rel_exp > 0:
+            reluish = _sls16(reluish, 1)
+        if rel_exp < 0:
+            reluish = _i16(_rdbpot(reluish, -rel_exp))
+        reluish = (reluish + (1 << 15)) >> 1
+        out = _sdhm16(reluish, preshift)
+        out = _i16(_rdbpot(out, -out_exp)) + output_zero_point
+        lut.append(max(-128, min(127, out)))
+    return lut
+
+
 def activation_range(act: int, scale: float, zero_point: int, label: str) -> tuple[int, int]:
     """TFLite CalculateActivationRangeQuantized for an int8 output."""
     qmin, qmax = -128, 127
@@ -354,7 +429,8 @@ def mean_requantizer(input_scale: float, output_scale: float, count: int) -> tup
 _SHAPE_OPS = ("SHAPE", "STRIDED_SLICE", "PACK", "CONCATENATION")
 _NAME_STEM = {"CONV_2D": "conv", "DEPTHWISE_CONV_2D": "dwconv", "FULLY_CONNECTED": "fc", "ADD": "add",
               "MAX_POOL_2D": "maxpool", "AVERAGE_POOL_2D": "avgpool", "MEAN": "mean", "SOFTMAX": "softmax",
-              "LOGISTIC": "sigmoid", "TANH": "tanh", "RELU": "relu"}
+              "LOGISTIC": "sigmoid", "TANH": "tanh", "RELU": "relu", "MUL": "mul", "CONCATENATION": "concat",
+              "HARD_SWISH": "hardswish"}
 
 
 def _same_pads(in_size: int, kernel: int, stride: int) -> tuple[int, int, int]:
@@ -590,6 +666,80 @@ def parse_tflite_model(model) -> list:
                 output_scale=so, output_zp=zo, output_name=T[y].name, input_b_name=T[b].name,
                 input_b_scale=sb, input_b_zp=zb, sources=[source(a, label), source(b, label)],
                 act_min=act_min, act_max=act_max))
+            continue
+
+        if op.op == "MUL":
+            a, b, y = op.inputs[0], op.inputs[1], op.outputs[0]
+            na, nb, ny = (int(np.prod(T[t].shape)) for t in (a, b, y))
+            if na < nb:
+                a, b, na, nb = b, a, nb, na
+            # TFLM broadcasts by shape; tinymind's QMulBroadcast pairs a[i]
+            # with b[i % len(b)], which is the same for a scalar and for a
+            # vector along the last (channel) axis.
+            sa_shape, sb_shape = list(T[a].shape), list(T[b].shape)
+            if na != ny:
+                raise ValueError(f"{label}: an output of {ny} values from {na} and {nb}")
+            trailing = [d for d in sb_shape if d != 1]
+            if nb != na and not (nb == 1 or (len(trailing) == 1 and sa_shape and sa_shape[-1] == nb
+                                              and sb_shape[-1] == nb)):
+                raise ValueError(f"{label}: broadcasting {sa_shape} * {sb_shape} is supported for a scalar or a "
+                                 "vector along the last axis only")
+            sa, za = qparams(a, label)
+            sb, zb = qparams(b, label)
+            so, zo = qparams(y, label)
+            q, sh = quantize_multiplier_tflite(sa * sb / so)
+            act_min, act_max = activation_range(o["fused_activation_function"], so, zo, label)
+            constant = T[b].data is not None
+            if T[a].data is not None:
+                raise ValueError(f"{label}: a MUL of two constants is not supported")
+            add_record(op, ti.OnnxQuantizedLayer(
+                op_type="Mul", name=name, input_name=T[a].name, input_scale=sa, input_zp=za,
+                output_scale=so, output_zp=zo, output_name=T[y].name, input_b_name=T[b].name,
+                input_b_scale=sb, input_b_zp=zb, multipliers=[q], shifts=[-sh],
+                weight=(np.asarray(T[b].data).astype(np.int8).reshape(-1) if constant else None),
+                geometry={"Size": na, "BroadcastSize": nb},
+                sources=[source(a, label)] + ([] if constant else [source(b, label)]),
+                act_min=act_min, act_max=act_max))
+            continue
+
+        if op.op == "CONCATENATION":
+            y = op.outputs[0]
+            shape = list(T[y].shape)
+            axis = o["axis"] % len(shape)
+            if axis != len(shape) - 1:
+                raise ValueError(f"{label}: concatenation along axis {o['axis']} is not supported; only the last "
+                                 "(channel) axis")
+            if o["fused_activation_function"] != fb.ACT_NONE:
+                raise ValueError(f"{label}: a fused activation on a concatenation is not supported")
+            so, zo = qparams(y, label)
+            pixels = int(np.prod(shape[:-1]))
+            channels, scales, zps, srcs = [], [], [], []
+            for t in op.inputs:
+                if T[t].data is not None:
+                    raise ValueError(f"{label}: a constant concatenation operand is not supported")
+                si, zi = qparams(t, label)
+                if list(T[t].shape[:-1]) != shape[:-1]:
+                    raise ValueError(f"{label}: input {T[t].shape} does not match the output {shape} but for channels")
+                channels.append(int(T[t].shape[-1]))
+                scales.append(si)
+                zps.append(zi)
+                srcs.append(source(t, label))
+            add_record(op, ti.OnnxQuantizedLayer(
+                op_type="Concat", name=name, input_name=T[op.inputs[0]].name, input_scale=scales[0],
+                input_zp=zps[0], output_scale=so, output_zp=zo, output_name=T[y].name,
+                geometry={"Pixels": pixels, "InputChannels": channels, "OutputChannels": int(shape[-1]),
+                          "InputScales": scales, "InputZeroPoints": zps},
+                sources=srcs))
+            continue
+
+        if op.op == "HARD_SWISH":
+            x, y = op.inputs[0], op.outputs[0]
+            s_in, z_in = qparams(x, label)
+            s_out, z_out = qparams(y, label)
+            add_record(op, ti.OnnxQuantizedLayer(
+                op_type="HardSwish", name=name, input_name=T[x].name, input_scale=s_in, input_zp=z_in,
+                output_scale=s_out, output_zp=z_out, output_name=T[y].name, sources=[source(x, label)],
+                lut=hard_swish_lut(s_in, z_in, s_out, z_out)))
             continue
 
         if op.op in ("MAX_POOL_2D", "AVERAGE_POOL_2D"):

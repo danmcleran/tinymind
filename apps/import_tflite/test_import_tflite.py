@@ -477,6 +477,31 @@ def same_pooling():
     return tf.keras.Model(x, L.Dense(4)(y))
 
 
+def mobilenet_v3_block():
+    """A MobileNetV3 block and what YOLO-style models add: hard-swish
+    (HARD_SWISH), a squeeze-excite gate (MEAN keeping dims, two 1x1
+    convolutions, hard_sigmoid, which the converter lowers to a clamped
+    convolution and a MUL by a constant, and a broadcast MUL of the
+    [1, H, W, C] map by the [1, 1, 1, C] gate), an element-wise MUL, and a
+    channel CONCATENATION of three branches."""
+    L = tf.keras.layers
+    x = L.Input((8, 7, 4))
+    y = L.Conv2D(8, 3, padding="same")(x)
+    y = L.Activation("hard_swish")(y)
+    y = L.DepthwiseConv2D(3, padding="same")(y)
+    s = L.GlobalAveragePooling2D(keepdims=True)(y)
+    s = L.Conv2D(4, 1, activation="relu")(s)
+    s = L.Conv2D(8, 1)(s)
+    s = L.Activation("hard_sigmoid")(s)
+    y = L.Multiply()([y, s])
+    z = L.Conv2D(8, 1)(x)
+    w = L.Multiply()([L.Conv2D(5, 1)(x), L.Conv2D(5, 1)(x)])
+    y = L.Concatenate()([y, z, w])
+    y = L.Conv2D(6, 1)(y)
+    y = L.Flatten()(y)
+    return tf.keras.Model(x, L.Dense(4)(y))
+
+
 def input_residual():
     """The input is read by two layers (a convolution and the residual Add
     after it), so forwardLayer()'s caller must keep it until the Add."""
@@ -650,6 +675,24 @@ class ExhaustiveOps(unittest.TestCase):
                 cases += 1
         self.assertEqual(cases, 14)
 
+    def test_hard_swish_table(self):
+        """TFLM's HARD_SWISH for every int8 input, over input ranges from
+        +-0.1 to +-120: below about +-1.5 the reluish multiplier shifts
+        right, above it left (with TFLM's saturation), so both branches of
+        the port are checked."""
+        q = np.arange(-128, 128, dtype=np.int8).reshape(1, 256)
+        exponents = set()
+        for k, spread in enumerate((0.05, 0.3, 1.0, 2.5, 6.0, 15.0, 60.0)):
+            blob = self.single_op(lambda x: tf.keras.layers.Activation("hard_swish")(x), (256,), spread, 20 + k)
+            self.assertIn("HARD_SWISH", [o.op for o in fb.read_tflite(blob).operators])
+            layers = tt.parse_tflite_model(blob)
+            self.assertEqual(len(layers), 1)
+            want = tflm_run(blob, q).reshape(-1).astype(int).tolist()
+            self.assertEqual(layers[0].lut, want, (spread, layers[0].input_scale, layers[0].input_zp))
+            hires = float(np.float32(np.float32(1.0 / 128.0) * np.float32(layers[0].input_scale)))
+            exponents.add(np.sign(tt.quantize_multiplier_tflite(hires / float(np.float32(3.0 / 32768.0)))[1]))
+        self.assertTrue({-1, 1} <= exponents, exponents)
+
     def test_mean(self):
         for k, shape in enumerate(((4, 4, 3), (3, 5, 2), (6, 6, 4), (1, 7, 5), (16, 16, 2), (5, 5, 3))):
             for spread in (0.2, 3.0):
@@ -686,7 +729,8 @@ class EndToEnd(unittest.TestCase):
         mismatches = int((got != want).sum())
         self.assertEqual(mismatches, 0, f"{mismatches} of {want.size} outputs differ from TFLM")
         self.assertGreater(len(np.unique(want)), 2, "outputs are degenerate; the test proves little")
-        self.assertTrue(all(l.bias is not None for l in layers if l.weight is not None),
+        self.assertTrue(all(l.bias is not None for l in layers
+                            if l.weight is not None and l.op_type != "Mul"),  # a MUL's constant is no weight
                         "a weight layer has no bias; the bias path is untested")
         return layers, gen
 
@@ -740,6 +784,28 @@ class EndToEnd(unittest.TestCase):
         want = tflm_int8_outputs(blob, qs, False)
         with tempfile.TemporaryDirectory() as d:
             exe, _, _ = build_model(blob, d, "sameblob", weights_blob=True)
+            got = run_exe(exe, qs)
+        np.testing.assert_array_equal(got, want)
+
+    def test_mobilenet_v3_block(self):
+        layers, gen = self.check(mobilenet_v3_block(), 12, ["HARD_SWISH", "MEAN", "MUL", "CONCATENATION"])
+        kinds = [l.op_type for l in layers]
+        self.assertIn("HardSwish", kinds)
+        muls = [l for l in layers if l.op_type == "Mul"]
+        self.assertTrue(any(l.weight is not None and l.geometry["BroadcastSize"] == 1 for l in muls),
+                        "a MUL by a constant scalar")
+        self.assertTrue(any(l.weight is None and 1 < l.geometry["BroadcastSize"] < l.geometry["Size"]
+                            for l in muls), "a broadcast MUL")
+        self.assertTrue(any(l.geometry["BroadcastSize"] == l.geometry["Size"] for l in muls),
+                        "an element-wise MUL")
+        concat = next(l for l in layers if l.op_type == "Concat")
+        self.assertEqual(len(concat.sources), 3)
+        # And as a weight blob.
+        blob = convert(mobilenet_v3_block(), seed=12)
+        qs = random_inputs(blob, 16, 12)
+        want = tflm_int8_outputs(blob, qs, False)
+        with tempfile.TemporaryDirectory() as d:
+            exe, _, _ = build_model(blob, d, "mnv3blob", weights_blob=True)
             got = run_exe(exe, qs)
         np.testing.assert_array_equal(got, want)
 
@@ -911,7 +977,7 @@ class Refusals(unittest.TestCase):
         L = tf.keras.layers
         x = L.Input((8,))
         y = L.Dense(8)(x)
-        self.refuses(tf.keras.Model(x, L.Multiply()([y, y])), "unsupported operator MUL")
+        self.refuses(tf.keras.Model(x, L.Subtract()([y, L.Dense(8)(x)])), "unsupported operator SUB")
 
 
 if __name__ == "__main__":

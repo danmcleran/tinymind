@@ -27,6 +27,9 @@
 //   WORK_INT8      the generated digits model, int8
 //   WORK_INT4      the same model with every weight layer on packed int4 weights
 //   WORK_PALETTE   the int8 model with every weight layer on 3-bit palettized weights
+//   WORK_MNV3      examples/tflite_mobilenet_v3_int8: a 30-layer MobileNetV3
+//                  (hard-swish, squeeze-excite, 5x5 depthwise), checked against
+//                  TFLM's own outputs
 //   WORK_BLOB      the int8 model's code with every trained value bound from its
 //                  weight blob in flash (model_blob.hpp), and the bind itself
 //   WORK_16X8      the same model with int16 activations (16x8)
@@ -44,8 +47,13 @@
 #endif
 
 #if !defined(WORK_INT8) && !defined(WORK_INT4) && !defined(WORK_PALETTE) && !defined(WORK_BLOB) && \
-    !defined(WORK_16X8) && !defined(WORK_FEATURES)
-#error "define one of WORK_INT8, WORK_INT4, WORK_PALETTE, WORK_BLOB, WORK_16X8, WORK_FEATURES"
+    !defined(WORK_MNV3) && !defined(WORK_16X8) && !defined(WORK_FEATURES)
+#error "define one of WORK_INT8, WORK_INT4, WORK_PALETTE, WORK_BLOB, WORK_MNV3, WORK_16X8, WORK_FEATURES"
+#endif
+
+#if defined(WORK_MNV3)
+#include "../../examples/tflite_mobilenet_v3_int8/model.hpp"
+#include "../../examples/tflite_mobilenet_v3_int8/reference.hpp"
 #endif
 
 #if defined(WORK_BLOB)
@@ -128,6 +136,28 @@ const char* const kName = "digits_palette";
 void runOne(int s) { t1::runDigitsPalette(gIn[s], gOut, gArena); }
 uint32_t hashOutputs() { return t1::hashDigitsPalette(kDigitPixels, gArena); }
 const uint32_t kExpect = HASH_PALETTE;
+#elif defined(WORK_MNV3)
+alignas(mnv3::kModelArenaAlignment) int8_t gArena[mnv3::kModelArenaSize];
+int8_t gIn[t1::kFrames][mnv3::kModelInputSize];
+int8_t gOut[mnv3::kModelOutputSize];
+const char* const kName = "mobilenet_v3";
+__attribute__((noinline)) void runMnv3(const int8_t* in, int8_t* out)
+{
+    mnv3::forward(in, out, gArena);
+}
+void runOne(int s) { runMnv3(gIn[s], gOut); }
+uint32_t hashOutputs()
+{
+    uint32_t h = 0x811C9DC5u;
+    for (uint32_t s = 0; s < t1::kFrames; ++s)
+    {
+        int8_t out[mnv3::kModelOutputSize];
+        runMnv3(gIn[s], out);
+        h = t1::fnv(h, out, mnv3::kModelOutputSize);
+    }
+    return h;
+}
+const uint32_t kExpect = HASH_MNV3;
 #elif defined(WORK_BLOB)
 // The blob is the int8 model's weights, so the outputs hash as the int8 image's.
 const char* const kName = "digits_blob";
@@ -283,6 +313,11 @@ int main()
     {
 #if defined(WORK_16X8)
         t1::digitsInput16(kDigitPixels[s], gIn[s]);
+#elif defined(WORK_MNV3)
+        for (size_t p = 0; p < mnv3::kModelInputSize; ++p)
+        {
+            gIn[s][p] = mnv3::kPixelToInput[kDigitPixels[s][p]];
+        }
 #else
         t1::digitsInput8(kDigitPixels[s], gIn[s]);
 #endif

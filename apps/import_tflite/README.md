@@ -140,6 +140,9 @@ apps/import_tflite/
 | `DEPTHWISE_CONV_2D` (depth multiplier 1) | `QDepthwiseConv2D` |
 | `FULLY_CONNECTED` | `QDense`, or `QConv2DPerChannel` with a 1x1 kernel for per-channel weights |
 | `ADD` (same shapes) | `QAdd` |
+| `MUL`: element-wise, by a constant scalar (Keras' `hard_sigmoid`), or by a `[1, 1, 1, C]` channel vector (a squeeze-excite gate) | `QMulBroadcast` |
+| `CONCATENATION` along the channel axis (inputs on the output's grid, as TFLM requires) | one `QConcatSlice` per input |
+| `HARD_SWISH` | a 256-entry table of TFLM's int16 fixed-point results |
 | `MAX_POOL_2D`, `AVERAGE_POOL_2D` (`VALID` or `SAME`) | `QMaxPool2D`, `QAvgPool2D` / `QGlobalAvgPool2D`; a padded window covers its input taps only, and an average divides by their count, as TFLM's do |
 | `MEAN` over H and W (Keras' `GlobalAveragePooling2D`) | a window sum through one `Requantizer`, as TFLM computes it |
 | `SOFTMAX` (the model's output) | `QSoftmaxFixedPoint1D` |
@@ -219,6 +222,14 @@ make test PY=.venv/bin/python
     average pools, all SAME over odd sizes, so every split and every border
     divisor occurs, is bit-exact with TFLM, and so is its weight-blob build;
     swapping the SAME split fails it.
+  * A MobileNetV3 block with a YOLO-style concatenation: `HARD_SWISH`, a
+    squeeze-excite gate (`MEAN` keeping dims, 1x1 convolutions, `hard_sigmoid`
+    lowered to a clamped convolution and a `MUL` by a constant, a broadcast
+    `MUL`), an element-wise `MUL` and a three-way `CONCATENATION`, bit-exact
+    with TFLM in its `constexpr` and weight-blob builds (swapping the `MUL`
+    zero points fails it). `HARD_SWISH`'s table equals TFLM's output for every
+    input at seven input ranges, which take both of its shift branches
+    (rounding where TFLM truncates fails it).
   * Refusals: dilation, depth multiplier 2 and an unsupported op each raise
     `ValueError`, and so do a stride or padding along time, a
     single-frame input and a model that starts with a dense layer when

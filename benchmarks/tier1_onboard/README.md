@@ -22,7 +22,7 @@ Cycles per call, measured on two Cortex-M boards, for what #295 to #300 added:
   board code extends SysTick to a 32-bit cycle counter.
 * arm-none-eabi-gcc 13.2.1, `-std=c++14`, at `-O2` and `-O3`. The board support and the ST-LINK selection are
   shared with [`../framework_comparison_f411`](../framework_comparison_f411).
-* One workload group per image (`IMG=int8 | int4 | palette | blob | 16x8 | features`), so that each fits the L031K6's flash.
+* One workload group per image (`IMG=int8 | int4 | palette | blob | mnv3 | 16x8 | features`), so that each fits the L031K6's flash (all but `mnv3`, which needs more than its 32 KB).
   On the F411 the model images also time each layer on its own (`LAYERS=1`, too big for the L031K6): the
   seven layer objects of the generated model, called in `forward()`'s order, each in its own `noinline`
   function, with the final output checked against `forward()`'s.
@@ -60,6 +60,21 @@ Cycles per call; milliseconds at the board's clock in brackets.
 | int4 / int8 | 0.95 | 1.04 | 0.95 | 1.02 | 1.03 | 1.03 |
 | palettized / int8 | 1.01 | 1.11 | 0.99 | 1.16 | 1.09 | 1.04 |
 | 16x8 / int8 | 0.95 | 1.22 | 1.11 | 1.28 | 1.13 | 1.29 |
+
+### MobileNetV3 (`examples/tflite_mobilenet_v3_int8`, `IMG=mnv3`)
+
+A 30-layer scaled-down MobileNetV3 (hard-swish, two squeeze-excite gates, stride-2 and 5x5 depthwise
+convolutions, a residual add) generated from an int8 `.tflite` file. Its expected hash is TFLM's own outputs
+for the same eight test digits, so a match is a match with TFLite Micro; both builds matched. Built without
+per-layer timing (`LAYERS=0`).
+
+| | F411 -O3 scalar | F411 -O3 DSP |
+|---|---:|---:|
+| Cycles | 1,415,032 (14.2 ms) | 910,571 (9.1 ms) |
+| Stack above the harness | 444 B | 528 B |
+
+The model is 21,738 weight bytes and 39,580 bytes of code and read-only data at `-Os` on the Cortex-M0+, so
+the L031K6's 32 KB of flash cannot hold it.
 
 ### Weight blob (`model_blob.hpp`)
 
