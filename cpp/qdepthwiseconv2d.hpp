@@ -23,6 +23,7 @@
 #pragma once
 
 #include "include/tinymind_platform.hpp"
+#include "include/simd/simd_dispatch.hpp"
 #include "qaffine.hpp"
 
 #include <cstddef>
@@ -107,6 +108,28 @@ namespace tinymind {
                 return window;
             }
         };
+
+        template<bool>
+        struct DepthwiseColumns4Tag
+        {
+        };
+
+        // The four-channel Arm DSP form of the one-output depthwise path:
+        // int8 inputs, weights and outputs with int32 sums, under the Arm DSP
+        // backend.
+        template<typename Input, typename Weight, typename Accum, typename Output>
+        struct DepthwiseColumns4
+        {
+            static constexpr bool value = false;
+        };
+
+#if defined(TINYMIND_SIMD_INT8_DOT_ROWS4)
+        template<>
+        struct DepthwiseColumns4<int8_t, int8_t, int32_t, int8_t>
+        {
+            static constexpr bool value = true;
+        };
+#endif
 
         template<std::size_t Taps>
         struct DepthwiseWindow<int16_t, int8_t, int64_t, Taps, true>
@@ -197,6 +220,10 @@ namespace tinymind {
         // below, which the padding values satisfy: a border tap adds
         // w * zp, which the folded bias cancels exactly as for an interior x.
         static constexpr bool Padded = (PadTop_ | PadBottom_ | PadLeft_ | PadRight_) != 0;
+        // On one output, subtracting the zero point from each input costs
+        // less than a second pass over the weights to fold it into the bias.
+        // Not for the int16 window, whose bound assumes the raw inputs.
+        static constexpr bool FoldZeroPoint = sizeof(WindowType) == sizeof(AccumulatorType);
 
         void forwardImpl(const InputType* input, OutputType* output, detail::DepthwisePadTag<true>,
                          detail::DepthwiseOneOutputTag<false>) const
@@ -401,6 +428,77 @@ namespace tinymind {
             }
         }
 
+        std::size_t oneOutputColumns4(const InputType*, OutputType*, typename WeightAccess::pointer,
+                                      const AccumulatorType*, InputType,
+                                      const Requantizer<AccumulatorType, OutputType>*,
+                                      detail::DepthwiseColumns4Tag<false>) const
+        {
+            return 0;
+        }
+
+#if defined(TINYMIND_SIMD_INT8_DOT_ROWS4)
+        // Four channels at a time on the Arm DSP extension: one word load
+        // brings a tap's input for all four, SXTAB16 widens it with the zero
+        // point subtracted (channels c, c+2 and c+1, c+3), and SMLABB/SMLATB
+        // multiply each lane by its channel's weight. The same int32 sums as
+        // the scalar loop, so bit-exact with it. The tap loop stays rolled:
+        // unrolled, GCC hoists the taps' loads ahead of the multiplies and
+        // spills them, and the 15-tap layer of the MLPerf Tiny streaming
+        // wake word model took 15.8k cycles on the F411 at -O3 against 13.9k
+        // rolled.
+        std::size_t oneOutputColumns4(const int8_t* input, int8_t* output, const int8_t* layerWeights,
+                                      const int32_t* layerBiases, int8_t inputZeroPoint,
+                                      const Requantizer<int32_t, int8_t>* rqs,
+                                      detail::DepthwiseColumns4Tag<true>) const
+        {
+            const uint32_t nzp16 = static_cast<uint16_t>(static_cast<int16_t>(-static_cast<int16_t>(inputZeroPoint)));
+            const int16x2_t negZpPair = static_cast<int16x2_t>(nzp16 | (nzp16 << 16));
+            constexpr std::size_t Blocked = Channels_ - Channels_ % 4;
+            for (std::size_t c = 0; c < Blocked; c += 4)
+            {
+                int32_t a0 = (layerBiases != nullptr) ? layerBiases[c] : 0;
+                int32_t a1 = (layerBiases != nullptr) ? layerBiases[c + 1] : 0;
+                int32_t a2 = (layerBiases != nullptr) ? layerBiases[c + 2] : 0;
+                int32_t a3 = (layerBiases != nullptr) ? layerBiases[c + 3] : 0;
+                const int8_t* const w = layerWeights + c * WeightsPerChannel;
+                const int8_t* const x = input + c;
+#if !defined(__OPTIMIZE_SIZE__)
+#pragma GCC unroll 1
+#endif
+                for (std::size_t kh = 0; kh < KH_; ++kh)
+                {
+#if !defined(__OPTIMIZE_SIZE__)
+#pragma GCC unroll 1
+#endif
+                    for (std::size_t kw = 0; kw < KW_; ++kw)
+                    {
+                        const std::size_t t = kh * KW_ + kw;
+                        const int8x4_t xv = simd::arm_dsp::load4(x + (kh * W_ + kw) * Channels_);
+                        const int16x2_t xe = __sxtab16(negZpPair, xv);
+                        const int16x2_t xo = simd::arm_dsp::sxtab16Ror8(negZpPair, xv);
+                        a0 = __smlabb(xe, static_cast<int32_t>(w[t]), a0);
+                        a1 = __smlabb(xo, static_cast<int32_t>(w[WeightsPerChannel + t]), a1);
+                        a2 = __smlatb(xe, static_cast<int32_t>(w[2 * WeightsPerChannel + t]), a2);
+                        a3 = __smlatb(xo, static_cast<int32_t>(w[3 * WeightsPerChannel + t]), a3);
+                    }
+                }
+                // One requantizer call in a rolled loop rather than four
+                // inlined: on the F411 at -O3, the four inlined copies in
+                // each layer made the streaming wake word model's step()
+                // 1.8% faster but 3.8 KB larger.
+                const int32_t acc[4] = {a0, a1, a2, a3};
+#if !defined(__OPTIMIZE_SIZE__)
+#pragma GCC unroll 1
+#endif
+                for (std::size_t k = 0; k < 4; ++k)
+                {
+                    output[c + k] = rqs[c + k].apply(acc[k]);
+                }
+            }
+            return Blocked;
+        }
+#endif
+
         // Unpadded with one output pixel per channel (a window as large as the
         // input, as in a streaming model's step()).
         void forwardImpl(const InputType* input, OutputType* output, detail::DepthwisePadTag<false>,
@@ -418,18 +516,26 @@ namespace tinymind {
             // window sum and one Requantizer::apply, with the zero point
             // folded into the bias as in the general loop. The same sums and the same
             // requantizer, so bit-exact with the general loop.
-            for (std::size_t c = 0; c < Channels_; ++c)
+            std::size_t c = oneOutputColumns4(input, output, layerWeights, layerBiases, inputZeroPoint, rqs,
+                detail::DepthwiseColumns4Tag<detail::DepthwiseColumns4<InputType, WeightStorage_,
+                                                                       AccumulatorType, OutputType>::value>());
+            for (; c < Channels_; ++c)
             {
                 AccumulatorType weightSum = static_cast<AccumulatorType>(0);
-                for (std::size_t k = 0; k < WeightsPerChannel; ++k)
+                if (!FoldZeroPoint)
                 {
-                    weightSum += static_cast<AccumulatorType>(
-                        WeightAccess::at(layerWeights, c * WeightsPerChannel + k));
+                    for (std::size_t k = 0; k < WeightsPerChannel; ++k)
+                    {
+                        weightSum += static_cast<AccumulatorType>(
+                            WeightAccess::at(layerWeights, c * WeightsPerChannel + k));
+                    }
                 }
                 const AccumulatorType bias = ((layerBiases != nullptr)
                     ? layerBiases[c]
                     : static_cast<AccumulatorType>(0)) -
                     static_cast<AccumulatorType>(inputZeroPoint) * weightSum;
+                const WindowType zp = FoldZeroPoint ? static_cast<WindowType>(inputZeroPoint)
+                                                    : static_cast<WindowType>(0);
 
                 WindowType acc = Window::start(bias);
 #if !defined(__OPTIMIZE_SIZE__)
@@ -444,7 +550,7 @@ namespace tinymind {
                     {
                         acc += static_cast<WindowType>(
                                    WeightAccess::at(layerWeights, c * WeightsPerChannel + kh * KW_ + kw)) *
-                               static_cast<WindowType>(input[(kh * W_ + kw) * Channels_ + c]);
+                               (static_cast<WindowType>(input[(kh * W_ + kw) * Channels_ + c]) - zp);
                     }
                 }
                 output[c] = rqs[c].apply(Window::finish(bias, acc));

@@ -763,6 +763,9 @@ namespace {
         testDepthwiseOneOutputShape<15, 1, 17>(-128);
         testDepthwiseOneOutputShape<3, 3, 13>(127);
         testDepthwiseOneOutputShape<1, 20, 5>(0);
+        // Channel tails of 2 and 3 after the four-channel Arm DSP blocks.
+        testDepthwiseOneOutputShape<5, 1, 18>(-77);
+        testDepthwiseOneOutputShape<2, 2, 7>(90);
     }
 
 #if TINYMIND_ENABLE_SIMD_HELIUM_MVE_F
