@@ -138,6 +138,7 @@ apps/import_tflite/
 |---|---|
 | `CONV_2D` (SAME or VALID, strides; fused NONE / RELU / RELU6 / RELU_N1_TO_1) | `QConv2D`, or `QConv2DPerChannel` for per-channel weights; `QPointwiseConv2D` / `QPointwiseConv2DPerChannel` for an unpadded stride-1 1x1 kernel |
 | `DEPTHWISE_CONV_2D` (depth multiplier 1) | `QDepthwiseConv2D` |
+| `TRANSPOSE_CONV` (a constant or run-time-computed output shape, SAME or VALID, an optional bias) | `QConvTranspose2D`, with TFLM's padding |
 | `CONV_2D` / `DEPTHWISE_CONV_2D` with dilation, groups (a filter depth that divides the input's) or a depth multiplier above 1; the `SPACE_TO_BATCH_ND` -> convolution -> `BATCH_TO_SPACE_ND` the converter writes for a Keras dilated convolution | `QConv2DGeneral` |
 | `FULLY_CONNECTED` | `QDense`, or `QConv2DPerChannel` with a 1x1 kernel for per-channel weights |
 | `ADD` (same shapes) | `QAdd` |
@@ -248,6 +249,10 @@ make test PY=.venv/bin/python
     the `constexpr` and weight-blob builds; the grouped and depth-multiplier
     ones alone bit-exact with TFLM too. Reading every group's input from the
     first group's channels fails it.
+  * Transposed convolutions (`Conv2DTranspose`: SAME 3x3 at stride 2 with a
+    fused ReLU, VALID 2x2 at stride 2, VALID 3x3 at strides 1 and 2),
+    bit-exact with TFLM in the `constexpr` and weight-blob builds. Shifting
+    the output-to-input mapping by one row fails it.
   * Refusals: an unsupported op raises `ValueError`, and so do a stride or
     padding along time, a single-frame input and a model that starts with a
     dense layer when streaming.

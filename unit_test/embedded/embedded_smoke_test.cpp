@@ -103,6 +103,7 @@
 #include "qpalette.hpp"
 #include "qweightblob.hpp"
 #include "qconvgeneral.hpp"
+#include "qconvtranspose2d.hpp"
 #include "qattention1d.hpp"
 #include "qattention_softmax.hpp"
 #include "qcausalattention1d.hpp"
@@ -918,6 +919,11 @@ bool exerciseQuantPipeline()
         gc_w, nullptr, 0, gc_rq};
     int8_t gc_out[4 * 4 * 2] = {0};
     gconv.forward(gc_x, gc_out);
+    // A transposed convolution: 4x4x2 to 8x8x2 (3x3, stride 2, pad 1).
+    const tinymind::QConvTranspose2D<int8_t, int32_t, int8_t, 4, 4, 2, 3, 3, 2, 2, 2, 1, 1, 8, 8> tconv = {
+        gc_w, nullptr, 0, gc_rq};
+    static int8_t tc_out[8 * 8 * 2];
+    tconv.forward(gc_x, tc_out);
     cat_b.forward(se_gate, cat_out);
     tinymind::Requantizer<int32_t, int8_t> wb_requantizer = {0, 0, 0, 0, 0};
     const bool wb_ok =
@@ -1146,6 +1152,7 @@ bool exerciseQuantPipeline()
         && wb_ok && wb_requantizer.shift == 2
         && valueIsLive(cat_out[9])
         && valueIsLive(gc_out[31])
+        && valueIsLive(tc_out[127])
         && valueIsLive(out16x8[1]) && valueIsLive(act16)
         && valueIsLive(attn_out[0])
         && valueIsLive(sm_out[0])

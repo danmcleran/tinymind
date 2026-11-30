@@ -551,6 +551,18 @@ def dilated_grouped():
     return tf.keras.Model(x, L.Dense(4)(L.Flatten()(y)))
 
 
+def transposed():
+    """Transposed convolutions (TRANSPOSE_CONV, the output shape computed at
+    run time): a SAME 3x3 at stride 2 with a fused ReLU, a VALID 2x2 at
+    stride 2, and a VALID 3x3 at strides 1 and 2."""
+    L = tf.keras.layers
+    x = L.Input((5, 4, 3))
+    y = L.Conv2DTranspose(6, 3, strides=2, padding="same", activation="relu")(x)
+    y = L.Conv2DTranspose(4, 2, strides=2, padding="valid")(y)
+    y = L.Conv2DTranspose(5, 3, strides=(1, 2), padding="valid")(y)
+    return tf.keras.Model(x, L.Dense(3)(L.Flatten()(y)))
+
+
 def input_residual():
     """The input is read by two layers (a convolution and the residual Add
     after it), so forwardLayer()'s caller must keep it until the Add."""
@@ -895,6 +907,19 @@ class EndToEnd(unittest.TestCase):
         self.assertIn((2, 3, 8), kinds)              # dilated depthwise convolution
         self.assertIn((1, 1, 2), kinds)              # grouped convolution
         self.assertIn((1, 1, 6), kinds)              # depth multiplier 2 over 6 channels
+
+    def test_transposed_convolutions(self):
+        layers, _ = self.check(transposed(), 16, ["TRANSPOSE_CONV"])
+        shapes = [(l.geometry["OutputHeight"], l.geometry["OutputWidth"]) for l in layers
+                  if l.op_type == "ConvTranspose"]
+        self.assertEqual(shapes, [(10, 8), (20, 16), (22, 33)])
+        blob = convert(transposed(), seed=16)
+        qs = random_inputs(blob, 12, 16)
+        want = tflm_int8_outputs(blob, qs, False)
+        with tempfile.TemporaryDirectory() as d:
+            exe, _, _ = build_model(blob, d, "tcblob", weights_blob=True)
+            got = run_exe(exe, qs)
+        np.testing.assert_array_equal(got, want)
 
     def test_input_read_twice(self):
         layers, _ = self.check(input_residual(), 10, ["CONV_2D", "ADD", "FULLY_CONNECTED"])

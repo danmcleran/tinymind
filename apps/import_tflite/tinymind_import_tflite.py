@@ -54,6 +54,8 @@ biases, batch 1):
     MUL                 -> QMulBroadcast: element-wise, by a constant scalar,
                            or by a [1, 1, 1, C] channel vector
     CONCATENATION       -> one QConcatSlice per input, along the channels
+    TRANSPOSE_CONV      -> QConvTranspose2D (TFLM's padding; the output shape
+                           a constant or Keras' run-time shape computation)
     HARD_SWISH          -> a 256-entry table of TFLM's fixed-point results
     MAX_POOL_2D         -> QMaxPool2D, SAME padding included (padded taps
                            are no taps)
@@ -436,7 +438,7 @@ _SHAPE_OPS = ("SHAPE", "STRIDED_SLICE", "PACK", "CONCATENATION")
 _NAME_STEM = {"CONV_2D": "conv", "DEPTHWISE_CONV_2D": "dwconv", "FULLY_CONNECTED": "fc", "ADD": "add",
               "MAX_POOL_2D": "maxpool", "AVERAGE_POOL_2D": "avgpool", "MEAN": "mean", "SOFTMAX": "softmax",
               "LOGISTIC": "sigmoid", "TANH": "tanh", "RELU": "relu", "MUL": "mul", "CONCATENATION": "concat",
-              "HARD_SWISH": "hardswish"}
+              "HARD_SWISH": "hardswish", "TRANSPOSE_CONV": "tconv"}
 
 
 def _same_pads(in_size: int, kernel: int, stride: int) -> tuple[int, int, int]:
@@ -765,6 +767,60 @@ def parse_tflite_model(model) -> list:
                           else {"Size": na, "BroadcastSize": nb}),
                 sources=[source(a, label)] + ([] if constant else [source(b, label)]),
                 act_min=act_min, act_max=act_max, **extra))
+            continue
+
+        if op.op == "TRANSPOSE_CONV":
+            # Inputs: output shape, weights [F][KH][KW][C], input, bias.
+            shape_t, wt, x = op.inputs[0], op.inputs[1], op.inputs[2]
+            y = op.outputs[0]
+            if T[shape_t].data is None and shape_t not in shape_tensors:
+                raise ValueError(f"{label}: the output shape is neither a constant nor a shape computation")
+            s_in, z_in = qparams(x, label)
+            s_out, z_out = qparams(y, label)
+            h, w, c = nhwc(x, label)
+            oh, ow, f = nhwc(y, label)
+            # Keras computes the shape at run time (SHAPE -> STRIDED_SLICE ->
+            # PACK, with the batch); a batch of one gives the output tensor's.
+            if T[shape_t].data is not None and \
+                    [int(v) for v in np.asarray(T[shape_t].data).reshape(-1)] != [1, oh, ow, f]:
+                raise ValueError(f"{label}: the output shape operand does not match the output tensor")
+            wq, ws, qdim = weights(wt, label)
+            f_w, kh, kw, wc = wq.shape
+            if f_w != f or wc != c:
+                raise ValueError(f"{label}: weights {list(wq.shape)} do not match {c} input and {f} output channels")
+            if len(ws) > 1 and qdim != 0:
+                raise ValueError(f"{label}: per-channel scales on axis {qdim}, expected 0")
+            if len(ws) not in (1, f):
+                raise ValueError(f"{label}: {len(ws)} weight scales for {f} output channels")
+            sh, sw = o["stride_h"], o["stride_w"]
+
+            # TFLM's padding: the convolution padding of the output size
+            # (ComputePaddingHeightWidth over the output's height and width).
+            def tpad(size, k, st):
+                out = (size + st - 1) // st if o["padding"] == fb.PADDING_SAME else (size + st - k) // st
+                total = (out - 1) * st + k - size
+                return total // 2 if total > 0 else 0
+
+            pt, pl = tpad(oh, kh, sh), tpad(ow, kw, sw)
+            act_min, act_max = activation_range(o["fused_activation_function"], s_out, z_out, label)
+            mults, shifts = requantizers(s_in, ws, s_out)
+            n_bias = op.inputs[3] if len(op.inputs) > 3 else -1
+            if n_bias >= 0:
+                bq = T[n_bias].data
+                if bq is None:
+                    raise ValueError(f"{label}: the bias is not a constant")
+                bias_q = np.asarray(bq).astype(np.int32).reshape(-1)
+            else:
+                bias_q = None
+            add_record(op, ti.OnnxQuantizedLayer(
+                op_type="ConvTranspose", name=name, input_name=T[x].name, input_scale=s_in, input_zp=z_in,
+                output_scale=s_out, output_zp=z_out, output_name=T[y].name,
+                weight=np.ascontiguousarray(wq).astype(np.int8), weight_scale=ws[0], weight_scales=ws,
+                per_channel=len(ws) > 1, bias=bias_q, bias_scale=s_in * ws[0], multipliers=mults, shifts=shifts,
+                geometry={"InputHeight": h, "InputWidth": w, "InputChannels": c, "KernelHeight": kh,
+                          "KernelWidth": kw, "StrideH": sh, "StrideW": sw, "NumFilters": f,
+                          "PadTop": pt, "PadLeft": pl, "OutputHeight": oh, "OutputWidth": ow},
+                sources=[source(x, label)], act_min=act_min, act_max=act_max))
             continue
 
         if op.op == "CONCATENATION":

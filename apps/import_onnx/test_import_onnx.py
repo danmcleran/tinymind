@@ -504,6 +504,24 @@ if HAVE_STACK:
 
     SE_INPUT_SHAPE = (1, 3, 8, 7)
 
+    class Transposed(nn.Module):
+        """Transposed convolutions: a 3x3 at stride 2 with padding 1 and
+        output_padding 1 (exact 2x upsampling), a 2x2 at stride 2, and a
+        3x3 at strides 1 and 2 with no padding."""
+
+        def __init__(self):
+            super().__init__()
+            self.a = nn.ConvTranspose2d(3, 6, 3, stride=2, padding=1, output_padding=1)
+            self.b = nn.ConvTranspose2d(6, 4, 2, stride=2)
+            self.c = nn.ConvTranspose2d(4, 5, 3, stride=(1, 2))
+            self.f = nn.Linear(5, 3)
+
+        def forward(self, x):
+            h = torch.relu(self.a(x))
+            h = torch.relu(self.b(h))
+            h = self.c(h)
+            return self.f(nn.functional.adaptive_avg_pool2d(h, 1).flatten(1))
+
     class DilatedGrouped(nn.Module):
         """A dilated 3x3 convolution, a grouped one (4 groups), a depthwise
         one with depth multiplier 2 and a dilated depthwise one."""
@@ -927,6 +945,19 @@ class GraphModels(unittest.TestCase):
             kinds = {(l.geometry["DilationH"], l.geometry["DilationW"], l.geometry["Groups"])
                      for l in layers if "Groups" in l.geometry}
             self.assertEqual(kinds, {(2, 2, 1), (1, 1, 4), (1, 1, 8), (2, 3, 16)})
+
+    def test_transposed_convolutions(self):
+        """QDQ ConvTranspose against ONNX Runtime; QOperator leaves it in
+        float (there is no QLinearConvTranspose), which is refused."""
+        torch.manual_seed(7)
+        layers = self.check_against_ort(Transposed(), (1, 3, 5, 4), "tconv_QDQ")
+        shapes = [(l.geometry["OutputHeight"], l.geometry["OutputWidth"]) for l in layers
+                  if l.op_type == "ConvTranspose"]
+        self.assertEqual(shapes, [(10, 8), (20, 16), (22, 33)])
+        torch.manual_seed(7)
+        path = export_and_quantize(Transposed(), (1, 3, 5, 4), self.workdir, "QOperator", True, "tconv_qop")
+        with self.assertRaises(ValueError):
+            ti.parse_onnx_model(path)
 
     def test_ceil_mode_pools(self):
         torch.manual_seed(4)

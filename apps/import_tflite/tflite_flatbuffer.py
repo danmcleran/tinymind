@@ -127,6 +127,8 @@ _OPTION_FIELDS = {
     "MEAN": [(0, "keep_dims", "?", False)],
     "MUL": [(0, "fused_activation_function", "b", 0)],
     "CONCATENATION": [(0, "axis", "i", 0), (1, "fused_activation_function", "b", 0)],
+    "TRANSPOSE_CONV": [(0, "padding", "b", 0), (1, "stride_w", "i", 0), (2, "stride_h", "i", 0),
+                       (3, "fused_activation_function", "b", 0)],
 }
 _OPTION_FIELDS["MAX_POOL_2D"] = _OPTION_FIELDS["AVERAGE_POOL_2D"]
 

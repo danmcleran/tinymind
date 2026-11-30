@@ -40,6 +40,8 @@ Mapping onto tinymind's int8 layers:
     Conv with group = channels  -> QDepthwiseConv2D (one filter per channel,
       (depthwise, multiplier 1)    weights [C][KH][KW], one requantizer per
                                    channel)
+    ConvTranspose (QDQ, group 1, explicit pads, output_padding)
+                                -> QConvTranspose2D
     Conv with dilations, or with group other than 1 and depthwise (a grouped
       convolution, a depthwise one with a depth multiplier, a dilated one)
                                 -> QConv2DGeneral (OHWI weights over C / group
@@ -428,6 +430,38 @@ def parse_onnx_model(model_path: str) -> list[OnnxQuantizedLayer]:
             geometry.update({"DilationH": dh, "DilationW": dw, "Groups": group})
         return geometry, [x_shape[0], f, oh, ow], depthwise
 
+    def conv_transpose_geometry(node, x_name, weight_io):
+        """(geometry, output shape) of a ConvTranspose: output size
+        (in - 1) * stride + kernel - pad_begin - pad_end + output_padding, an
+        output pixel reached from input pixel i through tap k at
+        i * stride - pad_begin + k."""
+        a = attrs(node)
+        label = node_label(node)
+        if a.get("group", 1) != 1:
+            raise ValueError(f"{label}: grouped ConvTranspose is not supported")
+        if any(d != 1 for d in a.get("dilations", [1, 1])):
+            raise ValueError(f"{label}: dilated ConvTranspose is not supported")
+        auto_pad = a.get("auto_pad", b"NOTSET")
+        auto_pad = auto_pad.decode() if isinstance(auto_pad, bytes) else auto_pad
+        if auto_pad not in ("NOTSET", "VALID") or "output_shape" in a:
+            raise ValueError(f"{label}: ConvTranspose with auto_pad or output_shape is not supported; "
+                             "export explicit pads")
+        x_shape = shapes.get(x_name)
+        if x_shape is None or len(x_shape) != 4:
+            raise ValueError(f"{label}: ConvTranspose input shape is unknown or not 4D")
+        _, c, h, w = x_shape
+        wc, f, kh, kw = weight_io.shape
+        if wc != c:
+            raise ValueError(f"{label}: weight has {wc} input channels, input has {c}")
+        sh, sw = a.get("strides", [1, 1])
+        pads = list(a.get("pads", [0, 0, 0, 0])) if auto_pad == "NOTSET" else [0, 0, 0, 0]
+        opad = list(a.get("output_padding", [0, 0]))
+        oh = (h - 1) * sh + kh - pads[0] - pads[2] + opad[0]
+        ow = (w - 1) * sw + kw - pads[1] - pads[3] + opad[1]
+        return {"InputHeight": h, "InputWidth": w, "InputChannels": c, "KernelHeight": kh, "KernelWidth": kw,
+                "StrideH": sh, "StrideW": sw, "NumFilters": f, "PadTop": pads[0], "PadLeft": pads[1],
+                "OutputHeight": oh, "OutputWidth": ow}, [x_shape[0], f, oh, ow]
+
     def pool_geometry(node, x_name, global_pool=False):
         """(geometry, output shape) of a pooling node, its padding in
         PadTop / PadLeft / PadBottom / PadRight."""
@@ -593,7 +627,7 @@ def parse_onnx_model(model_path: str) -> list[OnnxQuantizedLayer]:
             raise ValueError(f"{label}: weights must be int8, got {w_q.dtype}")
         check_weight_zero_points(w_zp, label)
         bias = None
-        if node.op_type in ("Conv", "Gemm") and len(node.input) > 2 and node.input[2]:
+        if node.op_type in ("Conv", "Gemm", "ConvTranspose") and len(node.input) > 2 and node.input[2]:
             bias = dq_constant(node.input[2], label, allow_int32=True)[0].reshape(-1)
         a = attrs(node)
         out_tensor = node.output[0]
@@ -601,6 +635,11 @@ def parse_onnx_model(model_path: str) -> list[OnnxQuantizedLayer]:
             geometry, out_shape, depthwise = conv_geometry(node, x_q, w_q)
             scales = weight_scales_for(w_scales, w_axis, w_q.shape[0], 0, label)
             weight, kind = conv_weight(w_q, depthwise)
+        elif node.op_type == "ConvTranspose":
+            geometry, out_shape = conv_transpose_geometry(node, x_q, w_q)
+            # Weights [C_in][C_out][KH][KW], per-channel along C_out (axis 1).
+            scales = weight_scales_for(w_scales, w_axis, w_q.shape[1], 1, label)
+            weight, kind = np.ascontiguousarray(np.transpose(w_q, (1, 2, 3, 0))), "ConvTranspose"
         else:
             if node.op_type == "Gemm":
                 if a.get("transA", 0) != 0 or a.get("alpha", 1.0) != 1.0 or a.get("beta", 1.0) != 1.0:
@@ -998,7 +1037,7 @@ def parse_onnx_model(model_path: str) -> list[OnnxQuantizedLayer]:
                 raise ValueError(f"{node_label(node)}: only a Reshape to 2D (a flatten) is supported")
             flatten_to_2d(node.output[0], node.input[0])
             continue
-        if op in ("Conv", "Gemm", "MatMul"):
+        if op in ("Conv", "Gemm", "MatMul", "ConvTranspose"):
             parse_qdq_weight_node(node)
             continue
         if op in ("QLinearConv", "QGemm", "QLinearMatMul"):

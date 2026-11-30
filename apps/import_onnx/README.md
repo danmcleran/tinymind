@@ -28,6 +28,7 @@ apps/import_onnx/
 |---|---|
 | `Conv` / `QLinearConv` (group 1, dilation 1; explicit pads or `auto_pad` `SAME_UPPER` / `SAME_LOWER` / `VALID`) | `QConv2D`, or `QConv2DPerChannel` for per-channel weights |
 | `Conv` / `QLinearConv` with group = channels = filters (depthwise) | `QDepthwiseConv2D` (weights `[C][KH][KW]`, one requantizer per channel) |
+| `ConvTranspose` (QDQ; group 1, dilation 1, explicit pads and `output_padding`) | `QConvTranspose2D` (OHWI weights, per-channel along the output channels); ONNX Runtime has no `QLinearConvTranspose`, so a QOperator model keeps it in float, which is refused |
 | `Conv` / `QLinearConv` with dilations, or a group other than 1 and depthwise (grouped, depth multiplier, dilated depthwise) | `QConv2DGeneral` (OHWI weights over C / group input channels per filter) |
 | `MaxPool` (QDQ, or on the int8 tensor in QOperator form; padded, `auto_pad` `SAME_*` or `ceil_mode` 1, whose overhanging last window becomes end padding) | `QMaxPool2D`, padded taps skipped; input and output share one grid |
 | `AveragePool` / `QLinearAveragePool` padded (`ceil_mode` too) with `count_include_pad` 0 (ONNX's default) | an `AvgPool2D` record for `QAvgPool2D`'s padded form, each window divided by the number of its input taps; input and output share one grid |
@@ -366,6 +367,10 @@ equals its `constexpr` build. A `HardSigmoid` `beta` off by 0.1 fails it.
 A model with a dilated convolution, a grouped one (4 groups), a depthwise one
 with depth multiplier 2 and a dilated depthwise one (dilations 2 and 3)
 matches ONNX Runtime to within 1 LSB (99% exactly) in QDQ and QOperator form.
+
+A model of three transposed convolutions (3x3 at stride 2 with padding 1 and
+`output_padding` 1, 2x2 at stride 2, 3x3 at strides 1 and 2) matches ONNX
+Runtime exactly in QDQ form; its QOperator form is refused.
 
 Four cover `weights_blob`:
 

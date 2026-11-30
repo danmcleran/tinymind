@@ -69,6 +69,7 @@
 #include "qpalette.hpp"
 #include "qweightblob.hpp"
 #include "qconvgeneral.hpp"
+#include "qconvtranspose2d.hpp"
 #include "qattention1d.hpp"
 #include "qattention_softmax.hpp"
 #include "qcausalattention1d.hpp"
@@ -9005,6 +9006,7 @@ BOOST_AUTO_TEST_CASE(qstatic_gbdt_policies_match_qgbdt)
 #include "qpool_padded_tests.hpp"
 #include "qbroadcast_concat_tests.hpp"
 #include "qconvgeneral_tests.hpp"
+#include "qconvtranspose_tests.hpp"
 #include "qint16x8_tests.hpp"
 #include "qsoftmax16_tests.hpp"
 
