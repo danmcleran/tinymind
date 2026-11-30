@@ -903,6 +903,9 @@ bool exerciseQuantPipeline()
     const tinymind::QConcatSlice<int8_t, 2, 3, 5, 0> cat_a = {};
     const tinymind::QConcatSliceRequantized<int8_t, int8_t, 2, 2, 5, 3> cat_b = {0, {1 << 30, 0, 0, -128, 127}};
     cat_a.forward(se_out, cat_out);
+    const tinymind::QAddBroadcast<int8_t, int8_t, int8_t, 6, 3> bc_add = {0, 0, 20, 1 << 30, 0, 1 << 30, 0,
+                                                                        {1 << 30, 19, 0, -128, 127}};
+    bc_add.forward(se_map, se_gate, se_out);
     cat_b.forward(se_gate, cat_out);
     tinymind::Requantizer<int32_t, int8_t> wb_requantizer = {0, 0, 0, 0, 0};
     const bool wb_ok =

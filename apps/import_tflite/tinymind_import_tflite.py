@@ -44,7 +44,8 @@ biases, batch 1):
     FULLY_CONNECTED     -> QDense, or QConv2DPerChannel 1x1 for per-channel
                            weights; the input is flattened in NHWC order, as
                            TFLite flattens it, so no column permutation
-    ADD                 -> QAdd (same shapes, no broadcasting)
+    ADD                 -> QAdd, or QAddBroadcast for a constant or broadcast
+                           operand (a scalar or a [1, 1, 1, C] channel vector)
     MUL                 -> QMulBroadcast: element-wise, by a constant scalar,
                            or by a [1, 1, 1, C] channel vector
     CONCATENATION       -> one QConcatSlice per input, along the channels
@@ -70,7 +71,8 @@ biases, batch 1):
 
 Anything else raises ValueError naming the operator: int16 activations
 (TFLite's 16x8 models), uint8 tensors, dilated convolutions, depth
-multipliers above 1, broadcasting ADD, a softmax that is not
+multipliers above 1, other broadcasts than a scalar or a channel vector, a
+softmax that is not
 the model's output, ops on more than one subgraph, and every operator not
 listed.
 """
@@ -653,53 +655,46 @@ def parse_tflite_model(model) -> list:
                 sources=[source(x, label)], act_min=act_min, act_max=act_max))
             continue
 
-        if op.op == "ADD":
-            a, b, y = op.inputs[0], op.inputs[1], op.outputs[0]
-            if not (T[a].shape == T[b].shape == T[y].shape):
-                raise ValueError(f"{label}: broadcasting ({T[a].shape} + {T[b].shape}) is not supported")
-            sa, za = qparams(a, label)
-            sb, zb = qparams(b, label)
-            so, zo = qparams(y, label)
-            act_min, act_max = activation_range(o["fused_activation_function"], so, zo, label)
-            add_record(op, ti.OnnxQuantizedLayer(
-                op_type="Add", name=name, input_name=T[a].name, input_scale=sa, input_zp=za,
-                output_scale=so, output_zp=zo, output_name=T[y].name, input_b_name=T[b].name,
-                input_b_scale=sb, input_b_zp=zb, sources=[source(a, label), source(b, label)],
-                act_min=act_min, act_max=act_max))
-            continue
-
-        if op.op == "MUL":
+        if op.op in ("ADD", "MUL"):
             a, b, y = op.inputs[0], op.inputs[1], op.outputs[0]
             na, nb, ny = (int(np.prod(T[t].shape)) for t in (a, b, y))
             if na < nb:
                 a, b, na, nb = b, a, nb, na
-            # TFLM broadcasts by shape; tinymind's QMulBroadcast pairs a[i]
-            # with b[i % len(b)], which is the same for a scalar and for a
-            # vector along the last (channel) axis.
+            # TFLM broadcasts by shape; QAddBroadcast / QMulBroadcast pair
+            # a[i] with b[i % len(b)], which is the same for a scalar and for
+            # a vector along the last (channel) axis.
             sa_shape, sb_shape = list(T[a].shape), list(T[b].shape)
             if na != ny:
                 raise ValueError(f"{label}: an output of {ny} values from {na} and {nb}")
             trailing = [d for d in sb_shape if d != 1]
             if nb != na and not (nb == 1 or (len(trailing) == 1 and sa_shape and sa_shape[-1] == nb
                                               and sb_shape[-1] == nb)):
-                raise ValueError(f"{label}: broadcasting {sa_shape} * {sb_shape} is supported for a scalar or a "
-                                 "vector along the last axis only")
+                raise ValueError(f"{label}: broadcasting {sa_shape} and {sb_shape} is supported for a scalar or "
+                                 "a vector along the last axis only")
+            if nb == na and sa_shape != sb_shape:
+                raise ValueError(f"{label}: operands of shapes {sa_shape} and {sb_shape} are not supported")
             sa, za = qparams(a, label)
             sb, zb = qparams(b, label)
             so, zo = qparams(y, label)
-            q, sh = quantize_multiplier_tflite(sa * sb / so)
             act_min, act_max = activation_range(o["fused_activation_function"], so, zo, label)
             constant = T[b].data is not None
             if T[a].data is not None:
-                raise ValueError(f"{label}: a MUL of two constants is not supported")
+                raise ValueError(f"{label}: an {op.op} of two constants is not supported")
+            extra = {}
+            if op.op == "MUL":
+                q, sh = quantize_multiplier_tflite(sa * sb / so)
+                extra = {"multipliers": [q], "shifts": [-sh]}
             add_record(op, ti.OnnxQuantizedLayer(
-                op_type="Mul", name=name, input_name=T[a].name, input_scale=sa, input_zp=za,
-                output_scale=so, output_zp=zo, output_name=T[y].name, input_b_name=T[b].name,
-                input_b_scale=sb, input_b_zp=zb, multipliers=[q], shifts=[-sh],
+                op_type="Add" if op.op == "ADD" else "Mul", name=name, input_name=T[a].name, input_scale=sa,
+                input_zp=za, output_scale=so, output_zp=zo, output_name=T[y].name, input_b_name=T[b].name,
+                input_b_scale=sb, input_b_zp=zb,
                 weight=(np.asarray(T[b].data).astype(np.int8).reshape(-1) if constant else None),
-                geometry={"Size": na, "BroadcastSize": nb},
+                # An element-wise ADD of two activations keeps no geometry, as
+                # before broadcasts were imported (its weights.hpp is unchanged).
+                geometry=({} if op.op == "ADD" and nb == na and not constant
+                          else {"Size": na, "BroadcastSize": nb}),
                 sources=[source(a, label)] + ([] if constant else [source(b, label)]),
-                act_min=act_min, act_max=act_max))
+                act_min=act_min, act_max=act_max, **extra))
             continue
 
         if op.op == "CONCATENATION":
@@ -763,8 +758,11 @@ def parse_tflite_model(model) -> list:
                 raise ValueError(f"{label}: computed output {oh}x{ow}, the model says {oh_t}x{ow_t}")
             act_min, act_max = activation_range(o["fused_activation_function"], s_out, z_out, label)
             geometry = {"InputHeight": h, "InputWidth": w, "InputChannels": c, "KernelHeight": kh,
-                        "KernelWidth": kw, "StrideH": sh, "StrideW": sw, "OutputHeight": oh, "OutputWidth": ow,
-                        "PadTop": pt, "PadBottom": pb, "PadLeft": pl, "PadRight": pr}
+                        "KernelWidth": kw, "StrideH": sh, "StrideW": sw, "OutputHeight": oh, "OutputWidth": ow}
+            if pt or pb or pl or pr:
+                # Only a padded pool records its pads, so an unpadded model's
+                # weights.hpp is what it was before padded pools were imported.
+                geometry.update({"PadTop": pt, "PadBottom": pb, "PadLeft": pl, "PadRight": pr})
             if op.op == "MAX_POOL_2D" and (act_min, act_max) != (-128, 127):
                 # Max pooling commutes with the clamp; keep it exact by refusing
                 # what QMaxPool2D cannot clamp.

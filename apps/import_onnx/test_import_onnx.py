@@ -392,7 +392,10 @@ class EndToEnd(unittest.TestCase):
                 return h - torch.relu(h)
         # (PadPoolNet's padded max pool is imported now; see
         # GraphModels.test_padded_pools.)
-        for net, needle in ((CeilPoolNet, "ceil_mode"), (SubNet, "unsupported ONNX op")):
+        # (A ceil_mode max pool, and an average pool with count_include_pad=0,
+        # are imported; see GraphModels.test_ceil_mode_pools.)
+        for net, needle in ((CeilPoolNet, "ceil_mode average pooling with count_include_pad=1"),
+                            (SubNet, "unsupported ONNX op")):
             for fmt in ("QDQ", "QOperator"):
                 path = export_and_quantize(net(), INPUT_SHAPE, self.workdir, fmt, False, net.__name__)
                 with self.assertRaisesRegex(ValueError, needle, msg=f"{net.__name__} {fmt}"):
@@ -501,6 +504,43 @@ if HAVE_STACK:
             return self.f(nn.functional.adaptive_avg_pool2d(y, 1).flatten(1))
 
     SE_INPUT_SHAPE = (1, 3, 8, 7)
+
+    class CeilPools(nn.Module):
+        """ceil_mode pooling over odd sizes, so the last window runs past the
+        input: a 3x3 / 2 max pool, and a padded 3x3 / 2 average pool that
+        averages its input taps only (count_include_pad=False)."""
+
+        def __init__(self):
+            super().__init__()
+            self.c = nn.Conv2d(2, 6, 3, padding=1)
+            self.pw = nn.Conv2d(6, 6, 1)
+            self.f = nn.Linear(6, 4)
+
+        def forward(self, x):
+            h = torch.relu(self.c(x))
+            h = nn.functional.max_pool2d(h, 3, 2, ceil_mode=True)
+            h = nn.functional.avg_pool2d(h, 3, 2, 1, ceil_mode=True, count_include_pad=False)
+            h = torch.relu(self.pw(h))
+            return self.f(nn.functional.adaptive_avg_pool2d(h, 1).flatten(1))
+
+    class BroadcastAdds(nn.Module):
+        """Adds with a constant or broadcast operand: a per-channel
+        [1, C, 1, 1] parameter, a scalar constant, and a pooled [1, C, 1, 1]
+        activation added to the map it came from (broadcast operand first)."""
+
+        def __init__(self):
+            super().__init__()
+            self.c = nn.Conv2d(3, 6, 3, padding=1)
+            self.shift = nn.Parameter(torch.linspace(-0.6, 0.9, 6).reshape(1, 6, 1, 1))
+            self.pw = nn.Conv2d(6, 6, 1)
+            self.f = nn.Linear(6, 4)
+
+        def forward(self, x):
+            h = self.c(x) + self.shift
+            h = torch.relu(h) + 0.5
+            h = self.pw(h)
+            h = nn.functional.adaptive_avg_pool2d(h, 1) + h
+            return self.f(nn.functional.adaptive_avg_pool2d(torch.relu(h), 1).flatten(1))
 
 
 def _out_size(layer, sizes):
@@ -842,6 +882,47 @@ class GraphModels(unittest.TestCase):
             self.assertGreater(len(np.unique(q_ref)), 8, "outputs must vary, or the comparison is empty")
             qs = nhwc_inputs(SE_INPUT_SHAPE, layers[0])
             np.testing.assert_array_equal(run_blob(exe_b, blob, qs), run_exes([exe], qs)[0])
+
+    def check_against_ort(self, net, shape, tag, fmt="QDQ"):
+        path = export_and_quantize(net, shape, self.workdir, fmt, True, tag)
+        layers = ti.parse_onnx_model(path)
+        exe, _ = compile_model(layers, self.workdir, tag)
+        exe_b, _, blob = compile_blob_model(layers, self.workdir, tag + "_b")
+        ref, got = run_graph(path, layers, exe)
+        last = layers[-1]
+        q_ref = np.rint(ref / last.output_scale).astype(np.int64) + last.output_zp
+        diff = np.abs(q_ref - got)
+        print(f"\n  {tag}: max |ort - tinymind| = {diff.max()} LSB, "
+              f"{100 * float(np.mean(diff == 0)):.1f}% exact over {got.size} outputs")
+        self.assertLessEqual(int(diff.max()), 2)
+        self.assertGreater(float(np.mean(diff == 0)), 0.5)
+        self.assertGreater(len(np.unique(q_ref)), 8, "outputs must vary, or the comparison is empty")
+        qs = nhwc_inputs(shape, layers[0])
+        np.testing.assert_array_equal(run_blob(exe_b, blob, qs), run_exes([exe], qs)[0])
+        return layers
+
+    def test_ceil_mode_pools(self):
+        torch.manual_seed(4)
+        layers = self.check_against_ort(CeilPools(), PADDED_INPUT_SHAPE, "ceilpool")
+        pools = [l for l in layers if l.op_type in ("MaxPool", "AvgPool2D")]
+        self.assertEqual([l.op_type for l in pools], ["MaxPool", "AvgPool2D"])
+        # 9 x 14 after the 3x3 convolution; the 3x3 / 2 max pool with ceil_mode
+        # gives 4 x 7, its last column window one past the input.
+        g = pools[0].geometry
+        self.assertEqual((g["OutputHeight"], g["OutputWidth"]), (4, 7))
+        self.assertEqual(g["PadRight"], 1)
+
+    def test_broadcast_and_constant_adds(self):
+        for fmt in ("QDQ", "QOperator"):
+            torch.manual_seed(5)
+            layers = self.check_against_ort(BroadcastAdds(), SE_INPUT_SHAPE, f"bcadd_{fmt}", fmt)
+            adds = [l for l in layers if l.op_type == "Add"]
+            self.assertTrue(any(l.weight is not None and l.geometry["BroadcastSize"] == 6 for l in adds),
+                            "a per-channel constant")
+            self.assertTrue(any(l.weight is not None and l.geometry["BroadcastSize"] == 1 for l in adds),
+                            "a scalar constant")
+            self.assertTrue(any(l.weight is None and 1 < l.geometry.get("BroadcastSize", 0) < l.geometry["Size"]
+                                for l in adds), "a broadcast activation")
 
     def test_requantization_between_layers_is_refused(self):
         """A Q -> DQ pair at another scale between two layers changes the

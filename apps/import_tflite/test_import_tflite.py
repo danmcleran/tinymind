@@ -502,6 +502,23 @@ def mobilenet_v3_block():
     return tf.keras.Model(x, L.Dense(4)(y))
 
 
+def broadcast_adds():
+    """ADD with a broadcast operand (a map plus its own [1, 1, 1, C] pooled
+    vector, the vector first) and with a constant scalar."""
+    L = tf.keras.layers
+    x = L.Input((7, 6, 4))
+    y = L.Conv2D(6, 3, padding="same", activation="relu")(x)
+    g = L.GlobalAveragePooling2D(keepdims=True)(y)
+    y = L.Add()([g, y])
+    # Between a max pool and a ReLU, so the converter cannot fold the
+    # constant into a convolution's bias.
+    y = L.MaxPooling2D(2)(y)
+    y = L.Lambda(lambda t: t + (-0.75))(y)
+    y = L.ReLU()(y)
+    y = L.Conv2D(5, 1)(y)
+    return tf.keras.Model(x, L.Dense(3)(L.Flatten()(y)))
+
+
 def input_residual():
     """The input is read by two layers (a convolution and the residual Add
     after it), so forwardLayer()'s caller must keep it until the Add."""
@@ -730,7 +747,7 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(mismatches, 0, f"{mismatches} of {want.size} outputs differ from TFLM")
         self.assertGreater(len(np.unique(want)), 2, "outputs are degenerate; the test proves little")
         self.assertTrue(all(l.bias is not None for l in layers
-                            if l.weight is not None and l.op_type != "Mul"),  # a MUL's constant is no weight
+                            if l.weight is not None and l.op_type not in ("Mul", "Add")),  # their constants are no weights
                         "a weight layer has no bias; the bias path is untested")
         return layers, gen
 
@@ -776,7 +793,7 @@ class EndToEnd(unittest.TestCase):
         layers, gen = self.check(same_pooling(), 11, ["MAX_POOL_2D", "AVERAGE_POOL_2D"])
         pools = [l for l in layers if l.op_type in ("MaxPool", "AvgPool2D")]
         self.assertEqual(len(pools), 4)
-        self.assertTrue(all(any(l.geometry[k] for k in ("PadTop", "PadBottom", "PadLeft", "PadRight"))
+        self.assertTrue(all(any(l.geometry.get(k, 0) for k in ("PadTop", "PadBottom", "PadLeft", "PadRight"))
                             for l in pools), "every pool is padded")
         # Blob mode carries the padded pools too.
         blob = convert(same_pooling(), seed=11)
@@ -808,6 +825,14 @@ class EndToEnd(unittest.TestCase):
             exe, _, _ = build_model(blob, d, "mnv3blob", weights_blob=True)
             got = run_exe(exe, qs)
         np.testing.assert_array_equal(got, want)
+
+    def test_broadcast_adds(self):
+        layers, _ = self.check(broadcast_adds(), 13, ["ADD", "MEAN"])
+        adds = [l for l in layers if l.op_type == "Add"]
+        self.assertTrue(any(l.weight is None and l.geometry.get("BroadcastSize") == 6 for l in adds),
+                        "a broadcast ADD")
+        self.assertTrue(any(l.weight is not None and l.geometry.get("BroadcastSize") == 1 for l in adds),
+                        "an ADD of a constant scalar")
 
     def test_input_read_twice(self):
         layers, _ = self.check(input_residual(), 10, ["CONV_2D", "ADD", "FULLY_CONNECTED"])

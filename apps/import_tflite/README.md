@@ -140,6 +140,7 @@ apps/import_tflite/
 | `DEPTHWISE_CONV_2D` (depth multiplier 1) | `QDepthwiseConv2D` |
 | `FULLY_CONNECTED` | `QDense`, or `QConv2DPerChannel` with a 1x1 kernel for per-channel weights |
 | `ADD` (same shapes) | `QAdd` |
+| `ADD` with a constant (scalar or channel vector) or a broadcast `[1, 1, 1, C]` operand | `QAddBroadcast` |
 | `MUL`: element-wise, by a constant scalar (Keras' `hard_sigmoid`), or by a `[1, 1, 1, C]` channel vector (a squeeze-excite gate) | `QMulBroadcast` |
 | `CONCATENATION` along the channel axis (inputs on the output's grid, as TFLM requires) | one `QConcatSlice` per input |
 | `HARD_SWISH` | a 256-entry table of TFLM's int16 fixed-point results |
@@ -158,8 +159,8 @@ convolution needs no column permutation.
 Anything else raises `ValueError` naming the operator and the reason; a layer
 is never skipped. Refused: int16 activations (TFLite's 16x8 models), uint8
 tensors, a weight zero point other than 0, dilated convolutions (the converter
-writes `SPACE_TO_BATCH_ND` around them), depth multipliers above 1, a
-broadcasting `ADD`, a softmax that is not the model's output, a
+writes `SPACE_TO_BATCH_ND` around them), depth multipliers above 1, an
+`ADD` or `MUL` broadcast other than a scalar or a last-axis vector, a softmax that is not the model's output, a
 `QUANTIZE` between two layers, models with more than one subgraph, input or
 output, and every operator not in the table.
 
@@ -230,6 +231,9 @@ make test PY=.venv/bin/python
     zero points fails it). `HARD_SWISH`'s table equals TFLM's output for every
     input at seven input ranges, which take both of its shift branches
     (rounding where TFLM truncates fails it).
+  * A broadcast `ADD` (a map plus its own pooled `[1, 1, 1, C]` vector, the
+    vector first) and an `ADD` of a constant scalar with a fused ReLU, bit-exact
+    with TFLM.
   * Refusals: dilation, depth multiplier 2 and an unsupported op each raise
     `ValueError`, and so do a stride or padding along time, a
     single-frame input and a model that starts with a dense layer when
