@@ -146,7 +146,7 @@ TFLM setup (`AllocateTensors`) costs 133k–163k cycles (1.3–1.6 ms) once at b
    column-strided, but its code is tiny. TFLM float KWS is 2.1M cycles because this CMSIS-NN build has its
    float kernels disabled and falls back to the reference float kernels.
 
-## x86 host timing (tinymind only)
+## x86 host timing
 
 `make host-bench` builds `host/tm_host_bench.cpp` once per optimization level and x86 SIMD backend, runs
 each pinned to one core, and writes `results/host_x86.txt`. It times the same generated models the
@@ -157,18 +157,30 @@ Backends are cumulative (`avx512_vnni` also enables AVX2 and AVX-512F, as a buil
 backend the CPU lacks per `/proc/cpuinfo` is still compiled but is skipped, not run. Override the set with
 `HOST_BACKENDS=...` and the levels with `HOST_LEVELS=...`.
 
-This compares tinymind against itself, the scalar build against its x86 vector backends; there is no other
-framework on the host yet. A TFLM x86 build is the planned next step; CMSIS-NN is Arm-only, so it will
-run TFLM's reference kernels.
+`make host-bench-tflm` times TFLM on the same two models: `host/tflm_host_bench.cpp` linked against TFLM's
+x86 Linux library, built at the pinned revision with the reference kernels and with CMSIS-NN, at TFLM's
+release flags (kernels -O2, core -Os) for the O2 rows and with every level forced to -O3 for the O3 rows,
+as `tflm-libs` builds the Cortex-M libraries. It builds the libraries on first use and writes
+`results/host_x86_tflm.txt`. CMSIS-NN has no x86 code, so on the host it runs its portable C paths,
+compiled for baseline x86-64 like tinymind's scalar build. TFLM must reproduce tinymind's output hashes or
+`make` fails: the two are bit-exact on x86 too.
 
-Committed run: i7-11850H, g++ 13.3, at `a7de803`, ns per inference:
+Committed run: i7-11850H, g++ 13.3, at `a3d03bb`, ns per inference:
 
-| Backend | MLP -O2 | MLP -O3 | KWS -O2 | KWS -O3 |
+| Build | MLP -O2 | MLP -O3 | KWS -O2 | KWS -O3 |
 |---|---:|---:|---:|---:|
-| scalar | 361 | 368 | 15,345 | 14,657 |
-| AVX2 | 336 | 303 | 14,779 | **13,321** |
-| AVX-512F | 304 | 333 | 15,261 | 14,530 |
-| AVX-512 VNNI | **191** | 227 | 15,185 | 14,770 |
+| tinymind scalar | 366 | 367 | 15,966 | 14,404 |
+| tinymind AVX2 | 342 | 308 | 14,416 | **13,456** |
+| tinymind AVX-512F | 311 | 330 | 15,086 | 14,507 |
+| tinymind AVX-512 VNNI | **192** | 228 | 14,698 | 14,498 |
+| TFLM CMSIS-NN (portable C) | 996 | 870 | 31,792 | 30,285 |
+| TFLM reference | 1,498 | 1,094 | 93,563 | 89,990 |
+
+* **tinymind's scalar build takes 2.1 times fewer ns than TFLM with CMSIS-NN on the KWS CNN at -O3,** and
+  6.2 times fewer than TFLM's reference kernels; AVX2 widens the first gap to 2.3 times. On the MLP the
+  scalar build is 2.4 times faster than CMSIS-NN and AVX-512 VNNI 5.2 times (at -O2). The MLP is under
+  0.4 µs of work for tinymind, so TFLM's fixed cost per `Invoke()` may be a large part of its time there;
+  this harness does not separate it.
 
 * **The MLP gains from wide vectors; KWS barely does.** The MLP's dot products are 16–64 elements, so
   AVX-512 VNNI is 1.9× scalar at -O2. KWS is about 70% stem conv, whose dot products are 9 elements long
@@ -179,7 +191,7 @@ Committed run: i7-11850H, g++ 13.3, at `a7de803`, ns per inference:
 * **Expect about ±5% from code layout.** Repeat runs of one binary agree within 1%, but the same library
   code built into a different harness binary moved KWS by about 5%. Treat differences smaller than that as
   noise.
-* **Scalar max-pool at -O2 is 4.8× slower than at -O3** (373 vs 77 ns): GCC does not vectorize it at -O2
+* **Scalar max-pool at -O2 is 4.9× slower than at -O3** (372 vs 76 ns): GCC does not vectorize it at -O2
   with baseline x86-64 flags, but does once `-mavx2` is on. It is about 2% of KWS.
 
 ## Cortex-M0+: NUCLEO-L031K6
@@ -491,6 +503,7 @@ make deps                      # .venv (tensorflow-cpu, emlearn, scikit-learn, n
                                # TFLM clone at the pinned revision, six TFLM libs
 make host-check                # tinymind int8 outputs match the expected hashes
 make host-bench                # x86 host timing per SIMD backend -> results/host_x86.txt
+make host-bench-tflm           # TFLM on x86, reference and CMSIS-NN -> results/host_x86_tflm.txt
 make LEVEL=O2 run              # build + flash + capture -> results/raw_O2.txt
 make LEVEL=O3 run              # -> results/raw_O3.txt
 .venv/bin/python -I report.py  # -> results/REPORT.md
@@ -541,4 +554,5 @@ replugging, which renumbers `/dev/ttyACM*`, cannot point them at different board
 | `host/tm_check.cpp` | Host-side tinymind hash check |
 | `host/tm_check_mlperf.cpp` | The same for the MLPerf models (`make host-check-mlperf`) |
 | `host/tm_host_bench.cpp` | Host timing of tinymind, per x86 SIMD backend (`make host-bench`) |
+| `host/tflm_host_bench.cpp` | Host timing of TFLM, reference and CMSIS-NN kernels (`make host-bench-tflm`) |
 | `report.py` | `results/raw_<LEVEL>.txt` → `results/REPORT.md`; `report.py l031` → `results/REPORT_l031.md`; `report.py mlperf` → `results/REPORT_mlperf.md` |

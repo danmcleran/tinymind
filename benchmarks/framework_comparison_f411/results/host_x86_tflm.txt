@@ -1,0 +1,7 @@
+cpu=11th Gen Intel(R) Core(TM) i7-11850H @ 2.50GHz
+compiler=g++ (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0
+tflm=18811372beeed5d8a05f9b356f079a369c099540
+level=O2 kernels=ref mlp_ns=1498 kws_ns=93563 hash_ok=1
+level=O2 kernels=cmsis mlp_ns=996 kws_ns=31792 hash_ok=1
+level=O3 kernels=ref mlp_ns=1094 kws_ns=89990 hash_ok=1
+level=O3 kernels=cmsis mlp_ns=870 kws_ns=30285 hash_ok=1

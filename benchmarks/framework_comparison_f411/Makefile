@@ -10,6 +10,9 @@
 #   make host-check           tinymind int8 outputs reproduce the expected hashes
 #   make host-bench           time tinymind on the build host, scalar and each x86
 #                             SIMD backend the CPU supports -> results/host_x86.txt
+#   make host-bench-tflm      time TFLM on the build host, reference and CMSIS-NN
+#                             kernels, O2 and O3 -> results/host_x86_tflm.txt
+#                             (builds TFLM's x86 Linux libraries on first use)
 #   make LEVEL=O2|O3          build every image into build/<LEVEL>/
 #   make LEVEL=O2|O3 run      flash + capture each image -> results/raw_<LEVEL>.txt
 #   make LEVEL=.. IMG=x run1  flash + capture one image
@@ -431,6 +434,37 @@ host-bench: $(foreach l,$(HOST_LEVELS),$(foreach b,$(HOST_BACKENDS),$(HB)/tm_hos
 	  echo "level=$$l backend=$$b $$r" | tee -a results/host_x86.txt; \
 	done; done
 
+# TFLM on the build host: its x86 Linux libraries, built the way tflm-libs
+# builds the Cortex-M ones (TFLM's release flags for O2, every level forced to
+# -O3 for O3), and host/tflm_host_bench.cpp linked against each.
+HOST_TFLM_KERNELS := ref cmsis
+HOST_TFLM_MAKE    = $(MAKE) -C $(TFLM) -f tensorflow/lite/micro/tools/make/Makefile TARGET=linux BUILD_TYPE=release microlite
+HOST_TFLM_GEN_O2  := gen
+HOST_TFLM_GEN_O3  := gen_o3
+HOST_TFLM_OPT_ref   :=
+HOST_TFLM_OPT_cmsis := OPTIMIZED_KERNEL_DIR=cmsis_nn
+HOST_TFLM_LEVEL_O2  :=
+HOST_TFLM_LEVEL_O3  := $(TFLM_O3)
+host_tflm_lib = $(TFLM)/$(HOST_TFLM_GEN_$(1))/linux_x86_64_release$(if $(filter cmsis,$(2)),_cmsis_nn)_gcc/lib/libtensorflow-microlite.a
+
+# $(1)=level $(2)=kernels
+define host_tflm_rule
+$(call host_tflm_lib,$(1),$(2)):
+	$$(HOST_TFLM_MAKE) $$(HOST_TFLM_LEVEL_$(1)) $$(HOST_TFLM_OPT_$(2))
+$(HB)/tflm_host_bench_$(1)_$(2): host/tflm_host_bench.cpp fw/backend.hpp Makefile $(call host_tflm_lib,$(1),$(2)) | $(HB)
+	$$(HOST_CXX) -std=c++17 -$(1) -Wall -Wextra -Werror -Ifw -Igen/out $$(TFLM_INC) $$< $(call host_tflm_lib,$(1),$(2)) -o $$@
+endef
+$(foreach l,$(HOST_LEVELS),$(foreach k,$(HOST_TFLM_KERNELS),$(eval $(call host_tflm_rule,$(l),$(k)))))
+
+host-bench-tflm: $(foreach l,$(HOST_LEVELS),$(foreach k,$(HOST_TFLM_KERNELS),$(HB)/tflm_host_bench_$(l)_$(k)))
+	@mkdir -p results
+	@{ echo "cpu=$$(grep -m1 '^model name' /proc/cpuinfo | sed 's/^[^:]*: *//')"; \
+	   echo "compiler=$$($(HOST_CXX) --version | head -1)"; echo "tflm=$(TFLM_REV)"; } > results/host_x86_tflm.txt
+	@for l in $(HOST_LEVELS); do for k in $(HOST_TFLM_KERNELS); do \
+	  r=$$($(HOST_PIN) ./$(HB)/tflm_host_bench_$${l}_$$k) || { echo "level=$$l kernels=$$k failed: $$r"; exit 1; }; \
+	  echo "level=$$l kernels=$$k $$r" | tee -a results/host_x86_tflm.txt; \
+	done; done
+
 models:
 	$(PY) -I gen/make_models.py
 	$(PY) -I gen/make_trees.py
@@ -465,4 +499,4 @@ tflm-libs:
 clean:
 	rm -rf build
 
-.PHONY: all run run1 probe fit stlink stlink-check clean host-check host-check-mlperf host-bench models mlperf-models deps tflm-libs
+.PHONY: all run run1 probe fit stlink stlink-check clean host-check host-check-mlperf host-bench host-bench-tflm models mlperf-models deps tflm-libs
