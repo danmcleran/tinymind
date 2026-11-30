@@ -429,6 +429,8 @@ def output_size(layer, sizes: dict) -> int:
         return g["NumOutputs"]
     if layer.op_type == "Concat":
         return g["Pixels"] * g["OutputChannels"]
+    if layer.op_type == "ConvTranspose":
+        return g["OutputHeight"] * g["OutputWidth"] * g["NumFilters"]
     return sizes[layer.sources[0]]
 
 
@@ -832,6 +834,12 @@ def _general_conv_typedef(g, nm: str) -> str:
             f"{g.get('DilationH', 1)}, {g.get('DilationW', 1)}, {g.get('Groups', 1)}> {nm}_type;")
 
 
+def _conv_transpose_typedef(g, nm: str) -> str:
+    return (f"typedef tinymind::QConvTranspose2D<int8_t, int32_t, int8_t, {g['InputHeight']}, {g['InputWidth']}, "
+            f"{g['InputChannels']}, {g['KernelHeight']}, {g['KernelWidth']}, {g['StrideH']}, {g['StrideW']}, "
+            f"{g['NumFilters']}, {g['PadTop']}, {g['PadLeft']}, {g['OutputHeight']}, {g['OutputWidth']}> {nm}_type;")
+
+
 def _is_pointwise(layer) -> bool:
     if _is_general_conv(layer):
         return False
@@ -1014,7 +1022,7 @@ def _blob_layers(layers, palette_bits: Optional[int] = None, palette_per_channel
             return [_rq_tuple(layer.multipliers[0], layer.shifts[0], layer.output_zp,
                               layer.act_min, layer.act_max)] * count
 
-        if op in ("Conv", "Dense", "DepthwiseConv", "AveragePool"):
+        if op in ("Conv", "Dense", "DepthwiseConv", "AveragePool", "ConvTranspose"):
             palette_here = palette_bits is not None and op in ("Conv", "Dense", "DepthwiseConv")
             bias = "nullptr"
             if palette_here:
@@ -1064,6 +1072,8 @@ def _blob_layers(layers, palette_bits: Optional[int] = None, palette_per_channel
                                f"{g['PadTop']}, {g['PadBottom']}, {g['PadLeft']}, {g['PadRight']}, {tail}> {nm}_type;")
             elif _is_general_conv(layer):
                 typedef = _general_conv_typedef(g, nm)
+            elif op == "ConvTranspose":
+                typedef = _conv_transpose_typedef(g, nm)
             elif pointwise:
                 if op == "Dense":
                     dims = f"1, 1, {g['NumInputs']}, {g['NumOutputs']}"
@@ -1392,6 +1402,9 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
     elem = 2 if wide else 1
     if wide and (int4_dense or int4_conv):
         raise ValueError("int4 layers take int8 activations; int4_dense and int4_conv need activation_bits=8")
+    if any(l.op_type == "ConvTranspose" for l in layers) and (wide or streaming):
+        raise ValueError("a transposed convolution takes int8 activations; it excludes activation_bits=16 and "
+                         "streaming")
     if any(_is_general_conv(l) for l in layers) and (wide or int4_conv or streaming or palette_bits is not None):
         raise ValueError("a dilated or grouped convolution (QConv2DGeneral) takes int8 activations and weights; "
                          "it excludes activation_bits=16, int4_conv, palette_bits and streaming")
@@ -1487,6 +1500,8 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
         includes.append("qpalette.hpp")
     if any(_is_general_conv(l) for l in layers):
         includes.append("qconvgeneral.hpp")
+    if "ConvTranspose" in ops:
+        includes.append("qconvtranspose2d.hpp")
     if weights_blob:
         includes.append("qweightblob.hpp")
 
@@ -1731,9 +1746,9 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
             continue
         if layer.weight is not None:
             weight_bytes += int(layer.weight.size)
-        if _is_general_conv(layer):
+        if _is_general_conv(layer) or layer.op_type == "ConvTranspose":
             rq_array(g["NumFilters"])
-            p.append(f"        {_general_conv_typedef(g, nm)}\n")
+            p.append(f"        {_general_conv_typedef(g, nm) if layer.op_type == 'Conv' else _conv_transpose_typedef(g, nm)}\n")
             p.append(f"        constexpr {nm}_type {nm}_layer = {{{k}_Weights, {bias}, {layer.input_zp}, "
                      f"{nm}_requantizers}};\n")
             p.append(f"        static_assert({nm}_type::OutputSize == {n}, \"{nm}: output size\");\n")
