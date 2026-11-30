@@ -40,6 +40,10 @@ Mapping onto tinymind's int8 layers:
     Conv with group = channels  -> QDepthwiseConv2D (one filter per channel,
       (depthwise, multiplier 1)    weights [C][KH][KW], one requantizer per
                                    channel)
+    Conv with dilations, or with group other than 1 and depthwise (a grouped
+      convolution, a depthwise one with a depth multiplier, a dilated one)
+                                -> QConv2DGeneral (OHWI weights over C / group
+                                   input channels per filter)
     MaxPool (pads, auto_pad)    -> QMaxPool2D (padded taps are no taps);
                                    input and output share one grid
     AveragePool with padding and count_include_pad = 0 (the default)
@@ -83,8 +87,8 @@ needs to wire its buffers.
 
 Anything else is refused with ValueError rather than skipped: an op this
 module does not map, a weight zero point other than 0 (tinymind weights are
-symmetric), uint8 tensors, grouped convolutions other than depthwise ones,
-dilated convolutions, dilated pooling, ceil_mode average pooling with
+symmetric), uint8 tensors, a group that does not divide the channels,
+dilated pooling, ceil_mode average pooling with
 count_include_pad = 1, a padding of a whole pooling window, a padded
 count_include_pad = 0 AveragePool that changes the grid, Gemm with transA /
 alpha / beta other than the defaults, an Add or Mul broadcast other than a
@@ -395,31 +399,34 @@ def parse_onnx_model(model_path: str) -> list[OnnxQuantizedLayer]:
         return [out[0][0], out[1][0], out[0][1], out[1][1]]
 
     def conv_geometry(node, x_name, weight_oihw):
-        """(geometry, output shape, depthwise) of a Conv."""
+        """(geometry, output shape, depthwise) of a Conv. A dilated or grouped
+        Conv (other than depthwise, one filter per channel, undilated) gets
+        DilationH / DilationW / Groups in its geometry, for QConv2DGeneral."""
         a = attrs(node)
         group = a.get("group", 1)
-        if any(d != 1 for d in a.get("dilations", [1, 1])):
-            raise ValueError(f"{node.name}: dilated Conv is not supported")
+        dh, dw = (list(a.get("dilations", [1, 1])) + [1, 1])[:2]
         strides = a.get("strides", [1, 1])
         x_shape = shapes.get(x_name)
         if x_shape is None or len(x_shape) != 4:
             raise ValueError(f"{node.name}: Conv input shape is unknown or not 4D")
         _, c, h, w = x_shape
         f, wc, kh, kw = weight_oihw.shape
-        pads = explicit_pads(a, node.name, h, w, kh, kw, strides)
-        depthwise = group != 1
-        if depthwise and not (group == c and f == c and wc == 1):
-            raise ValueError(f"{node.name}: grouped Conv (group={group}) is supported only as a depthwise "
-                             "convolution with one filter per channel (group = channels = filters)")
-        if not depthwise and wc != c:
-            raise ValueError(f"{node.name}: weight has {wc} input channels, input has {c}")
-        oh = (h + pads[0] + pads[2] - kh) // strides[0] + 1
-        ow = (w + pads[1] + pads[3] - kw) // strides[1] + 1
-        return {"InputHeight": h, "InputWidth": w, "InputChannels": c,
-                "KernelHeight": kh, "KernelWidth": kw,
-                "StrideH": strides[0], "StrideW": strides[1], "NumFilters": f,
-                "PadTop": pads[0], "PadLeft": pads[1], "PadBottom": pads[2], "PadRight": pads[3],
-                "OutputHeight": oh, "OutputWidth": ow}, [x_shape[0], f, oh, ow], depthwise
+        eh, ew = dh * (kh - 1) + 1, dw * (kw - 1) + 1     # the dilated kernel's extent
+        pads = explicit_pads(a, node.name, h, w, eh, ew, strides)
+        if group < 1 or c % group != 0 or f % group != 0 or wc * group != c:
+            raise ValueError(f"{node.name}: weight {list(weight_oihw.shape)} and group={group} do not match "
+                             f"{c} input channels")
+        depthwise = group != 1 and group == c and f == c and (dh, dw) == (1, 1)
+        oh = (h + pads[0] + pads[2] - eh) // strides[0] + 1
+        ow = (w + pads[1] + pads[3] - ew) // strides[1] + 1
+        geometry = {"InputHeight": h, "InputWidth": w, "InputChannels": c,
+                    "KernelHeight": kh, "KernelWidth": kw,
+                    "StrideH": strides[0], "StrideW": strides[1], "NumFilters": f,
+                    "PadTop": pads[0], "PadLeft": pads[1], "PadBottom": pads[2], "PadRight": pads[3],
+                    "OutputHeight": oh, "OutputWidth": ow}
+        if not depthwise and ((dh, dw) != (1, 1) or group != 1):
+            geometry.update({"DilationH": dh, "DilationW": dw, "Groups": group})
+        return geometry, [x_shape[0], f, oh, ow], depthwise
 
     def pool_geometry(node, x_name, global_pool=False):
         """(geometry, output shape) of a pooling node, its padding in

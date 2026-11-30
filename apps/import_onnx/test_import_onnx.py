@@ -401,22 +401,21 @@ class EndToEnd(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, needle, msg=f"{net.__name__} {fmt}"):
                     ti.parse_onnx_model(path)
 
-    def test_grouped_conv_is_refused(self):
-        """A depthwise convolution (group = channels = filters) is imported;
-        other groupings, and a depthwise one with two filters per channel,
-        are not."""
-        for c_in, c_out, groups in ((4, 4, 2), (2, 4, 2)):
-            class GroupNet(nn.Module):
-                def __init__(self):
-                    super().__init__()
-                    self.c = nn.Conv2d(c_in, c_out, 3, groups=groups)
-
-                def forward(self, x):
-                    return self.c(x)
-            shape = (1, c_in, 8, 10)
-            path = export_and_quantize(GroupNet(), shape, self.workdir, "QDQ", False, f"g{c_in}{c_out}")
-            with self.assertRaisesRegex(ValueError, "group"):
-                ti.parse_onnx_model(path)
+    def test_mismatched_groups_are_refused(self):
+        """Grouped and depth-multiplier convolutions are imported (see
+        GraphModels.test_dilated_and_grouped_convs); weights whose group
+        layout does not divide the channels are not."""
+        torch.manual_seed(0)
+        path = export_and_quantize(ConvNet(), INPUT_SHAPE, self.workdir, "QDQ", False, "gbad")
+        m = onnx.load(path)
+        for node in m.graph.node:
+            if node.op_type == "Conv":
+                node.attribute.append(onnx.helper.make_attribute("group", 3))
+                break
+        bad = os.path.join(self.workdir, "gbad_group3.onnx")
+        onnx.save(m, bad)
+        with self.assertRaisesRegex(ValueError, "group"):
+            ti.parse_onnx_model(bad)
 
     def test_uint8_is_refused(self):
         path = export_and_quantize(ConvNet(), INPUT_SHAPE, self.workdir, "QDQ", False, "u8",
@@ -504,6 +503,25 @@ if HAVE_STACK:
             return self.f(nn.functional.adaptive_avg_pool2d(y, 1).flatten(1))
 
     SE_INPUT_SHAPE = (1, 3, 8, 7)
+
+    class DilatedGrouped(nn.Module):
+        """A dilated 3x3 convolution, a grouped one (4 groups), a depthwise
+        one with depth multiplier 2 and a dilated depthwise one."""
+
+        def __init__(self):
+            super().__init__()
+            self.d = nn.Conv2d(3, 8, 3, padding=2, dilation=2)
+            self.g = nn.Conv2d(8, 8, 3, padding=1, groups=4)
+            self.m = nn.Conv2d(8, 16, 3, padding=1, groups=8)
+            self.dd = nn.Conv2d(16, 16, 3, padding=(2, 3), dilation=(2, 3), groups=16)
+            self.f = nn.Linear(16, 4)
+
+        def forward(self, x):
+            h = torch.relu(self.d(x))
+            h = torch.relu(self.g(h))
+            h = torch.relu(self.m(h))
+            h = torch.relu(self.dd(h))
+            return self.f(nn.functional.adaptive_avg_pool2d(h, 1).flatten(1))
 
     class CeilPools(nn.Module):
         """ceil_mode pooling over odd sizes, so the last window runs past the
@@ -900,6 +918,15 @@ class GraphModels(unittest.TestCase):
         qs = nhwc_inputs(shape, layers[0])
         np.testing.assert_array_equal(run_blob(exe_b, blob, qs), run_exes([exe], qs)[0])
         return layers
+
+    def test_dilated_and_grouped_convs(self):
+        for fmt in ("QDQ", "QOperator"):
+            torch.manual_seed(6)
+            layers = self.check_against_ort(DilatedGrouped(), PADDED_INPUT_SHAPE[:1] + (3,) + PADDED_INPUT_SHAPE[2:],
+                                            f"dilgroup_{fmt}", fmt)
+            kinds = {(l.geometry["DilationH"], l.geometry["DilationW"], l.geometry["Groups"])
+                     for l in layers if "Groups" in l.geometry}
+            self.assertEqual(kinds, {(2, 2, 1), (1, 1, 4), (1, 1, 8), (2, 3, 16)})
 
     def test_ceil_mode_pools(self):
         torch.manual_seed(4)

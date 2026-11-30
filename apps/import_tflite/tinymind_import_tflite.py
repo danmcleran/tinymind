@@ -41,6 +41,11 @@ biases, batch 1):
     CONV_2D             -> QConv2D / QConv2DPerChannel (SAME or VALID padding,
                            strides, fused NONE / RELU / RELU6 / RELU_N1_TO_1)
     DEPTHWISE_CONV_2D   -> QDepthwiseConv2D (depth multiplier 1)
+    CONV_2D / DEPTHWISE_CONV_2D with dilation, groups (a filter depth that
+      divides the input's) or a depth multiplier above 1, and the
+      SPACE_TO_BATCH_ND -> CONV_2D -> BATCH_TO_SPACE_ND the converter writes
+      for a Keras dilated convolution
+                        -> QConv2DGeneral, TensorFlow Lite's results
     FULLY_CONNECTED     -> QDense, or QConv2DPerChannel 1x1 for per-channel
                            weights; the input is flattened in NHWC order, as
                            TFLite flattens it, so no column permutation
@@ -70,8 +75,7 @@ biases, batch 1):
                            time; the reshape is a no-op on a batch of one)
 
 Anything else raises ValueError naming the operator: int16 activations
-(TFLite's 16x8 models), uint8 tensors, dilated convolutions, depth
-multipliers above 1, other broadcasts than a scalar or a channel vector, a
+(TFLite's 16x8 models), uint8 tensors, other broadcasts than a scalar or a channel vector, a
 softmax that is not
 the model's output, ops on more than one subgraph, and every operator not
 listed.
@@ -490,6 +494,33 @@ def parse_tflite_model(model) -> list:
                 shape_tensors.update(op.outputs)
                 skip.add(op.index)
 
+    # Dilated convolutions: TFLiteConverter writes a Keras dilated Conv2D or
+    # DepthwiseConv2D as SPACE_TO_BATCH_ND -> CONV_2D / DEPTHWISE_CONV_2D ->
+    # BATCH_TO_SPACE_ND (the block shape is the dilation). SPACE_TO_BATCH_ND
+    # pads with the zero point, so the three are one dilated convolution whose
+    # padding taps contribute nothing, which QConv2DGeneral computes.
+    dilated: dict[int, dict] = {}
+    for op in ops:
+        if op.op != "SPACE_TO_BATCH_ND" or op.index in skip:
+            continue
+        users = consumers.get(op.outputs[0], [])
+        if len(users) != 1 or users[0].op not in ("CONV_2D", "DEPTHWISE_CONV_2D"):
+            continue
+        conv = users[0]
+        after = consumers.get(conv.outputs[0], [])
+        if len(after) != 1 or after[0].op != "BATCH_TO_SPACE_ND":
+            continue
+        b2s = after[0]
+        consts = [T[op.inputs[1]].data, T[op.inputs[2]].data, T[b2s.inputs[1]].data, T[b2s.inputs[2]].data]
+        if any(c is None for c in consts):
+            continue
+        block, pads, block_b, crops = (np.asarray(c).astype(np.int64) for c in consts)
+        if block.size != 2 or list(block.reshape(-1)) != list(block_b.reshape(-1)):
+            continue
+        dilated[conv.index] = {"x": op.inputs[0], "y": b2s.outputs[0], "block": [int(v) for v in block.reshape(-1)],
+                               "pads": pads.reshape(2, 2), "crops": crops.reshape(2, 2)}
+        skip.update({op.index, b2s.index})
+
     layers: list = []
     origin: dict[int, int] = {model_in: -1}   # tensor -> producing record (-1: model input)
 
@@ -580,27 +611,47 @@ def parse_tflite_model(model) -> list:
         if op.op in ("CONV_2D", "DEPTHWISE_CONV_2D"):
             x, wt, y = op.inputs[0], op.inputs[1], op.outputs[0]
             depthwise = op.op == "DEPTHWISE_CONV_2D"
-            if o["dilation_w_factor"] != 1 or o["dilation_h_factor"] != 1:
-                raise ValueError(f"{label}: dilated convolutions are not supported")
+            dh, dw = o["dilation_h_factor"], o["dilation_w_factor"]
+            folded = dilated.get(op.index)
+            if folded is not None:
+                # SPACE_TO_BATCH_ND -> this -> BATCH_TO_SPACE_ND: a stride-1
+                # VALID convolution over the blocked input is a dilated one
+                # over the original, padded as SPACE_TO_BATCH_ND padded it.
+                if (dh, dw) != (1, 1) or (o["stride_h"], o["stride_w"]) != (1, 1) or o["padding"] != fb.PADDING_VALID:
+                    raise ValueError(f"{label}: a SPACE_TO_BATCH_ND around a strided, padded or dilated "
+                                     "convolution is not supported")
+                s_blocked, z_blocked = qparams(x, label)
+                x, y = folded["x"], folded["y"]
+                dh, dw = folded["block"]
             s_in, z_in = qparams(x, label)
+            if folded is not None and (np.float32(s_blocked) != np.float32(s_in) or z_blocked != z_in):
+                raise ValueError(f"{label}: SPACE_TO_BATCH_ND changes the grid")
             s_out, z_out = qparams(y, label)
             h, w, c = nhwc(x, label)
             oh_t, ow_t, f = nhwc(y, label)
             wq, ws, qdim = weights(wt, label, )
+            groups = 1
             if depthwise:
-                if wq.shape[0] != 1 or wq.shape[3] != c:
-                    raise ValueError(f"{label}: depth multiplier {wq.shape[3] // max(c, 1)} is not supported; "
-                                     "only 1")
+                if wq.shape[0] != 1 or wq.shape[3] % c != 0:
+                    raise ValueError(f"{label}: depthwise weights {list(wq.shape)} for {c} input channels")
                 kh, kw = wq.shape[1], wq.shape[2]
                 if len(ws) > 1 and qdim != 3:
                     raise ValueError(f"{label}: per-channel scales on axis {qdim}, expected 3")
-                tm_w = np.ascontiguousarray(np.transpose(wq[0], (2, 0, 1)))
-                n_out = c
+                n_out = wq.shape[3]
+                if n_out == c:
+                    tm_w = np.ascontiguousarray(np.transpose(wq[0], (2, 0, 1)))
+                else:
+                    # Depth multiplier M: output channel c * M + m reads input
+                    # channel c, a grouped convolution with C groups (OHWI, one
+                    # input channel per filter).
+                    groups = c
+                    tm_w = np.ascontiguousarray(np.transpose(wq[0], (2, 0, 1))[..., None])
             else:
                 f_w, kh, kw, wc = wq.shape
-                if wc != c or f_w != f:
+                if f_w != f or wc == 0 or c % wc != 0 or f % (c // wc) != 0:
                     raise ValueError(f"{label}: weights {list(wq.shape)} do not match input channels {c} "
                                      f"and output channels {f}")
+                groups = c // wc
                 if len(ws) > 1 and qdim != 0:
                     raise ValueError(f"{label}: per-channel scales on axis {qdim}, expected 0")
                 tm_w = np.ascontiguousarray(wq)
@@ -608,12 +659,19 @@ def parse_tflite_model(model) -> list:
             if len(ws) not in (1, n_out):
                 raise ValueError(f"{label}: {len(ws)} weight scales for {n_out} output channels")
             sh, sw = o["stride_h"], o["stride_w"]
-            if o["padding"] == fb.PADDING_SAME:
-                pt, pb, oh = _same_pads(h, kh, sh)
-                pl, pr, ow = _same_pads(w, kw, sw)
+            eh, ew = dh * (kh - 1) + 1, dw * (kw - 1) + 1     # the dilated kernel's extent
+            if folded is not None:
+                pt, pl = int(folded["pads"][0][0]), int(folded["pads"][1][0])
+                oh, ow = oh_t, ow_t
+                pb, pr = oh - 1 + eh - h - pt, ow - 1 + ew - w - pl
+                if pb < 0 or pr < 0:
+                    raise ValueError(f"{label}: SPACE_TO_BATCH_ND / BATCH_TO_SPACE_ND crops beyond the input")
+            elif o["padding"] == fb.PADDING_SAME:
+                pt, pb, oh = _same_pads(h, eh, sh)
+                pl, pr, ow = _same_pads(w, ew, sw)
             else:
                 pt = pb = pl = pr = 0
-                oh, ow = (h - kh) // sh + 1, (w - kw) // sw + 1
+                oh, ow = (h - eh) // sh + 1, (w - ew) // sw + 1
             if (oh, ow) != (oh_t, ow_t):
                 raise ValueError(f"{label}: computed output {oh}x{ow}, the model says {oh_t}x{ow_t}")
             act_min, act_max = activation_range(o["fused_activation_function"], s_out, z_out, label)
@@ -622,12 +680,24 @@ def parse_tflite_model(model) -> list:
                         "KernelWidth": kw, "StrideH": sh, "StrideW": sw, "NumFilters": n_out,
                         "PadTop": pt, "PadLeft": pl, "PadBottom": pb, "PadRight": pr,
                         "OutputHeight": oh, "OutputWidth": ow}
+            general = (dh, dw) != (1, 1) or groups != 1
+            if general and depthwise and groups == 1:
+                # A dilated depthwise convolution: QConv2DGeneral with one
+                # group per channel and one input channel per filter.
+                groups = c
+                tm_w = np.ascontiguousarray(tm_w[..., None])
+            if general:
+                # QConv2DGeneral (only these records carry the keys, so other
+                # models' headers are unchanged).
+                geometry.update({"DilationH": dh, "DilationW": dw, "Groups": groups})
             add_record(op, ti.OnnxQuantizedLayer(
-                op_type="DepthwiseConv" if depthwise else "Conv", name=name, input_name=T[x].name,
+                op_type="DepthwiseConv" if depthwise and not general else "Conv", name=name, input_name=T[x].name,
                 input_scale=s_in, input_zp=z_in, output_scale=s_out, output_zp=z_out, output_name=T[y].name,
                 weight=tm_w.astype(np.int8), weight_scale=ws[0], weight_scales=ws, per_channel=len(ws) > 1,
                 bias=bias(op, label, n_out), bias_scale=s_in * ws[0], multipliers=mults, shifts=shifts,
                 geometry=geometry, sources=[source(x, label)], act_min=act_min, act_max=act_max))
+            if folded is not None:
+                origin[y] = len(layers) - 1
             continue
 
         if op.op == "FULLY_CONNECTED":
