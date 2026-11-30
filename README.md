@@ -118,7 +118,7 @@ Continuous-time recurrent cells from the MIT liquid-network line of work. Both a
 A parallel TFLite/CMSIS-NN style affine quantization path that runs **alongside** the existing single-`ValueType` pipeline (no changes to `QValue`, `NeuralNet<>`, or any current layer):
 
 - **Convolution / dense family** -- `QConv2D`, `QConv2DPerChannel`, `QDepthwiseConv2D` (per-channel weight scale, TFLite mandate), `QPointwiseConv2D`, `QPointwiseConv2DPerChannel`, `QMaxPool2D`, `QAvgPool2D`, `QGlobalAvgPool2D`, `QDense` -- int8 weights/activations, int32 accumulators, integer requantization between layers via gemmlowp-style `Requantizer<int32, int8>` (Q0.31 multiplier + shift). The convolutions and `QDepthwiseConv2D` take optional `PadTop/PadBottom/PadLeft/PadRight` template parameters for TFLite SAME padding (input zero point), with no separate pad pass or padded copy; `QMaxPool2D` and `QAvgPool2D` take them too, where a padded tap is no tap and a padded average divides by the window's input taps, as TFLite Micro's SAME pooling and ONNX's `count_include_pad=0` do
-- **Composition ops** -- `QAdd` (TFLite ADD semantics, left_shift + 3 multiplier/shift triples), `QMul` (single-Requantizer elementwise multiply), `QConcat2_2D` (channel-axis concat with per-input rescaler), `QPad2D` (constant pad using input zero_point so padded cells decode to true zero)
+- **Composition ops** -- `QAdd` (TFLite ADD semantics, left_shift + 3 multiplier/shift triples), `QMul` (single-Requantizer elementwise multiply) and `QMulBroadcast` (a scalar or per-channel operand B, as TFLite Micro's broadcasting MUL: MobileNetV3's squeeze-excite gate and the multiply by a constant that hard_sigmoid lowers to), `QConcat2_2D` (channel-axis concat with per-input rescaler) and `QConcatSlice` / `QConcatSliceRequantized` (one input of an N-input channel concat each, copied or rescaled into its channels), `QPad2D` (constant pad using input zero_point so padded cells decode to true zero)
 - **Normalization** -- `QBatchNorm1D` / `QBatchNorm2D` (per-channel (multiplier, shift, bias) triple), `QLayerNorm1D` (integer mean/variance per row, `qInvSqrtQ30` Newton iteration), `QSoftmax1D` (two-pass int8->int8 softmax via 256-entry int32 exp LUT, output 1/256, zp -128), `QSoftmaxFixedPoint1D` (bit-exact with the TFLite int8 softmax)
 - **Recurrent cells** -- `QLSTMCell` (4 gates, TFLite ordering, int8 or int16 cell state via `TINYMIND_ENABLE_INT16_ACCUM=1`), `QGRUCell` (3 gates, reset-before-multiply), and `QCfCCell` (closed-form continuous-time: backbone trunk + tanh heads + folded-`ts` time-gate + interpolation). Standalone single-step; caller owns time loop and hidden/cell buffers
 - **Attention + FFT** -- `QFFT1D` (radix-2 DIT on int16 buffers, Q1.15 twiddles, scaled butterflies), `QRFFT1D` (real-input FFT: N/2 + 1 bins at about half the work), `QAttention1D` (int8 linear-attention with ReLU kernel), `QAttentionSoftmax1D` (standard softmax attention with `1/sqrt(d_k)` folded into score Requantizer), `QMultiHeadLinearAttention1D` (stacks N heads)
@@ -138,6 +138,7 @@ A parallel TFLite/CMSIS-NN style affine quantization path that runs **alongside*
   - [`examples/kws_cortex_m_int8/`](examples/kws_cortex_m_int8/) -- side-by-side counterpart to `examples/kws_cortex_m/`; same MobileNet-style KWS pipeline, comparable CSV cycle/byte report, ~4x smaller weight footprint on the convolutional layers
   - [`examples/onnx_digits_int8/`](examples/onnx_digits_int8/) -- a residual CNN trained in PyTorch, quantized by ONNX Runtime, and run from the generated `model.hpp` (layer objects, a static activation memory plan and `forward()`): 97.0% on the UCI optical digits, the same class as ONNX Runtime on 1,795 of 1,797 test digits, all activations in a 1,024-byte arena
   - [`examples/tflite_digits_int8/`](examples/tflite_digits_int8/) -- a residual CNN trained in Keras, converted to an int8 `.tflite` model by `TFLiteConverter`, and run from the `model.hpp` the TFLite importer generated: 96.1% on the UCI optical digits, all 17,970 test outputs equal to TensorFlow Lite for Microcontrollers', all activations in a 1,536-byte arena. `make run`, `make bench`, `make golden`
+  - [`examples/tflite_mobilenet_v3_int8/`](examples/tflite_mobilenet_v3_int8/) -- a scaled-down MobileNetV3 (hard-swish, squeeze-excite gates with their broadcast multiply, stride-2 and 5x5 depthwise convolutions, a residual block) trained in Keras, converted to an int8 `.tflite` model, and run from the generated `model.hpp`: all 17,970 test outputs equal TFLM's, 98.4% accurate, a 2,688-byte arena, 9.1 ms per digit on a Cortex-M4 with the Arm DSP backend
   - [`examples/tflite_streaming_int8/`](examples/tflite_streaming_int8/) -- a 1D CNN that detects a bearing fault in a synthetic vibration signal, run one 20 ms frame per `step()` from the `model_stream.hpp` the TFLite importer generated, beside `forward()` over the whole 32-frame window from the same `.tflite` file: every output of both equals TensorFlow Lite for Microcontrollers', `step()` needs 600 bytes of RAM against 1,408, and on the build host it takes about 0.9 µs per frame against 10.7 µs. `make run`, `make bench`, `make golden`
   - [`examples/resnet_block_int8/`](examples/resnet_block_int8/) -- int8 residual block (`QPad2D` -> `QConv2DPerChannel` -> `qrelu` -> `QPad2D` -> `QConv2DPerChannel` -> `QAdd` -> `qrelu`) with per-channel weight scales
   - [`examples/resnet18_block_int8/`](examples/resnet18_block_int8/) -- int8 ResNet-18-shaped stem + one basic-block stage. `make run`, `make bench`, `make golden`
@@ -1093,8 +1094,8 @@ tinymind/
     qdense.hpp                  # Quantized fully-connected layer
     qactivations.hpp            # Quantized ReLU / ReLU6 + fused-clamp helpers + int8 sigmoid/tanh LUTs
     qadd.hpp                    # QAdd (TFLite ADD semantics)
-    qmul.hpp                    # QMul (elementwise int8 multiply)
-    qconcat.hpp                 # QConcat2_2D (channel-axis concat)
+    qmul.hpp                    # QMul (elementwise int8 multiply), QMulBroadcast (scalar / per-channel B)
+    qconcat.hpp                 # QConcat2_2D (channel-axis concat), QConcatSlice(Requantized) for N inputs
     qpad.hpp                    # QPad2D (constant pad using zero_point)
     qbatchnorm.hpp              # QBatchNorm1D / QBatchNorm2D (standalone, non-fused)
     qlayernorm.hpp              # QLayerNorm1D (integer mean/var + qInvSqrtQ30 Newton)
@@ -1202,6 +1203,7 @@ tinymind/
     vibration_anomaly/          # Log-mel features + k-means learned on the device: faults detected in a synthetic machine
     onnx_digits_int8/           # ONNX model -> generated model.hpp (layer objects, planned arena, forward)
     tflite_digits_int8/         # int8 .tflite model -> generated model.hpp, every output equal to TFLM's
+    tflite_mobilenet_v3_int8/   # MobileNetV3 (hard-swish, squeeze-excite) from .tflite, every output equal to TFLM's
     tflite_streaming_int8/      # The same model run one frame per step(): fault detection on a vibration stream
     perf_matrix/                # SIMD gate bench (CSV per backend, invariant output_checksum)
   unit_test/

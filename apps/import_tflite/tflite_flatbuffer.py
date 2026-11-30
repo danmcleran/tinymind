@@ -125,6 +125,8 @@ _OPTION_FIELDS = {
     "SOFTMAX": [(0, "beta", "f", 0.0)],
     "ADD": [(0, "fused_activation_function", "b", 0), (1, "pot_scale_int16", "?", True)],
     "MEAN": [(0, "keep_dims", "?", False)],
+    "MUL": [(0, "fused_activation_function", "b", 0)],
+    "CONCATENATION": [(0, "axis", "i", 0), (1, "fused_activation_function", "b", 0)],
 }
 _OPTION_FIELDS["MAX_POOL_2D"] = _OPTION_FIELDS["AVERAGE_POOL_2D"]
 

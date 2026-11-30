@@ -9002,6 +9002,7 @@ BOOST_AUTO_TEST_CASE(qstatic_gbdt_policies_match_qgbdt)
 #include "qpalette_tests.hpp"
 #include "qweightblob_tests.hpp"
 #include "qpool_padded_tests.hpp"
+#include "qbroadcast_concat_tests.hpp"
 #include "qint16x8_tests.hpp"
 #include "qsoftmax16_tests.hpp"
 

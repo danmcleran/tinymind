@@ -892,6 +892,18 @@ bool exerciseQuantPipeline()
     {
         wb[28 + b] = static_cast<uint8_t>(wb_header_crc >> (8 * b));
     }
+    // Broadcast MUL (a squeeze-excite gate over 2 pixels x 3 channels) and
+    // an N-input channel concatenation from slices.
+    static const int8_t se_map[6] = {10, -20, 30, -40, 50, -60};
+    static const int8_t se_gate[3] = {64, 127, -128};
+    const tinymind::QMulBroadcast<int8_t, int8_t, int8_t, 6, 3> se_mul = {0, 0, {1 << 30, 7, 0, -128, 127}};
+    int8_t se_out[6] = {0, 0, 0, 0, 0, 0};
+    se_mul.forward(se_map, se_gate, se_out);
+    int8_t cat_out[2 * 5] = {0};
+    const tinymind::QConcatSlice<int8_t, 2, 3, 5, 0> cat_a = {};
+    const tinymind::QConcatSliceRequantized<int8_t, int8_t, 2, 2, 5, 3> cat_b = {0, {1 << 30, 0, 0, -128, 127}};
+    cat_a.forward(se_out, cat_out);
+    cat_b.forward(se_gate, cat_out);
     tinymind::Requantizer<int32_t, int8_t> wb_requantizer = {0, 0, 0, 0, 0};
     const bool wb_ok =
         tinymind::checkWeightBlob(wb, sizeof(wb), 0x12345678u, 12u, nullptr) == tinymind::WeightBlobStatus::Ok &&
@@ -1117,6 +1129,7 @@ bool exerciseQuantPipeline()
         && valueIsLive(i4_out[0])
         && valueIsLive(pal_out[0])
         && wb_ok && wb_requantizer.shift == 2
+        && valueIsLive(cat_out[9])
         && valueIsLive(out16x8[1]) && valueIsLive(act16)
         && valueIsLive(attn_out[0])
         && valueIsLive(sm_out[0])

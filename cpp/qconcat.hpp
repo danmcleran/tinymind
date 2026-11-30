@@ -113,4 +113,81 @@ namespace tinymind {
         }
     };
 
+    /**
+     * One input of an N-input channel concatenation (NHWC): copies its
+     * Pixels x InChannels values to channels Offset .. Offset + InChannels
+     * - 1 of a Pixels x OutChannels output. A concatenation of any number of
+     * inputs is one slice per input over the same output. The input must be
+     * on the output's grid, as TFLite Micro's int8 CONCATENATION requires;
+     * QConcatSliceRequantized rescales one that is not.
+     */
+    template<
+        typename Storage_,
+        std::size_t Pixels_,
+        std::size_t InChannels_,
+        std::size_t OutChannels_,
+        std::size_t Offset_>
+    struct QConcatSlice
+    {
+        typedef Storage_ StorageType;
+
+        static constexpr std::size_t InputSize = Pixels_ * InChannels_;
+        static constexpr std::size_t OutputSize = Pixels_ * OutChannels_;
+
+        static_assert(Pixels_ > 0 && InChannels_ > 0, "A slice has pixels and channels.");
+        static_assert(Offset_ + InChannels_ <= OutChannels_, "The slice must fit the output's channels.");
+
+        void forward(const StorageType* in, StorageType* out) const
+        {
+            for (std::size_t p = 0; p < Pixels_; ++p)
+            {
+                for (std::size_t c = 0; c < InChannels_; ++c)
+                {
+                    out[p * OutChannels_ + Offset_ + c] = in[p * InChannels_ + c];
+                }
+            }
+        }
+    };
+
+    /**
+     * QConcatSlice for an input on another grid: each value is rescaled as
+     * requantizer.apply(q - input_zero_point), the requantizer's multiplier
+     * encoding input_scale / output_scale (as QConcat2_2D does per input).
+     */
+    template<
+        typename InStorage_,
+        typename OutStorage_,
+        std::size_t Pixels_,
+        std::size_t InChannels_,
+        std::size_t OutChannels_,
+        std::size_t Offset_>
+    struct QConcatSliceRequantized
+    {
+        typedef InStorage_ InType;
+        typedef OutStorage_ OutType;
+
+        static constexpr std::size_t InputSize = Pixels_ * InChannels_;
+        static constexpr std::size_t OutputSize = Pixels_ * OutChannels_;
+
+        static_assert(Pixels_ > 0 && InChannels_ > 0, "A slice has pixels and channels.");
+        static_assert(Offset_ + InChannels_ <= OutChannels_, "The slice must fit the output's channels.");
+
+        InType input_zero_point;
+        Requantizer<int32_t, OutType> requantizer;
+
+        void forward(const InType* in, OutType* out) const
+        {
+            const int32_t zp = static_cast<int32_t>(input_zero_point);
+            const Requantizer<int32_t, OutType> rq = requantizer;
+            for (std::size_t p = 0; p < Pixels_; ++p)
+            {
+                for (std::size_t c = 0; c < InChannels_; ++c)
+                {
+                    out[p * OutChannels_ + Offset_ + c] =
+                        rq.apply(static_cast<int32_t>(in[p * InChannels_ + c]) - zp);
+                }
+            }
+        }
+    };
+
 } // namespace tinymind

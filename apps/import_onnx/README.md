@@ -32,6 +32,9 @@ apps/import_onnx/
 | `AveragePool` / `QLinearAveragePool` padded with `count_include_pad` 0 (ONNX's default) | an `AvgPool2D` record for `QAvgPool2D`'s padded form, each window divided by the number of its input taps; input and output share one grid |
 | `AveragePool` / `QLinearAveragePool` unpadded or with `count_include_pad` 1, `GlobalAveragePool` / `QLinearGlobalAveragePool` (`ceil_mode` 0) | an `AveragePool` record for `QDepthwiseConv2D` (see below), padding with the zero point |
 | `Add` / `QLinearAdd` of two activations (same shape) | an `Add` record for `QAdd` with `buildQAddParams` |
+| `Mul` / `QLinearMul`: element-wise, by a constant, or by a `[1, C, 1, 1]` channel vector (a squeeze-excite gate) | a `Mul` record for `QMulBroadcast` |
+| `Concat` / `QLinearConcat` along the channel axis (axis 1) of 4D maps | a `Concat` record: one `QConcatSlice` per input, or `QConcatSliceRequantized` for an input on another grid |
+| `HardSigmoid`, `HardSwish` (between a DequantizeLinear and a QuantizeLinear, as ONNX Runtime quantizes them) | a 256-entry table of the float formula ONNX Runtime evaluates, rounded half to even |
 | `Gemm` / `QGemm`, `MatMul` / `QLinearMatMul` | `QDense`, or (per-channel) `QConv2DPerChannel<..., 1, 1, NumInputs, 1, 1, 1, 1, NumOutputs>`, a dense layer with one requantizer per output |
 | `MatMul` + bias `Add` / `QLinearMatMul` + `QLinearAdd` | folded into one dense layer with that bias |
 | `Relu` / `Sigmoid` / `Tanh` / `Softmax` / `QLinearSigmoid` / `QLinearSoftmax` (last axis) | activation records with the input and output `(scale, zero_point)` the graph uses; build the int8 LUTs (`buildQSigmoidLUT`, ...) or the softmax (`buildQSoftmaxFixedPointParams`) from them |
@@ -343,6 +346,14 @@ Five more cover `int4_dense`, `int4_conv` and quantization-aware training:
   int4 code is at most 0.5 / 18.1 of a step); the same models without QAT
   move by more than 0.3 of a step. A QAT grid of max |w| / 6 instead of / 7
   fails it.
+
+A MobileNetV3-style block with a YOLO-style concatenation (hard-swish, a
+squeeze-excite gate with its broadcast `Mul`, an element-wise `Mul`, a `Mul`
+by a constant and a three-way `Concat`) matches ONNX Runtime to within 1 LSB
+(70% exactly; ONNX Runtime multiplies and averages in float) in QDQ and
+QOperator form at opset 13, where hard-swish exports as `x * HardSigmoid(x)`,
+and in QDQ form at opset 14 with a `HardSwish` op; its weight-blob build
+equals its `constexpr` build. A `HardSigmoid` `beta` off by 0.1 fails it.
 
 Four cover `weights_blob`:
 

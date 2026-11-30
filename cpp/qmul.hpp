@@ -87,4 +87,50 @@ namespace tinymind {
         }
     };
 
+    /**
+     * QMul with operand B broadcast: a holds N values, b holds NB, N is a
+     * multiple of NB, and a[i] meets b[i % NB]. NB = 1 is a scalar (TFLite's
+     * MUL by a constant, which is what Keras' hard_sigmoid lowers to); NB = C
+     * over an NHWC tensor is a per-channel vector (a squeeze-excite gate,
+     * [H][W][C] x [1][1][C]). The same arithmetic as QMul per element, so
+     * TFLite Micro's int8 MUL with broadcasting, bit for bit.
+     */
+    template<
+        typename InAStorage_,
+        typename InBStorage_,
+        typename OutStorage_,
+        std::size_t N_,
+        std::size_t NB_>
+    struct QMulBroadcast
+    {
+        typedef InAStorage_ InAType;
+        typedef InBStorage_ InBType;
+        typedef OutStorage_ OutType;
+
+        static constexpr std::size_t Size = N_;
+        static constexpr std::size_t BroadcastSize = NB_;
+
+        static_assert(NB_ > 0 && N_ % NB_ == 0, "B's size must divide A's.");
+
+        InAType input_a_zero_point;
+        InBType input_b_zero_point;
+        Requantizer<int32_t, OutType> requantizer;
+
+        void forward(const InAType* a, const InBType* b, OutType* out) const
+        {
+            const int32_t zpA = static_cast<int32_t>(input_a_zero_point);
+            const int32_t zpB = static_cast<int32_t>(input_b_zero_point);
+            const Requantizer<int32_t, OutType> rq = requantizer;
+            for (std::size_t base = 0; base < N_; base += NB_)
+            {
+                for (std::size_t c = 0; c < NB_; ++c)
+                {
+                    const int32_t prod = (static_cast<int32_t>(a[base + c]) - zpA) *
+                                         (static_cast<int32_t>(b[c]) - zpB);
+                    out[base + c] = rq.apply(prod);
+                }
+            }
+        }
+    };
+
 } // namespace tinymind

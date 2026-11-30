@@ -124,8 +124,8 @@ Per-channel scales for `QDepthwiseConv2D` are mandatory in TFLite for accuracy r
 | [`qconv2d.hpp`](https://github.com/danmcleran/tinymind/blob/master/cpp/qconv2d.hpp) | `QConv2DPerChannel` | Same template signature as `QConv2D` but `requantizers[NumFilters]`. Use when ResNet/MobileNet-style accuracy demands per-channel weight scale on the standard conv. |
 | [`qpointwiseconv2d.hpp`](https://github.com/danmcleran/tinymind/blob/master/cpp/qpointwiseconv2d.hpp) | `QPointwiseConv2DPerChannel` | Per-channel sibling of the 1x1 conv |
 | [`qadd.hpp`](https://github.com/danmcleran/tinymind/blob/master/cpp/qadd.hpp) | `QAdd` | TFLite ADD semantics — `left_shift` plus three (multiplier, shift) triples. Residual skips |
-| [`qmul.hpp`](https://github.com/danmcleran/tinymind/blob/master/cpp/qmul.hpp) | `QMul` | Single-Requantizer elementwise multiply |
-| [`qconcat.hpp`](https://github.com/danmcleran/tinymind/blob/master/cpp/qconcat.hpp) | `QConcat2_2D` | Channel-axis concat with a per-input rescaler |
+| [`qmul.hpp`](https://github.com/danmcleran/tinymind/blob/master/cpp/qmul.hpp) | `QMul`, `QMulBroadcast` | Single-Requantizer elementwise multiply; `QMulBroadcast` pairs `a[i]` with `b[i % NB]`, a scalar or a per-channel vector (a squeeze-excite gate), as TFLite Micro's broadcasting MUL |
+| [`qconcat.hpp`](https://github.com/danmcleran/tinymind/blob/master/cpp/qconcat.hpp) | `QConcat2_2D`, `QConcatSlice`, `QConcatSliceRequantized` | Channel-axis concat with a per-input rescaler; the slices write one input each into its channels of an N-input concat, copied (TFLite Micro's int8 CONCATENATION, on one grid) or rescaled |
 | [`qpad.hpp`](https://github.com/danmcleran/tinymind/blob/master/cpp/qpad.hpp) | `QPad2D` | Constant pad. Padded cells get the input's `zero_point` so they decode to true zero in the affine domain |
 
 ### Normalization

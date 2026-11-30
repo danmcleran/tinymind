@@ -110,11 +110,11 @@ if HAVE_STACK:
 
 
 def export_and_quantize(model, shape, workdir, fmt, per_channel, tag,
-                        activation_type=None, weight_type=None, edit_fp32=None):
+                        activation_type=None, weight_type=None, edit_fp32=None, opset=13):
     torch.manual_seed(0)
     fp32 = os.path.join(workdir, f"{tag}_fp32.onnx")
     torch.onnx.export(model.eval(), torch.zeros(shape), fp32, input_names=["input"],
-                      output_names=["out"], opset_version=13, dynamo=False)
+                      output_names=["out"], opset_version=opset, dynamo=False)
     if edit_fp32 is not None:
         # Rewrite the float graph (an attribute torch never exports) before
         # it is quantized.
@@ -386,13 +386,13 @@ class EndToEnd(unittest.TestCase):
             def forward(self, x):
                 return torch.nn.functional.avg_pool2d(self.c(x), 2, ceil_mode=True)
 
-        class ConcatNet(PadPoolNet):
+        class SubNet(PadPoolNet):
             def forward(self, x):
                 h = self.c(x)
-                return torch.cat([h, h], dim=1)
+                return h - torch.relu(h)
         # (PadPoolNet's padded max pool is imported now; see
         # GraphModels.test_padded_pools.)
-        for net, needle in ((CeilPoolNet, "ceil_mode"), (ConcatNet, "unsupported ONNX op")):
+        for net, needle in ((CeilPoolNet, "ceil_mode"), (SubNet, "unsupported ONNX op")):
             for fmt in ("QDQ", "QOperator"):
                 path = export_and_quantize(net(), INPUT_SHAPE, self.workdir, fmt, False, net.__name__)
                 with self.assertRaisesRegex(ValueError, needle, msg=f"{net.__name__} {fmt}"):
@@ -473,6 +473,34 @@ if HAVE_STACK:
             return self.f(h)
 
     PADDED_INPUT_SHAPE = (1, 2, 9, 14)
+
+    class SqueezeExcite(nn.Module):
+        """A MobileNetV3 block and a YOLO-style concatenation: hard-swish, a
+        squeeze-excite gate (global pool, 1x1 convolutions, hard-sigmoid,
+        a [1, C, 1, 1] x [1, C, H, W] broadcast Mul), an element-wise Mul,
+        a Mul by a constant, and a Concat of three branches."""
+
+        def __init__(self):
+            super().__init__()
+            self.c = nn.Conv2d(3, 8, 3, padding=1)
+            self.a = nn.Conv2d(8, 4, 1)
+            self.b = nn.Conv2d(4, 8, 1)
+            self.z = nn.Conv2d(3, 6, 1)
+            self.u = nn.Conv2d(3, 5, 1)
+            self.v = nn.Conv2d(3, 5, 1)
+            self.f = nn.Linear(19, 4)
+            self.register_buffer("k", torch.tensor(0.75))
+
+        def forward(self, x):
+            y = nn.functional.hardswish(self.c(x))
+            g = nn.functional.adaptive_avg_pool2d(y, 1)
+            g = nn.functional.hardsigmoid(self.b(torch.relu(self.a(g))))
+            y = y * g
+            w = self.u(x) * self.v(x) * self.k
+            y = torch.cat([y, self.z(x), w], 1)
+            return self.f(nn.functional.adaptive_avg_pool2d(y, 1).flatten(1))
+
+    SE_INPUT_SHAPE = (1, 3, 8, 7)
 
 
 def _out_size(layer, sizes):
@@ -782,6 +810,38 @@ class GraphModels(unittest.TestCase):
         g = pool.geometry
         self.assertEqual((g["OutputHeight"], g["OutputWidth"]), (5, 7))
         self.assertEqual([g[k] for k in ("PadTop", "PadBottom", "PadLeft", "PadRight")], [1, 1, 1, 0])
+
+    def test_squeeze_excite_and_concat(self):
+        """QDQ and QOperator at opset 13 (hard-swish exported as x *
+        HardSigmoid(x)) and QDQ at opset 14 (a HardSwish op): within 2 LSB
+        of ONNX Runtime, which multiplies and averages in float."""
+        for k, (fmt, opset) in enumerate((("QDQ", 13), ("QOperator", 13), ("QDQ", 14))):
+            torch.manual_seed(7)
+            tag = f"se_{fmt}_{opset}"
+            path = export_and_quantize(SqueezeExcite(), SE_INPUT_SHAPE, self.workdir, fmt, True, tag, opset=opset)
+            layers = ti.parse_onnx_model(path)
+            kinds = [l.op_type for l in layers]
+            self.assertIn("Concat", kinds)
+            self.assertIn("HardSigmoid", kinds)
+            if opset == 14 and fmt == "QDQ":
+                self.assertIn("HardSwish", kinds)
+            muls = [l for l in layers if l.op_type == "Mul"]
+            self.assertTrue(any(1 < l.geometry["BroadcastSize"] < l.geometry["Size"] for l in muls), kinds)
+            self.assertTrue(any(l.weight is not None for l in muls), "a Mul by a constant")
+            self.assertEqual(len(next(l for l in layers if l.op_type == "Concat").sources), 3)
+            exe, _ = compile_model(layers, self.workdir, tag)
+            exe_b, _, blob = compile_blob_model(layers, self.workdir, tag + "_b")
+            ref, got = run_graph(path, layers, exe)
+            last = layers[-1]
+            q_ref = np.rint(ref / last.output_scale).astype(np.int64) + last.output_zp
+            diff = np.abs(q_ref - got)
+            print(f"\n  squeeze-excite {fmt} opset {opset}: max |ort - tinymind| = {diff.max()} LSB, "
+                  f"{100 * float(np.mean(diff == 0)):.1f}% exact over {got.size} outputs")
+            self.assertLessEqual(int(diff.max()), 2)
+            self.assertGreater(float(np.mean(diff == 0)), 0.5)
+            self.assertGreater(len(np.unique(q_ref)), 8, "outputs must vary, or the comparison is empty")
+            qs = nhwc_inputs(SE_INPUT_SHAPE, layers[0])
+            np.testing.assert_array_equal(run_blob(exe_b, blob, qs), run_exes([exe], qs)[0])
 
     def test_requantization_between_layers_is_refused(self):
         """A Q -> DQ pair at another scale between two layers changes the
