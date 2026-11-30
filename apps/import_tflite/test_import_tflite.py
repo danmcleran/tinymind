@@ -141,6 +141,25 @@ def tflm_int8_outputs(blob, q_inputs, float_io):
     return np.array(outs)
 
 
+def tflite_reference_int8_outputs(blob, q_inputs):
+    """TensorFlow Lite's own reference kernels (tf.lite.Interpreter with
+    BUILTIN_REF) on int8 inputs. For a dilated convolution, which the
+    converter lowers to SPACE_TO_BATCH_ND -> CONV_2D -> BATCH_TO_SPACE_ND
+    with a batch of 1 declared on the blocked tensors, TFLM runs the static
+    shapes and convolves one block of the four; TensorFlow Lite resizes the
+    tensors and computes the dilated convolution, as tinymind does."""
+    it = tf.lite.Interpreter(model_content=blob,
+                             experimental_op_resolver_type=tf.lite.experimental.OpResolverType.BUILTIN_REF)
+    it.allocate_tensors()
+    inp, out = it.get_input_details()[0], it.get_output_details()[0]
+    outs = []
+    for q in q_inputs:
+        it.set_tensor(inp["index"], q.reshape(inp["shape"]).astype(np.int8))
+        it.invoke()
+        outs.append(it.get_tensor(out["index"]).astype(np.int64).reshape(-1))
+    return np.array(outs)
+
+
 MODEL_DRIVER = r"""
 #include <cstdint>
 #include <cstdio>
@@ -519,6 +538,19 @@ def broadcast_adds():
     return tf.keras.Model(x, L.Dense(3)(L.Flatten()(y)))
 
 
+def dilated_grouped():
+    """What QConv2DGeneral runs: a dilated 3x3 convolution (SAME), a dilated
+    depthwise one (VALID), a grouped 3x3 convolution (2 groups) and a
+    depthwise one with depth multiplier 2."""
+    L = tf.keras.layers
+    x = L.Input((12, 11, 4))
+    y = L.Conv2D(8, 3, padding="same", dilation_rate=2, activation="relu")(x)
+    y = L.DepthwiseConv2D(3, dilation_rate=(2, 3), activation="relu")(y)
+    y = L.Conv2D(6, 3, padding="same", groups=2)(y)
+    y = L.DepthwiseConv2D(3, padding="same", depth_multiplier=2, activation="relu")(y)
+    return tf.keras.Model(x, L.Dense(4)(L.Flatten()(y)))
+
+
 def input_residual():
     """The input is read by two layers (a convolution and the residual Add
     after it), so forwardLayer()'s caller must keep it until the Add."""
@@ -834,6 +866,36 @@ class EndToEnd(unittest.TestCase):
         self.assertTrue(any(l.weight is not None and l.geometry.get("BroadcastSize") == 1 for l in adds),
                         "an ADD of a constant scalar")
 
+    def test_dilated_and_grouped_convolutions(self):
+        """Dilated, grouped and depth-multiplier convolutions, against
+        TensorFlow Lite's reference kernels (TFLM does not run the dilated
+        ones, see tflite_reference_int8_outputs), and the grouped and
+        depth-multiplier ones alone against TFLM too."""
+        blob = convert(dilated_grouped(), seed=14)
+        ops = [o.op for o in fb.read_tflite(blob).operators]
+        self.assertIn("SPACE_TO_BATCH_ND", ops)
+        qs = random_inputs(blob, 24, 14)
+        want = tflite_reference_int8_outputs(blob, qs)
+        with tempfile.TemporaryDirectory() as d:
+            exe, layers, _ = build_model(blob, d, "dg")
+            got = run_exe(exe, qs)
+            exe_b, _, _ = build_model(blob, d, "dgblob", weights_blob=True)
+            got_b = run_exe(exe_b, qs)
+        np.testing.assert_array_equal(got, want)
+        np.testing.assert_array_equal(got_b, want)
+        self.assertGreater(len(np.unique(want)), 2)
+        L = tf.keras.layers
+        x = L.Input((7, 6, 4))
+        y = L.Conv2D(6, 3, padding="same", groups=2)(x)
+        y = L.DepthwiseConv2D(3, padding="same", depth_multiplier=2, activation="relu")(y)
+        self.check(tf.keras.Model(x, L.Dense(4)(L.Flatten()(y))), 15, ["CONV_2D", "DEPTHWISE_CONV_2D"])
+        general = [l for l in layers if "Groups" in l.geometry]
+        kinds = {(l.geometry["DilationH"], l.geometry["DilationW"], l.geometry["Groups"]) for l in general}
+        self.assertIn((2, 2, 1), kinds)              # dilated convolution
+        self.assertIn((2, 3, 8), kinds)              # dilated depthwise convolution
+        self.assertIn((1, 1, 2), kinds)              # grouped convolution
+        self.assertIn((1, 1, 6), kinds)              # depth multiplier 2 over 6 channels
+
     def test_input_read_twice(self):
         layers, _ = self.check(input_residual(), 10, ["CONV_2D", "ADD", "FULLY_CONNECTED"])
         self.assertEqual([i for i, l in enumerate(layers) if -1 in l.sources], [0, 1])
@@ -984,18 +1046,6 @@ class Refusals(unittest.TestCase):
         blob = convert(model, **kwargs)
         with self.assertRaisesRegex(ValueError, pattern):
             tt.parse_tflite_model(blob)
-
-    def test_dilated_conv(self):
-        L = tf.keras.layers
-        x = L.Input((10, 10, 2))
-        # The converter lowers a dilated convolution to SPACE_TO_BATCH_ND,
-        # CONV_2D, BATCH_TO_SPACE_ND.
-        self.refuses(tf.keras.Model(x, L.Conv2D(3, 3, dilation_rate=2)(x)), "unsupported operator SPACE_TO_BATCH_ND")
-
-    def test_depth_multiplier(self):
-        L = tf.keras.layers
-        x = L.Input((6, 6, 2))
-        self.refuses(tf.keras.Model(x, L.DepthwiseConv2D(3, depth_multiplier=2)(x)), "depth multiplier")
 
 
     def test_unsupported_op(self):

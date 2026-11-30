@@ -102,6 +102,7 @@
 #include "qint4.hpp"
 #include "qpalette.hpp"
 #include "qweightblob.hpp"
+#include "qconvgeneral.hpp"
 #include "qattention1d.hpp"
 #include "qattention_softmax.hpp"
 #include "qcausalattention1d.hpp"
@@ -906,6 +907,17 @@ bool exerciseQuantPipeline()
     const tinymind::QAddBroadcast<int8_t, int8_t, int8_t, 6, 3> bc_add = {0, 0, 20, 1 << 30, 0, 1 << 30, 0,
                                                                         {1 << 30, 19, 0, -128, 127}};
     bc_add.forward(se_map, se_gate, se_out);
+    // A dilated, grouped convolution: 4x4x2 input, 2 groups, 3x3 dilated by
+    // 2 with padding 2, one filter per group.
+    static const int8_t gc_x[4 * 4 * 2] = {1, -2, 3, -4, 5, -6, 7, -8, 9, -10, 11, -12, 13, -14, 15, -16,
+                                          -1, 2, -3, 4, -5, 6, -7, 8, -9, 10, -11, 12, -13, 14, -15, 16};
+    static const int8_t gc_w[2 * 9] = {1, 2, 3, 4, 5, 6, 7, 8, 9, -9, -8, -7, -6, -5, -4, -3, -2, -1};
+    static const tinymind::Requantizer<int32_t, int8_t> gc_rq[2] = {{1 << 30, 4, 0, -128, 127},
+                                                                    {1 << 30, 4, 0, -128, 127}};
+    const tinymind::QConv2DGeneral<int8_t, int32_t, int8_t, 4, 4, 2, 3, 3, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2> gconv = {
+        gc_w, nullptr, 0, gc_rq};
+    int8_t gc_out[4 * 4 * 2] = {0};
+    gconv.forward(gc_x, gc_out);
     cat_b.forward(se_gate, cat_out);
     tinymind::Requantizer<int32_t, int8_t> wb_requantizer = {0, 0, 0, 0, 0};
     const bool wb_ok =
@@ -1133,6 +1145,7 @@ bool exerciseQuantPipeline()
         && valueIsLive(pal_out[0])
         && wb_ok && wb_requantizer.shift == 2
         && valueIsLive(cat_out[9])
+        && valueIsLive(gc_out[31])
         && valueIsLive(out16x8[1]) && valueIsLive(act16)
         && valueIsLive(attn_out[0])
         && valueIsLive(sm_out[0])

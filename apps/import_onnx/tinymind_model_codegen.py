@@ -818,7 +818,23 @@ def plan_stream(layers, alignment: int = 4):
     return out, plan
 
 
+def _is_general_conv(layer) -> bool:
+    """A Conv record with dilation or groups (QConv2DGeneral)."""
+    g = layer.geometry or {}
+    return layer.op_type == "Conv" and (g.get("DilationH", 1) != 1 or g.get("DilationW", 1) != 1
+                                        or g.get("Groups", 1) != 1)
+
+
+def _general_conv_typedef(g, nm: str) -> str:
+    return (f"typedef tinymind::QConv2DGeneral<int8_t, int32_t, int8_t, {g['InputHeight']}, {g['InputWidth']}, "
+            f"{g['InputChannels']}, {g['KernelHeight']}, {g['KernelWidth']}, {g['StrideH']}, {g['StrideW']}, "
+            f"{g['NumFilters']}, {g['PadTop']}, {g['PadBottom']}, {g['PadLeft']}, {g['PadRight']}, "
+            f"{g.get('DilationH', 1)}, {g.get('DilationW', 1)}, {g.get('Groups', 1)}> {nm}_type;")
+
+
 def _is_pointwise(layer) -> bool:
+    if _is_general_conv(layer):
+        return False
     g = layer.geometry
     return (g["KernelHeight"] == 1 and g["KernelWidth"] == 1 and g["StrideH"] == 1 and g["StrideW"] == 1
             and (g["PadTop"], g["PadBottom"], g["PadLeft"], g["PadRight"]) == (0, 0, 0, 0))
@@ -1023,7 +1039,8 @@ def _blob_layers(layers, palette_bits: Optional[int] = None, palette_per_channel
             fields.append(BlobField(f"{nm}_input_zp", "i8", 1, int(layer.input_zp)))
             outs = g["NumOutputs"] if op == "Dense" else g["NumFilters"]
             pointwise = (op == "Conv" and _is_pointwise(layer)) or (op == "Dense" and layer.per_channel)
-            one_rq = not palette_here and not layer.per_channel and op in ("Conv", "Dense")
+            one_rq = (not palette_here and not layer.per_channel and op in ("Conv", "Dense")
+                      and not _is_general_conv(layer))
             if one_rq:
                 fields.append(BlobField(f"{nm}_requantizer", "rq", 1, rq_values(1)))
                 rq = f"{P}requantizer"
@@ -1045,6 +1062,8 @@ def _blob_layers(layers, palette_bits: Optional[int] = None, palette_per_channel
                                f"{g['InputHeight']}, {g['InputWidth']}, {g['InputChannels']}, {g['KernelHeight']}, "
                                f"{g['KernelWidth']}, {g['StrideH']}, {g['StrideW']}, "
                                f"{g['PadTop']}, {g['PadBottom']}, {g['PadLeft']}, {g['PadRight']}, {tail}> {nm}_type;")
+            elif _is_general_conv(layer):
+                typedef = _general_conv_typedef(g, nm)
             elif pointwise:
                 if op == "Dense":
                     dims = f"1, 1, {g['NumInputs']}, {g['NumOutputs']}"
@@ -1373,6 +1392,9 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
     elem = 2 if wide else 1
     if wide and (int4_dense or int4_conv):
         raise ValueError("int4 layers take int8 activations; int4_dense and int4_conv need activation_bits=8")
+    if any(_is_general_conv(l) for l in layers) and (wide or int4_conv or streaming or palette_bits is not None):
+        raise ValueError("a dilated or grouped convolution (QConv2DGeneral) takes int8 activations and weights; "
+                         "it excludes activation_bits=16, int4_conv, palette_bits and streaming")
     if weights_blob and (wide or int4_dense or int4_conv or streaming):
         raise ValueError("weights_blob covers int8 activations with int8 or palettized weights; it excludes "
                          "activation_bits=16, int4_dense, int4_conv and streaming")
@@ -1463,6 +1485,8 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
         includes.append("qint4.hpp")
     if palette_bits is not None and ({"Dense", "Conv", "DepthwiseConv"} & set(ops)):
         includes.append("qpalette.hpp")
+    if any(_is_general_conv(l) for l in layers):
+        includes.append("qconvgeneral.hpp")
     if weights_blob:
         includes.append("qweightblob.hpp")
 
@@ -1707,6 +1731,14 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
             continue
         if layer.weight is not None:
             weight_bytes += int(layer.weight.size)
+        if _is_general_conv(layer):
+            rq_array(g["NumFilters"])
+            p.append(f"        {_general_conv_typedef(g, nm)}\n")
+            p.append(f"        constexpr {nm}_type {nm}_layer = {{{k}_Weights, {bias}, {layer.input_zp}, "
+                     f"{nm}_requantizers}};\n")
+            p.append(f"        static_assert({nm}_type::OutputSize == {n}, \"{nm}: output size\");\n")
+            body.append(f"        model_detail::{nm}_layer.forward({src}, {dst});\n")
+            continue
         pointwise = ((layer.op_type == "Conv" and _is_pointwise(layer))
                      or (layer.op_type == "Dense" and layer.per_channel))
         if pointwise:

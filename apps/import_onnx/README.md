@@ -28,6 +28,7 @@ apps/import_onnx/
 |---|---|
 | `Conv` / `QLinearConv` (group 1, dilation 1; explicit pads or `auto_pad` `SAME_UPPER` / `SAME_LOWER` / `VALID`) | `QConv2D`, or `QConv2DPerChannel` for per-channel weights |
 | `Conv` / `QLinearConv` with group = channels = filters (depthwise) | `QDepthwiseConv2D` (weights `[C][KH][KW]`, one requantizer per channel) |
+| `Conv` / `QLinearConv` with dilations, or a group other than 1 and depthwise (grouped, depth multiplier, dilated depthwise) | `QConv2DGeneral` (OHWI weights over C / group input channels per filter) |
 | `MaxPool` (QDQ, or on the int8 tensor in QOperator form; padded, `auto_pad` `SAME_*` or `ceil_mode` 1, whose overhanging last window becomes end padding) | `QMaxPool2D`, padded taps skipped; input and output share one grid |
 | `AveragePool` / `QLinearAveragePool` padded (`ceil_mode` too) with `count_include_pad` 0 (ONNX's default) | an `AvgPool2D` record for `QAvgPool2D`'s padded form, each window divided by the number of its input taps; input and output share one grid |
 | `AveragePool` / `QLinearAveragePool` unpadded or with `count_include_pad` 1, `GlobalAveragePool` / `QLinearGlobalAveragePool` (`ceil_mode` 0) | an `AveragePool` record for `QDepthwiseConv2D` (see below), padding with the zero point |
@@ -44,8 +45,8 @@ apps/import_onnx/
 Anything else raises `ValueError`; a layer is never skipped silently. The
 importer also refuses a nonzero weight zero point (tinymind weights are
 symmetric), uint8 tensors (quantize with `QuantType.QInt8` for both
-weights and activations), grouped convolutions other than depthwise ones,
-dilated convolutions, dilated pooling, `ceil_mode` average pooling with
+weights and activations), a `group` that does not divide the channels,
+dilated pooling, `ceil_mode` average pooling with
 `count_include_pad` 1, a padding of a whole pooling window, a padded
 `count_include_pad` 0 `AveragePool` that changes the grid, a `Gemm` with
 `transA` / `alpha` / `beta` other than 0 / 1 / 1, an `Add` or `Mul`
@@ -318,7 +319,8 @@ odd sizes, whose last windows overhang the input, match ONNX Runtime to within
 per-channel parameter, of a scalar constant and of a pooled `[1, C, 1, 1]`
 activation, within 1 LSB in QDQ form and exactly in QOperator form. Further
 cases check the refusals: `ceil_mode` average pooling with
-`count_include_pad` 1, groupings other than depthwise, an unsupported op, a
+`count_include_pad` 1, a group that does not divide the channels, an
+unsupported op, a
 softmax over another axis, and a tensor requantized between two layers.
 
 The model code generation tests build `model.hpp` for the same models,
@@ -360,6 +362,10 @@ by a constant and a three-way `Concat`) matches ONNX Runtime to within 1 LSB
 QOperator form at opset 13, where hard-swish exports as `x * HardSigmoid(x)`,
 and in QDQ form at opset 14 with a `HardSwish` op; its weight-blob build
 equals its `constexpr` build. A `HardSigmoid` `beta` off by 0.1 fails it.
+
+A model with a dilated convolution, a grouped one (4 groups), a depthwise one
+with depth multiplier 2 and a dilated depthwise one (dilations 2 and 3)
+matches ONNX Runtime to within 1 LSB (99% exactly) in QDQ and QOperator form.
 
 Four cover `weights_blob`:
 

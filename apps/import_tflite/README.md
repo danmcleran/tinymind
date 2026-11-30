@@ -138,6 +138,7 @@ apps/import_tflite/
 |---|---|
 | `CONV_2D` (SAME or VALID, strides; fused NONE / RELU / RELU6 / RELU_N1_TO_1) | `QConv2D`, or `QConv2DPerChannel` for per-channel weights; `QPointwiseConv2D` / `QPointwiseConv2DPerChannel` for an unpadded stride-1 1x1 kernel |
 | `DEPTHWISE_CONV_2D` (depth multiplier 1) | `QDepthwiseConv2D` |
+| `CONV_2D` / `DEPTHWISE_CONV_2D` with dilation, groups (a filter depth that divides the input's) or a depth multiplier above 1; the `SPACE_TO_BATCH_ND` -> convolution -> `BATCH_TO_SPACE_ND` the converter writes for a Keras dilated convolution | `QConv2DGeneral` |
 | `FULLY_CONNECTED` | `QDense`, or `QConv2DPerChannel` with a 1x1 kernel for per-channel weights |
 | `ADD` (same shapes) | `QAdd` |
 | `ADD` with a constant (scalar or channel vector) or a broadcast `[1, 1, 1, C]` operand | `QAddBroadcast` |
@@ -156,11 +157,18 @@ apps/import_tflite/
 TFLite flattens in NHWC order, as tinymind does, so a dense layer after a
 convolution needs no column permutation.
 
+A Keras dilated convolution is the one place where tinymind and TFLM part:
+the converter writes it as `SPACE_TO_BATCH_ND` -> convolution ->
+`BATCH_TO_SPACE_ND` and declares a batch of 1 on the blocked tensors, where
+the real batch is the block's area. TensorFlow Lite resizes the tensors at run
+time and computes the dilated convolution; TFLM allocates the declared shapes
+and convolves only one of the blocks, so most of its outputs are wrong.
+tinymind folds the three operators into one dilated convolution and matches
+TensorFlow Lite's reference kernels bit for bit.
+
 Anything else raises `ValueError` naming the operator and the reason; a layer
 is never skipped. Refused: int16 activations (TFLite's 16x8 models), uint8
-tensors, a weight zero point other than 0, dilated convolutions (the converter
-writes `SPACE_TO_BATCH_ND` around them), depth multipliers above 1, an
-`ADD` or `MUL` broadcast other than a scalar or a last-axis vector, a softmax that is not the model's output, a
+tensors, a weight zero point other than 0, an `ADD` or `MUL` broadcast other than a scalar or a last-axis vector, a softmax that is not the model's output, a
 `QUANTIZE` between two layers, models with more than one subgraph, input or
 output, and every operator not in the table.
 
@@ -234,10 +242,15 @@ make test PY=.venv/bin/python
   * A broadcast `ADD` (a map plus its own pooled `[1, 1, 1, C]` vector, the
     vector first) and an `ADD` of a constant scalar with a fused ReLU, bit-exact
     with TFLM.
-  * Refusals: dilation, depth multiplier 2 and an unsupported op each raise
-    `ValueError`, and so do a stride or padding along time, a
-    single-frame input and a model that starts with a dense layer when
-    streaming.
+  * A dilated convolution (SAME, through `SPACE_TO_BATCH_ND`), a dilated
+    depthwise one (dilations 2 and 3), a grouped one and a depthwise one with
+    depth multiplier 2, bit-exact with TensorFlow Lite's reference kernels in
+    the `constexpr` and weight-blob builds; the grouped and depth-multiplier
+    ones alone bit-exact with TFLM too. Reading every group's input from the
+    first group's channels fails it.
+  * Refusals: an unsupported op raises `ValueError`, and so do a stride or
+    padding along time, a single-frame input and a model that starts with a
+    dense layer when streaming.
 
 The tests were shown to fail on planted defects: a wrong depthwise weight
 transpose, a swapped SAME padding split in either axis, a logistic table one
