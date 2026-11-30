@@ -383,18 +383,18 @@ O3, 100 MHz:
 
 | Framework | Cycles per 32 ms frame | ms | Share of the 32 ms | Flash | RAM | Bit-exact |
 |---|---:|---:|---:|---:|---:|---|
-| tinymind `step()` +SMLAD | **170,473** | **1.7** | **5.3%** | **71,604** | **4,316** | yes |
-| tinymind `step()` scalar | 348,939 | 3.5 | 10.9% | 68,080 | 4,224 | yes |
-| tinymind `forward()` +SMLAD (whole window) | 2,121,407 | 21.2 | 66.3% | 78,040 | 8,192 | yes |
-| tinymind `forward()` scalar (whole window) | 5,477,628 | 54.8 | 171% | 72,068 | 8,084 | yes |
+| tinymind `step()` +SMLAD | **164,422** | **1.6** | **5.1%** | **71,680** | **4,308** | yes |
+| tinymind `step()` scalar | 343,037 | 3.4 | 10.7% | 67,960 | 4,224 | yes |
+| tinymind `forward()` +SMLAD (whole window) | 2,110,104 | 21.1 | 65.9% | 78,080 | 8,228 | yes |
+| tinymind `forward()` scalar (whole window) | 5,351,521 | 53.5 | 167% | 72,032 | 8,084 | yes |
 | TFLM CMSIS-NN (whole window) | 2,917,973 | 29.2 | 91.2% | 165,920 | 17,984 | yes |
 | TFLM reference (whole window) | 14,480,446 | 144.8 | 453% | 119,512 | 16,292 | yes |
 
-* **Streamed, tinymind takes 17.1 times fewer cycles per frame than TFLM with CMSIS-NN rerunning the
-  window,** and 12.4 times fewer than its own whole-window `forward()`. At 100 MHz that leaves the core
+* **Streamed, tinymind takes 17.7 times fewer cycles per frame than TFLM with CMSIS-NN rerunning the
+  window,** and 12.8 times fewer than its own whole-window `forward()`. At 100 MHz that leaves the core
   idle 95% of each 32 ms frame instead of 9%, and it needs a quarter of TFLM's RAM. The arithmetic per
   output is unchanged, so the outputs are the same.
-* **Over the whole window, tinymind takes 27.3% fewer cycles than CMSIS-NN.** The 1x1 convolutions run
+* **Over the whole window, tinymind takes 27.7% fewer cycles than CMSIS-NN.** The 1x1 convolutions run
   as `QPointwiseConv2DPerChannel` (the code generator emitted them as general convolutions at first,
   30% slower than CMSIS-NN), and the depthwise layers take between a quarter and two thirds of
   CMSIS-NN's cycles.
@@ -404,8 +404,13 @@ O3, 100 MHz:
   multiply-add, most of it per-channel setup. A four-row SMLAD kernel for dense and single-pixel
   pointwise layers (each input word widened once for four weight rows) took those two 1x1 convolutions
   to 46k and 47k, and a separate path for a depthwise layer with one output pixel took the four depthwise layers
-  from 71k cycles to 45k. Together they took a step from 225k cycles to 170k. Those two
-  are still 55% of a step, at 2.8 cycles per multiply-add, history move included.
+  from 71k cycles to 45k. Together they took a step from 225k cycles to 170k. That depthwise path then
+  subtracted the zero point from each input instead of reading every weight a second time to fold it
+  into the bias, and on the DSP extension handles four channels per tap with one word load (SXTAB16
+  widens it, SMLABB and SMLATB multiply each lane by its channel's weight), which took a step to 164k
+  (169k at -O2, from 192k). The two 128-to-128 1x1 convolutions are 57% of a step, at 2.8 cycles per
+  multiply-add, history move included; that is close to what the four-row kernel can do with its
+  weights in flash.
 
 ## Clang (tinymind only)
 
@@ -435,10 +440,10 @@ Every Clang image is bit-exact with the GCC build. Cycles (`infer_med`), Clang 1
 | F411 | tm_mlperf_kws_dsp | 9,002,425 | 10,403,395 | 7,970,167 | 10,300,329 |
 | F411 | tm_mlperf_ic | 88,722,466 | 88,256,142 | 85,326,662 | 88,249,862 |
 | F411 | tm_mlperf_ic_dsp | 27,697,964 | 40,354,619 | 26,373,751 | 38,141,984 |
-| F411 | tm_mlperf_sww | 5,577,496 | 6,106,898 | 5,477,628 | 6,101,244 |
-| F411 | tm_mlperf_sww_dsp | 2,175,387 | 2,718,783 | 2,121,407 | 2,715,278 |
-| F411 | tm_mlperf_sww_stream | 367,283 | 388,795 | 348,939 | 389,306 |
-| F411 | tm_mlperf_sww_stream_dsp | 192,075 | 237,094 | 170,473 | 230,596 |
+| F411 | tm_mlperf_sww | 5,493,848 | 6,103,320 | 5,351,521 | 5,969,636 |
+| F411 | tm_mlperf_sww_dsp | 2,163,792 | 2,710,890 | 2,110,104 | 2,710,324 |
+| F411 | tm_mlperf_sww_stream | 342,283 | 382,954 | 343,037 | 382,205 |
+| F411 | tm_mlperf_sww_stream_dsp | 169,193 | 234,274 | 164,422 | 218,916 |
 | L031 | tm_mlp | 33,010 | 38,907 | 32,644 | 39,339 |
 | L031 | tm_kws | 821,251 | 809,981 | 740,279 | 808,981 |
 | L031 | tm_rf | 2,581 | 2,309 | 2,524 | 2,310 |

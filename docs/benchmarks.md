@@ -151,14 +151,14 @@ MLPerf Tiny v1.3 added a streaming wake word model: 40 log-mel energies per 32 m
 
 | Framework | Cycles | ms | Share of the frame | Flash | RAM |
 |---|---:|---:|---:|---:|---:|
-| **tinymind `step()` +SMLAD** | **170,473** | **1.7** | **5.3%** | **71,604** | **4,316** |
-| tinymind `forward()` +SMLAD, whole window | 2,121,407 | 21.2 | 66.3% | 78,040 | 8,192 |
+| **tinymind `step()` +SMLAD** | **164,422** | **1.6** | **5.1%** | **71,680** | **4,308** |
+| tinymind `forward()` +SMLAD, whole window | 2,110,104 | 21.1 | 65.9% | 78,080 | 8,228 |
 | TFLM CMSIS-NN, whole window | 2,917,973 | 29.2 | 91.2% | 165,920 | 17,984 |
 | TFLM reference, whole window | 14,480,446 | 144.8 | 453% | 119,512 | 16,292 |
 
-- **Streamed, tinymind takes 17.1 times fewer cycles per frame than TFLM with CMSIS-NN rerunning the window**, and a quarter of its RAM. The core is busy 5% of each frame instead of 91%.
-- **Over the whole window, tinymind still takes 27.3% fewer cycles than CMSIS-NN.** That needed one fix: the code generator had emitted the 1×1 convolutions as general convolutions, 30% slower than CMSIS-NN; it now uses the pointwise kernels.
-- **Single-pixel layers:** every layer of a step runs on one frame. A four-row SMLAD kernel for dense and single-pixel pointwise layers, and a separate path for a depthwise layer with one output pixel, took a step from 225k cycles to 170k; the two 128-to-128 1×1 convolutions are still 55% of it, at 2.8 cycles per multiply-add against 2.2 when they sweep 24 pixels.
+- **Streamed, tinymind takes 17.7 times fewer cycles per frame than TFLM with CMSIS-NN rerunning the window**, and a quarter of its RAM. The core is busy 5% of each frame instead of 91%.
+- **Over the whole window, tinymind still takes 27.7% fewer cycles than CMSIS-NN.** That needed one fix: the code generator had emitted the 1×1 convolutions as general convolutions, 30% slower than CMSIS-NN; it now uses the pointwise kernels.
+- **Single-pixel layers:** every layer of a step runs on one frame. A four-row SMLAD kernel for dense and single-pixel pointwise layers, and a separate path for a depthwise layer with one output pixel, took a step from 225k cycles to 170k. That depthwise path then subtracted the zero point from each input instead of reading every weight twice, and on the DSP extension handles four channels per tap from one word load, which took a step to 164k. The two 128-to-128 1×1 convolutions are 57% of it, at 2.8 cycles per multiply-add against 2.2 when they sweep 24 pixels.
 
 Reproduce with `make mlperf-models`, then `make SUITE=mlperf LEVEL=O3 run`; full tables, `-O2` included, are in [`results/REPORT_mlperf.md`](https://github.com/danmcleran/tinymind/blob/master/benchmarks/framework_comparison_f411/results/REPORT_mlperf.md).
 
@@ -255,7 +255,7 @@ Two settings matter. **`-munaligned-access`**: Clang's bare-metal Arm target ass
 | | KWS CNN, +SMLAD | 181,853 | 222,330 | +22.3% |
 | | MLPerf keyword spotting, +SMLAD | 7,970,167 | 10,300,329 | +29.2% |
 | | MLPerf image classification, +SMLAD | 26,373,751 | 38,141,984 | +44.6% |
-| | MLPerf streaming wake word, `step()` +SMLAD | 170,473 | 230,596 | +35.3% |
+| | MLPerf streaming wake word, `step()` +SMLAD | 164,422 | 218,916 | +33.1% |
 | L031 | MLP | 32,644 | 39,339 | +20.5% |
 | | KWS CNN | 740,279 | 808,981 | +9.3% |
 | | Random forest, compile-time inline (uint8) | 845 | 930 | +10.1% |
