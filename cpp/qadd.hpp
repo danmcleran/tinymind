@@ -482,4 +482,68 @@ namespace tinymind {
         }
     };
 
+    /**
+     * QAdd with operand B broadcast: a holds N values, b holds NB, N is a
+     * multiple of NB, and a[i] meets b[i % NB]. NB = 1 is a scalar (an add of
+     * a constant); NB = C over an NHWC map is a per-channel vector. The same
+     * parameters and arithmetic as QAdd per element, so TFLite Micro's
+     * broadcasting int8 ADD, bit for bit: the fast forms when all three
+     * rescalings allow them, else QAdd's reference loop, one block of NB at
+     * a time.
+     */
+    template<
+        typename InAStorage_,
+        typename InBStorage_,
+        typename OutStorage_,
+        std::size_t N_,
+        std::size_t NB_>
+    struct QAddBroadcast
+    {
+        typedef InAStorage_ InAType;
+        typedef InBStorage_ InBType;
+        typedef OutStorage_ OutType;
+
+        static constexpr std::size_t Size = N_;
+        static constexpr std::size_t BroadcastSize = NB_;
+
+        static_assert(NB_ > 0 && N_ % NB_ == 0, "B's size must divide A's.");
+
+        InAType input_a_zero_point;
+        InBType input_b_zero_point;
+        int32_t left_shift;
+        int32_t input_a_multiplier;
+        int32_t input_a_shift;
+        int32_t input_b_multiplier;
+        int32_t input_b_shift;
+        Requantizer<int32_t, OutType> output_requantizer;
+
+        void forward(const InAType* a, const InBType* b, OutType* out) const
+        {
+            detail::FastAddInput<InAType> fastA;
+            detail::FastAddInput<InBType> fastB;
+            detail::FastRequantizer<OutType> fastOut;
+            if (fastA.init(input_a_zero_point, left_shift, input_a_multiplier, input_a_shift) &&
+                fastB.init(input_b_zero_point, left_shift, input_b_multiplier, input_b_shift) &&
+                fastOut.init(output_requantizer))
+            {
+                for (std::size_t base = 0; base < N_; base += NB_)
+                {
+                    for (std::size_t c = 0; c < NB_; ++c)
+                    {
+                        const int32_t sum = fastA.apply(static_cast<int32_t>(a[base + c])) +
+                                            fastB.apply(static_cast<int32_t>(b[c]));
+                        out[base + c] = fastOut.apply(sum);
+                    }
+                }
+                return;
+            }
+            for (std::size_t base = 0; base < N_; base += NB_)
+            {
+                detail::qaddReference(a + base, b, out + base, NB_, input_a_zero_point, input_b_zero_point,
+                                      left_shift, input_a_multiplier, input_a_shift,
+                                      input_b_multiplier, input_b_shift, output_requantizer);
+            }
+        }
+    };
+
 } // namespace tinymind

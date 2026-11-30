@@ -895,6 +895,9 @@ def _emit_layer_16x8(p: list, body: list, layer, nm: str, k: str, src: str, dst:
         body.append(f"        model_detail::{nm}_layer.forward({src}, {dst});\n")
         return 0
     if op == "Add":
+        g = layer.geometry or {}
+        if layer.weight is not None or g.get("BroadcastSize", n) != n:
+            raise ValueError(f"{layer.name}: activation_bits=16 does not cover a broadcast or constant Add")
         ga = int16_grid(layer.input_scale, layer.input_zp)
         gb = int16_grid(layer.input_b_scale, layer.input_b_zp)
         go = int16_grid(layer.output_scale, layer.output_zp)
@@ -1110,10 +1113,20 @@ def _blob_layers(layers, palette_bits: Optional[int] = None, palette_per_channel
             fields.append(BlobField(f"{nm}_requantizer", "rq", 1,
                                     [_rq_tuple(a["output_multiplier"], a["output_shift"], layer.output_zp,
                                                layer.act_min, layer.act_max)]))
-            typedef = f"typedef tinymind::QAdd<int8_t, int8_t, int8_t, @SIZE@> {nm}_type;"
+            g = layer.geometry or {}
+            b = "@SRCB@"
+            if layer.weight is not None:
+                vals = [int(v) for v in np.asarray(layer.weight).reshape(-1)]
+                fields.append(BlobField(f"{nm}_b", "i8v", len(vals), vals))
+                b = f"{P}b"
+            if "BroadcastSize" in g and (g["BroadcastSize"] != g["Size"] or layer.weight is not None):
+                typedef = (f"typedef tinymind::QAddBroadcast<int8_t, int8_t, int8_t, @SIZE@, {g['BroadcastSize']}> "
+                           f"{nm}_type;")
+            else:
+                typedef = f"typedef tinymind::QAdd<int8_t, int8_t, int8_t, @SIZE@> {nm}_type;"
             code = (f"        {{\n            const model_detail::{nm}_type layer = {{{P}a_zp, {P}b_zp, "
                     f"{P}left_shift, {P}a_multiplier, {P}a_shift, {P}b_multiplier, {P}b_shift, "
-                    f"{P}requantizer}};\n            layer.forward(@SRC@, @SRCB@, @DST@);\n        }}\n")
+                    f"{P}requantizer}};\n            layer.forward(@SRC@, {b}, @DST@);\n        }}\n")
         elif op == "Softmax":
             mult, left, diff = softmax_params(layer.input_scale, layer.beta)
             fields.append(BlobField(f"{nm}_multiplier", "i32", 1, int(mult), 0, INT32_MAX))
@@ -1790,12 +1803,21 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
                         f"        }}\n")
         elif layer.op_type == "Add":
             a = qadd_params(layer.input_scale, layer.input_b_scale, layer.output_scale)
-            p.append(f"        typedef tinymind::QAdd<int8_t, int8_t, int8_t, {n}> {nm}_type;\n")
+            nb = g.get("BroadcastSize", n) if g else n
+            if nb != n or layer.weight is not None:
+                # A broadcast or constant operand B (QAddBroadcast).
+                p.append(f"        typedef tinymind::QAddBroadcast<int8_t, int8_t, int8_t, {n}, {nb}> {nm}_type;\n")
+            else:
+                p.append(f"        typedef tinymind::QAdd<int8_t, int8_t, int8_t, {n}> {nm}_type;\n")
             p.append(f"        constexpr {nm}_type {nm}_layer = {{{layer.input_zp}, {layer.input_b_zp}, "
                      f"{a['left_shift']}, {a['input_a_multiplier']}, {a['input_a_shift']}, "
                      f"{a['input_b_multiplier']}, {a['input_b_shift']}, "
                      f"{_rq(a['output_multiplier'], a['output_shift'], layer.output_zp, layer.act_min, layer.act_max)}}};\n")
-            body.append(f"        model_detail::{nm}_layer.forward({src}, {ptr(layer.sources[1], i)}, {dst});\n")
+            b = ptr(layer.sources[1], i) if layer.weight is None else f"model_detail::{nm}_b"
+            if layer.weight is not None:
+                vals = [int(v) for v in layer.weight.reshape(-1)]
+                p.append(f"        constexpr int8_t {nm}_b[{len(vals)}] = {{{', '.join(str(v) for v in vals)}}};\n")
+            body.append(f"        model_detail::{nm}_layer.forward({src}, {b}, {dst});\n")
         elif layer.op_type == "Softmax":
             mult, left, diff = softmax_params(layer.input_scale, layer.beta)
             p.append(f"        typedef tinymind::QSoftmaxFixedPoint1D<1, {n}> {nm}_type;\n")
