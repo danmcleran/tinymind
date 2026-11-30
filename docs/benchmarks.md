@@ -263,6 +263,21 @@ Two settings matter. **`-munaligned-access`**: Clang's bare-metal Arm target ass
 
 **Build tinymind with GCC where you can.** Clang is slower on every network, by 3–45%, and most on the SMLAD builds. Built with Clang, tinymind no longer beats TFLM with CMSIS-NN (built with GCC) on the MLPerf models: 10.3M against 9.6M cycles on keyword spotting and 38.1M against 37.4M on image classification. It still beats it on the two models built for this benchmark (11.9k against 14.0k on the MLP, 222k against 576k on the CNN), and streamed on the wake word model (231k against 2.92M per frame). The main gaps are not yet explained; one visible difference is that Clang calls `Requantizer::apply` out of line where GCC inlines it. The Cortex-M0+ fix in #275 is not applied under Clang, which ran the MLP 7–18% slower with it.
 
+## On an x86 host
+
+The same int8 MLP and KWS CNN also run on the build host: `make host-bench` times tinymind per x86 SIMD backend, and `make host-bench-tflm` times TFLM's x86 Linux library with its reference kernels and with CMSIS-NN, whose portable C paths are what run on x86. Both reproduce the same output hashes, so they are bit-exact on x86 as on the boards. i7-11850H, g++ 13.3, `-O3`, ns per inference:
+
+| Build | MLP | KWS CNN |
+|---|---:|---:|
+| tinymind scalar | 367 | 14,404 |
+| **tinymind AVX2** | 308 | **13,456** |
+| tinymind AVX-512 VNNI | **228** | 14,498 |
+| TFLM CMSIS-NN (portable C) | 870 | 30,285 |
+| TFLM reference | 1,094 | 89,990 |
+
+- **On the CNN, tinymind's scalar build takes 2.1 times fewer ns than TFLM with CMSIS-NN,** and 6.2 times fewer than TFLM's reference kernels. The CNN is mostly a 3×3 single-channel stem whose dot products are too short for vectors, so the x86 backends add little to it.
+- **On the MLP, the gap is 2.4 times scalar to CMSIS-NN.** The model is under 0.4 µs of work for tinymind, so TFLM's fixed cost per `Invoke()` may be a large part of its time; the harness does not separate it. `-O2` rows and the per-layer split are in [the bench README](https://github.com/danmcleran/tinymind/tree/master/benchmarks/framework_comparison_f411#x86-host-timing).
+
 ## What changed since the first run
 
 The first runs (tinymind before #192) exposed four weak spots. All four are fixed, along with five follow-ups. Every int8 output hash is unchanged, so every fix is bit-exact.
