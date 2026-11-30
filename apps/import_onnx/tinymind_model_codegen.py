@@ -861,10 +861,131 @@ def _rows(values, per_row: int, fmt=str) -> str:
     return ",\n            ".join(rows)
 
 
+def _bias_accumulator(layer) -> str:
+    """The accumulator of a native 16x8 weight record: int64 for an int64
+    bias or none (TFLite Micro's default for 16x8), int32 for an int32 bias,
+    which TFLite Micro then accumulates and requantizes in 32 bits."""
+    if layer.bias is not None and str(layer.bias.dtype) == "int32":
+        return "int32_t"
+    return "int64_t"
+
+
+def _emit_layer_16x8_native(p: list, body: list, layer, nm: str, k: str, src: str, dst: str, n: int, ptr) -> int:
+    """One record of a 16x8 model imported as such (activation_bits 16 on
+    the record): its int16 grids, clamps, biases and requantizers are the
+    source's, used as they are. Appends its constants to p and its call to
+    body; returns the int8 weight bytes it reads."""
+    g = layer.geometry
+    op = layer.op_type
+    if op in ("Conv", "DepthwiseConv", "Dense"):
+        acc = _bias_accumulator(layer)
+        bias = f"{k}_Biases" if layer.bias is not None else "nullptr"
+        entries = [_rq(m, sh, 0, layer.act_min, layer.act_max) for m, sh in zip(layer.multipliers, layer.shifts)]
+        types = f"int16_t, int8_t, {acc}, int16_t"
+        per_channel = layer.per_channel or op == "DepthwiseConv"
+        if per_channel:
+            count = g["NumFilters"] if op != "Dense" else g["NumOutputs"]
+            if len(entries) == 1:
+                entries = entries * count
+            p.append(f"        constexpr tinymind::Requantizer<{acc}, int16_t> {nm}_requantizers[{count}] = {{\n"
+                     "            " + _rows(entries, 3) + "\n        };\n")
+        if op == "Dense" and not layer.per_channel:
+            p.append(f"        typedef tinymind::QDense<{types}, {g['NumInputs']}, {g['NumOutputs']}> {nm}_type;\n")
+            p.append(f"        constexpr {nm}_type {nm}_layer = {{{k}_Weights, {bias}, 0, {entries[0]}}};\n")
+            p.append(f"        static_assert({nm}_type::OutputLength == {n}, \"{nm}: output size\");\n")
+        elif op == "DepthwiseConv":
+            dims = (f"{g['InputHeight']}, {g['InputWidth']}, {g['InputChannels']}, {g['KernelHeight']}, "
+                    f"{g['KernelWidth']}, {g['StrideH']}, {g['StrideW']}, "
+                    f"{g['PadTop']}, {g['PadBottom']}, {g['PadLeft']}, {g['PadRight']}")
+            p.append(f"        typedef tinymind::QDepthwiseConv2D<{types}, {dims}> {nm}_type;\n")
+            p.append(f"        constexpr {nm}_type {nm}_layer = {{{k}_Weights, {bias}, 0, {nm}_requantizers}};\n")
+            p.append(f"        static_assert({nm}_type::OutputSize == {n}, \"{nm}: output size\");\n")
+        else:
+            if op == "Conv":
+                dims = (f"{g['InputHeight']}, {g['InputWidth']}, {g['InputChannels']}, {g['KernelHeight']}, "
+                        f"{g['KernelWidth']}, {g['StrideH']}, {g['StrideW']}, {g['NumFilters']}, "
+                        f"{g['PadTop']}, {g['PadBottom']}, {g['PadLeft']}, {g['PadRight']}")
+            else:
+                dims = f"1, 1, {g['NumInputs']}, 1, 1, 1, 1, {g['NumOutputs']}"
+            if per_channel:
+                p.append(f"        typedef tinymind::QConv2DPerChannel<{types}, {dims}> {nm}_type;\n")
+                p.append(f"        constexpr {nm}_type {nm}_layer = {{{k}_Weights, {bias}, 0, {nm}_requantizers}};\n")
+            else:
+                p.append(f"        typedef tinymind::QConv2D<{types}, {dims}> {nm}_type;\n")
+                p.append(f"        constexpr {nm}_type {nm}_layer = {{{k}_Weights, {bias}, 0, {entries[0]}}};\n")
+            p.append(f"        static_assert({nm}_type::OutputSize == {n}, \"{nm}: output size\");\n")
+        body.append(f"        model_detail::{nm}_layer.forward({src}, {dst});\n")
+        return int(layer.weight.size)
+    if op == "MaxPool":
+        p.append(f"        typedef tinymind::QMaxPool2D<int16_t, {g['InputHeight']}, {g['InputWidth']}, "
+                 f"{g['InputChannels']}, {g['KernelHeight']}, {g['KernelWidth']}, {g['StrideH']}, "
+                 f"{g['StrideW']}{_pool_pads(g)}> {nm}_type;\n")
+        p.append(f"        constexpr {nm}_type {nm}_layer = {{}};\n")
+        p.append(f"        static_assert({nm}_type::OutputSize == {n}, \"{nm}: output size\");\n")
+        body.append(f"        model_detail::{nm}_layer.forward({src}, {dst});\n")
+        return 0
+    if op == "AvgPool2D":
+        if g["KernelHeight"] == g["InputHeight"] and g["KernelWidth"] == g["InputWidth"] and not _pool_pads(g):
+            p.append(f"        typedef tinymind::QGlobalAvgPool2D<int16_t, int32_t, {g['InputHeight']}, "
+                     f"{g['InputWidth']}, {g['InputChannels']}> {nm}_type;\n")
+        else:
+            p.append(f"        typedef tinymind::QAvgPool2D<int16_t, int32_t, {g['InputHeight']}, {g['InputWidth']}, "
+                     f"{g['InputChannels']}, {g['KernelHeight']}, {g['KernelWidth']}, {g['StrideH']}, "
+                     f"{g['StrideW']}{_pool_pads(g)}> {nm}_type;\n")
+        p.append(f"        constexpr {nm}_type {nm}_layer = {{{layer.act_min}, {layer.act_max}}};\n")
+        p.append(f"        static_assert({nm}_type::OutputSize == {n}, \"{nm}: output size\");\n")
+        body.append(f"        model_detail::{nm}_layer.forward({src}, {dst});\n")
+        return 0
+    if op == "Mean":
+        area = g["InputHeight"] * g["InputWidth"]
+        ch = g["InputChannels"]
+        p.append(f"        constexpr tinymind::Requantizer<int32_t, int16_t> {nm}_requantizer = "
+                 f"{_rq(layer.multipliers[0], layer.shifts[0], 0, layer.act_min, layer.act_max)};\n")
+        body.append(f"        for (std::size_t c = 0; c < {ch}; ++c)\n        {{\n"
+                    f"            int32_t sum = 0;\n"
+                    f"            for (std::size_t j = 0; j < {area}; ++j)\n            {{\n"
+                    f"                sum += static_cast<int32_t>({src}[j * {ch} + c]);\n"
+                    f"            }}\n"
+                    f"            {dst}[c] = model_detail::{nm}_requantizer.apply(sum);\n"
+                    f"        }}\n")
+        return 0
+    if op == "Add":
+        if layer.weight is not None or (g or {}).get("BroadcastSize", n) != n:
+            raise ValueError(f"{layer.name}: a 16x8 Add of a broadcast or constant operand is not supported")
+        a = qadd_params(layer.input_scale, layer.input_b_scale, layer.output_scale, left_shift=15)
+        p.append(f"        typedef tinymind::QAdd<int16_t, int16_t, int16_t, {n}> {nm}_type;\n")
+        p.append(f"        constexpr {nm}_type {nm}_layer = {{0, 0, 15, "
+                 f"{a['input_a_multiplier']}, {a['input_a_shift']}, "
+                 f"{a['input_b_multiplier']}, {a['input_b_shift']}, "
+                 f"{{{a['output_multiplier']}, {a['output_shift']}, 0, {layer.act_min}, {layer.act_max}}}}};\n")
+        body.append(f"        model_detail::{nm}_layer.forward({src}, {ptr(layer.sources[1])}, {dst});\n")
+        return 0
+    if op in ("Sigmoid", "Tanh"):
+        fn = "qSigmoidInt16" if op == "Sigmoid" else "qTanhInt16"
+        body.append(f"        for (std::size_t j = 0; j < {n}; ++j)\n        {{\n"
+                    f"            {dst}[j] = tinymind::{fn}({src}[j], {layer.multipliers[0]}, {layer.shifts[0]});\n"
+                    f"        }}\n")
+        return 0
+    if op == "Softmax":
+        mult, shift = softmax16_params(layer.input_scale, layer.beta)
+        p.append(f"        typedef tinymind::QSoftmaxInt16<1, {n}, tinymind::QSoftmaxInt16MicroTables> {nm}_type;\n")
+        p.append(f"        constexpr {nm}_type {nm}_layer = {{{mult}, {shift}}};\n")
+        body.append(f"        model_detail::{nm}_layer.forward({src}, {dst});\n")
+        return 0
+    if op == "Relu":
+        body.append(f"        for (std::size_t j = 0; j < {n}; ++j)\n        {{\n"
+                    f"            {dst}[j] = tinymind::qrelu<int16_t>({src}[j], 0);\n"
+                    f"        }}\n")
+        return 0
+    raise ValueError(f"{layer.name}: no 16x8 code generation for {op}")
+
+
 def _emit_layer_16x8(p: list, body: list, layer, nm: str, k: str, src: str, dst: str, n: int, ptr) -> int:
     """One record of a 16x8 model (see emit_model_header's activation_bits).
     Appends its constants to p and its call to body; returns the int8 weight
     bytes it reads."""
+    if layer.activation_bits == 16:
+        return _emit_layer_16x8_native(p, body, layer, nm, k, src, dst, n, ptr)
     g = layer.geometry
     op = layer.op_type
     if op in ("Conv", "DepthwiseConv", "AveragePool", "Dense"):
@@ -1419,7 +1540,17 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
                              "palette_bits excludes activation_bits=16, int4_dense and int4_conv")
     if wide and alignment % elem != 0:
         raise ValueError("int16 activations need an even arena alignment")
-    if wide:
+    native = any(l.activation_bits == 16 for l in layers)
+    if native and not all(l.activation_bits == 16 for l in layers):
+        raise ValueError("a model mixes int8 records with records of a 16x8 model")
+    if native and not wide:
+        raise ValueError("the records are a 16x8 model's (int16 activations); generate them with activation_bits=16")
+    if native:
+        for layer in layers:
+            if layer.op_type not in ("Conv", "DepthwiseConv", "Dense", "MaxPool", "AvgPool2D", "Mean", "Add",
+                                     "Softmax", "Sigmoid", "Tanh", "Relu"):
+                raise ValueError(f"{layer.name}: no 16x8 code generation for {layer.op_type}")
+    elif wide:
         for layer in layers:
             if (layer.op_type in ("AvgPool2D", "Mean") or layer.lut is not None or layer.beta != 1.0
                     or (layer.act_min, layer.act_max) != (-128, 127)):
@@ -1471,7 +1602,10 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
         out_scale, out_zp = out_layer.output_scale, out_layer.output_zp
     first_reader = next(l for l in layers if -1 in l.sources)
     in_scale, in_zp = first_reader.input_scale, first_reader.input_zp
-    if wide:
+    if wide and native:
+        if out_layer.op_type == "Softmax":
+            out_scale, out_zp = SOFTMAX16_OUTPUT_SCALE, 0
+    elif wide:
         in_scale, in_zp = int16_grid(in_scale, in_zp).scale, 0
         if out_layer.op_type == "Softmax":
             out_scale, out_zp = SOFTMAX16_OUTPUT_SCALE, 0
@@ -1555,6 +1689,8 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
         layer = layers[i]
         if layer.op_type == "Softmax":
             return ((SOFTMAX16_OUTPUT_SCALE, 0) if wide else (SOFTMAX_OUTPUT_SCALE, SOFTMAX_OUTPUT_ZERO_POINT))
+        if wide and native:
+            return (layer.output_scale, 0)
         if wide:
             return (int16_grid(layer.output_scale, layer.output_zp).scale, 0)
         return (layer.output_scale, layer.output_zp)

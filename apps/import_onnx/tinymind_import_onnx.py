@@ -199,6 +199,12 @@ class OnnxQuantizedLayer:
                    when the source runtime defines them (TFLite's fixed-point
                    kernels) rather than tinymind's float-built tables.
     beta         : Softmax only: the softmax's beta.
+    activation_bits : 8, or 16 for a record of a 16x8 model whose int16
+                   grids, clamps and int64 (or int32) biases come from the
+                   source (the TFLite importer's), not from widening an int8
+                   record; multipliers / shifts then hold the source runtime's
+                   own parameters (for Sigmoid / Tanh, TFLite Micro's input
+                   multiplier and shift).
     """
 
     op_type: str
@@ -227,6 +233,7 @@ class OnnxQuantizedLayer:
     lut: object = None
     beta: float = 1.0
     inputs: list = field(default_factory=list)   # Concat: (name, scale, zero point) per input
+    activation_bits: int = 8
 
 
 # The weight an average pool's depthwise record gives every tap. With weight
@@ -1263,7 +1270,8 @@ def emit_weights_header(path: str,
         parts.append(_fmt_int_array(f"k{nm}_Weights", layer.weight.reshape(-1).tolist(), "int8_t"))
         parts.append(f"    constexpr bool k{nm}_HasBias = {'true' if layer.bias is not None else 'false'};\n")
         if layer.bias is not None:
-            parts.append(_fmt_int_array(f"k{nm}_Biases", layer.bias.tolist(), "int32_t"))
+            bias_type = "int64_t" if str(getattr(layer.bias, "dtype", "")) == "int64" else "int32_t"
+            parts.append(_fmt_int_array(f"k{nm}_Biases", layer.bias.tolist(), bias_type))
     parts.append(f"}} // namespace {namespace}\n")
     with open(path, "w") as f:
         f.write("".join(parts))

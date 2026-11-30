@@ -94,8 +94,10 @@ def randomize(model, seed):
     return model
 
 
-def convert(model, seed=0, input_spread=1.0, int_io=True, calib=96):
-    """Full-integer int8 conversion with a random representative set."""
+def convert(model, seed=0, input_spread=1.0, int_io=True, calib=96, sixteen=False, int32_bias=False):
+    """Full-integer int8 conversion with a random representative set; with
+    sixteen, TFLite's 16x8 scheme (int16 activations, int8 weights, int64
+    biases, or int32 ones with int32_bias)."""
     randomize(model, seed)
     rng = np.random.default_rng(seed)
     shape = tuple(model.input_shape[1:])
@@ -107,11 +109,24 @@ def convert(model, seed=0, input_spread=1.0, int_io=True, calib=96):
     c = tf.lite.TFLiteConverter.from_keras_model(model)
     c.optimizations = [tf.lite.Optimize.DEFAULT]
     c.representative_dataset = representative
-    c.target_spec.supported_ops = [tf.lite.OpsSet.TFLITE_BUILTINS_INT8]
+    if sixteen:
+        c.target_spec.supported_ops = [tf.lite.OpsSet.EXPERIMENTAL_TFLITE_BUILTINS_ACTIVATIONS_INT16_WEIGHTS_INT8]
+        if int32_bias:
+            c._experimental_full_integer_quantization_bias_type = tf.int32
+    else:
+        c.target_spec.supported_ops = [tf.lite.OpsSet.TFLITE_BUILTINS_INT8]
     if int_io:
-        c.inference_input_type = tf.int8
-        c.inference_output_type = tf.int8
+        c.inference_input_type = tf.int16 if sixteen else tf.int8
+        c.inference_output_type = tf.int16 if sixteen else tf.int8
     return c.convert()
+
+
+def activation_dtype(m):
+    """The numpy type of a model's activations (int8, or int16 for 16x8)."""
+    t = m.tensors[m.inputs[0]]
+    if t.type == fb.FLOAT32:
+        t = m.tensors[m.operators[0].outputs[0]]
+    return np.int16 if t.type == fb.INT16 else np.int8
 
 
 def tflm_run(blob, x):
@@ -126,6 +141,7 @@ def tflm_int8_outputs(blob, q_inputs, float_io):
     dequantized exactly (so QUANTIZE returns it) and the output requantized
     exactly (so DEQUANTIZE is undone)."""
     m = fb.read_tflite(blob)
+    dtype = activation_dtype(m)
     outs = []
     if float_io:
         qi = m.tensors[m.operators[0].outputs[0]]
@@ -137,7 +153,7 @@ def tflm_int8_outputs(blob, q_inputs, float_io):
             outs.append(np.rint(y / np.float32(qo.scales[0])).astype(np.int64).reshape(-1) + qo.zero_points[0])
         else:
             shape = m.tensors[m.inputs[0]].shape
-            outs.append(tflm_run(blob, q.reshape(shape).astype(np.int8)).astype(np.int64).reshape(-1))
+            outs.append(tflm_run(blob, q.reshape(shape).astype(dtype)).astype(np.int64).reshape(-1))
     return np.array(outs)
 
 
@@ -409,11 +425,13 @@ def run_exe(exe, q_inputs):
 
 
 def random_inputs(blob, n, seed):
-    """Uniform int8 inputs and inputs drawn from the calibration's spread."""
+    """Uniform inputs over the activation type and inputs drawn from the
+    calibration's spread."""
     m = fb.read_tflite(blob)
     t = m.tensors[m.inputs[0]]
     if t.type == fb.FLOAT32:
         t = m.tensors[m.operators[0].outputs[0]]
+    info = np.iinfo(activation_dtype(m))
     rng = np.random.default_rng(seed)
     size = int(np.prod(t.shape))
     qs = []
@@ -421,8 +439,8 @@ def random_inputs(blob, n, seed):
         if i % 2:
             q = np.rint(rng.standard_normal(size) / t.scales[0]) + t.zero_points[0]
         else:
-            q = rng.integers(-128, 128, size=size)
-        qs.append(np.clip(q, -128, 127).astype(np.int64))
+            q = rng.integers(info.min, info.max + 1, size=size)
+        qs.append(np.clip(q, info.min, info.max).astype(np.int64))
     return qs
 
 
@@ -1061,6 +1079,173 @@ class MLPerfTinyModels(unittest.TestCase):
         self.assertEqual((sp.frames[-1], sp.frame_size[-1], sp.receptive_frames), (30, 40, 30))
         self.assertEqual(gen_s.weight_bytes, gen_w.weight_bytes)
         self.assertGreater(len(np.unique(want)), 10, name)
+
+
+@unittest.skipUnless(HAVE_STACK and GXX, "needs tensorflow, tflite-micro and g++")
+class SixteenByEight(unittest.TestCase):
+    """16x8 models (int16 activations, int8 weights) compute TFLM's outputs
+    bit for bit, on the same models the int8 tests use."""
+
+    def check(self, model, seed, ops, float_io=False, n=32, int32_bias=False, **kwargs):
+        blob = convert(model, seed=seed, int_io=not float_io, sixteen=True, int32_bias=int32_bias)
+        m = fb.read_tflite(blob)
+        names = [o.op for o in m.operators]
+        for op in ops:
+            self.assertIn(op, names)
+        self.assertTrue(any(t.type == fb.INT16 for t in m.tensors))
+        qs = random_inputs(blob, n, seed)
+        want = tflm_int8_outputs(blob, qs, float_io)
+        with tempfile.TemporaryDirectory() as d:
+            exe, layers, gen = build_model(blob, d, f"w{seed}", **kwargs)
+            got = run_exe(exe, qs)
+        self.assertTrue(all(l.activation_bits == 16 for l in layers))
+        self.assertEqual(got.shape, want.shape)
+        mismatches = int((got != want).sum())
+        self.assertEqual(mismatches, 0, f"{mismatches} of {want.size} outputs differ from TFLM")
+        self.assertGreater(len(np.unique(want)), 2, "outputs are degenerate; the test proves little")
+        bias_type = np.int32 if int32_bias else np.int64
+        for l in layers:
+            if l.weight is not None:
+                self.assertIsNotNone(l.bias, "a weight layer has no bias; the bias path is untested")
+                self.assertEqual(l.bias.dtype, bias_type)
+        return layers, gen
+
+    def test_residual_cnn(self):
+        layers, gen = self.check(residual_cnn(), 21, ["CONV_2D", "DEPTHWISE_CONV_2D", "ADD", "MAX_POOL_2D",
+                                                        "AVERAGE_POOL_2D", "FULLY_CONNECTED", "SOFTMAX"])
+        # The fused RELU clamps at the int16 zero point.
+        self.assertEqual((layers[0].act_min, layers[0].act_max), (0, 32767))
+        self.assertLess(gen.plan.arena_size, gen.plan.unshared_size)
+
+    def test_gap_sigmoid(self):
+        self.check(gap_sigmoid(), 22, ["CONV_2D", "DEPTHWISE_CONV_2D", "MEAN", "FULLY_CONNECTED", "LOGISTIC"])
+
+    def test_mlp_tanh_float_io(self):
+        layers, _ = self.check(mlp_tanh(), 23, ["QUANTIZE", "FULLY_CONNECTED", "TANH", "DEQUANTIZE"],
+                               float_io=True)
+        self.assertEqual([l.op_type for l in layers], ["Dense", "Tanh", "Dense", "Dense"])
+
+    def test_global_avgpool_relu(self):
+        self.check(global_avgpool_relu(), 24, ["CONV_2D", "AVERAGE_POOL_2D", "FULLY_CONNECTED"])
+
+    def test_same_pooling(self):
+        self.check(same_pooling(), 25, ["MAX_POOL_2D", "AVERAGE_POOL_2D"])
+
+    def test_int32_biases(self):
+        # With int32 biases TFLM accumulates and requantizes in 32 bits.
+        self.check(global_avgpool_relu(), 26, ["CONV_2D", "FULLY_CONNECTED"], int32_bias=True)
+        self.check(same_pooling(), 27, ["CONV_2D", "FULLY_CONNECTED"], int32_bias=True)
+        # TFLM reads an int16 depthwise convolution's int32 bias as int64, so
+        # its results are undefined and the importer refuses the model.
+        with self.assertRaisesRegex(ValueError, "reads the int32 bias of an int16 depthwise"):
+            tt.parse_tflite_model(convert(gap_sigmoid(), seed=27, sixteen=True, int32_bias=True))
+
+    def test_clamp_is_emitted(self):
+        blob = convert(mlp_tanh(), seed=28, sixteen=True)
+        qs = random_inputs(blob, 16, 28)
+        want = tflm_int8_outputs(blob, qs, False)
+        lo, hi = int(np.percentile(want, 25)), int(np.percentile(want, 75))
+
+        def narrow(layers):
+            layers[-1].act_min, layers[-1].act_max = lo, hi
+
+        with tempfile.TemporaryDirectory() as d:
+            exe, _, _ = build_model(blob, d, "clamp16", edit=narrow, activation_bits=16)
+            got = run_exe(exe, qs)
+        self.assertTrue(np.array_equal(got, np.clip(want, lo, hi)))
+        self.assertGreater(int((want != np.clip(want, lo, hi)).sum()), 0)
+
+    def test_softmax_uses_tflm_tables(self):
+        # TFLM builds the int16 softmax's reciprocal table in float, two
+        # entries apart from TensorFlow Lite's. Rows on which the two runtimes
+        # disagree must come out as TFLM's.
+        inp = tf.keras.Input(shape=(10,))
+        blob = convert(tf.keras.Model(inp, tf.keras.layers.Softmax()(tf.keras.layers.Dense(10)(inp))), seed=30,
+                       sixteen=True, input_spread=6.0)
+        lite = tf.lite.Interpreter(model_content=blob,
+                                   experimental_op_resolver_type=tf.lite.experimental.OpResolverType.BUILTIN_REF)
+        lite.allocate_tensors()
+        i_d, o_d = lite.get_input_details()[0], lite.get_output_details()[0]
+        micro = tflm_runtime.Interpreter.from_bytes(blob)
+        rng = np.random.default_rng(30)
+        rows, want = [], []
+        for _ in range(20000):
+            x = rng.integers(-32768, 32768, 10).astype(np.int16)
+            micro.set_input(x.reshape(1, 10), 0)
+            micro.invoke()
+            y = np.array(micro.get_output(0)).reshape(-1)
+            lite.set_tensor(i_d["index"], x.reshape(1, 10))
+            lite.invoke()
+            if not np.array_equal(y, lite.get_tensor(o_d["index"]).reshape(-1)):
+                rows.append(x.astype(np.int64))
+                want.append(y.astype(np.int64))
+                if len(rows) == 8:
+                    break
+        self.assertGreater(len(rows), 0, "no row reached the entries the tables disagree on")
+        with tempfile.TemporaryDirectory() as d:
+            exe, _, _ = build_model(blob, d, "softmax16")
+            got = run_exe(exe, rows)
+        self.assertTrue(np.array_equal(got, np.array(want)))
+
+    def test_sigmoid_tanh_params_every_input(self):
+        # The Python mirror of qSigmoidInt16 / qTanhInt16 equals TFLM for
+        # every int16 input, at a general and at a power-of-two scale.
+        for kind, peak in (("sigmoid", 5.0), ("sigmoid", 32767.0 / 4096.0), ("tanh", 3.0),
+                           ("tanh", 32767.0 / 2048.0)):
+            inp = tf.keras.Input(shape=(256,))
+            fn = tf.keras.activations.sigmoid if kind == "sigmoid" else tf.keras.activations.tanh
+            model = tf.keras.Model(inp, tf.keras.layers.Activation(fn)(inp))
+            rng = np.random.default_rng(3)
+
+            def representative():
+                yield [np.full((1, 256), peak, dtype=np.float32)]
+                for _ in range(8):
+                    yield [np.clip(rng.normal(0, peak / 3, (1, 256)), -peak, peak).astype(np.float32)]
+
+            c = tf.lite.TFLiteConverter.from_keras_model(model)
+            c.optimizations = [tf.lite.Optimize.DEFAULT]
+            c.representative_dataset = representative
+            c.target_spec.supported_ops = [tf.lite.OpsSet.EXPERIMENTAL_TFLITE_BUILTINS_ACTIVATIONS_INT16_WEIGHTS_INT8]
+            c.inference_input_type = tf.int16
+            c.inference_output_type = tf.int16
+            blob = c.convert()
+            layers = tt.parse_tflite_model(blob)
+            self.assertEqual(len(layers), 1)
+            mult, shift = layers[0].multipliers[0], layers[0].shifts[0]
+            xs = np.arange(-32768, 32768, dtype=np.int64)
+            want = np.concatenate([tflm_run(blob, xs[k:k + 256].astype(np.int16).reshape(1, 256)).reshape(-1)
+                                   for k in range(0, xs.size, 256)])
+            got = np.array([tt.sigmoid16_reference(int(x), mult, shift, kind == "tanh") for x in xs])
+            self.assertEqual(int((got != want).sum()), 0, f"{kind} at +/-{peak}")
+
+    def test_refusals(self):
+        L = tf.keras.layers
+        x = L.Input((6, 6, 4))
+        cases = [
+            (tf.keras.Model(x, L.Multiply()([L.Conv2D(4, 1)(x), L.Conv2D(4, 1)(x)])), "MUL is not supported in a 16x8"),
+            # Both operands on one grid, so the converter adds no QUANTIZE.
+            (tf.keras.Model(x, L.Concatenate()([x, x])),
+             "CONCATENATION is not supported in a 16x8"),
+            (tf.keras.Model(x, L.Conv2D(4, 3, dilation_rate=2)(x)), "dilated or grouped"),
+            (tf.keras.Model(x, L.Conv2D(4, 3, groups=2)(x)), "dilated or grouped"),
+            (tf.keras.Model(x, L.Conv2DTranspose(4, 3, strides=2)(x)), "TRANSPOSE_CONV is not supported in a 16x8"),
+        ]
+        for model, pattern in cases:
+            with self.assertRaisesRegex(ValueError, pattern):
+                tt.parse_tflite_model(convert(model, sixteen=True))
+        # The int8-only code generation options refuse a 16x8 model's records.
+        blob = convert(mlp_tanh(), seed=29, sixteen=True)
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "m.tflite")
+            with open(path, "wb") as f:
+                f.write(blob)
+            for opts in ({"int4_dense": True}, {"palette_bits": 3}, {"weights_blob": True}, {"streaming": True}):
+                with self.assertRaises(ValueError, msg=str(opts)):
+                    tt.import_tflite_model_with_code(path, os.path.join(d, "w.hpp"), os.path.join(d, "m.hpp"),
+                                                     "m", **opts)
+            layers = tt.import_tflite_model(path, os.path.join(d, "w.hpp"), "m")
+            with self.assertRaisesRegex(ValueError, "activation_bits=16"):
+                tt.cg.emit_model_header(os.path.join(d, "m.hpp"), "m", layers, "w.hpp")
 
 
 @unittest.skipUnless(HAVE_STACK, "needs tensorflow and tflite-micro")

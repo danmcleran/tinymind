@@ -61,7 +61,10 @@
  * the reciprocal of their sum from a 1 / (1 + x) table, both interpolated
  * by qApplyLUT16 (TFLite's LUTLookup), with TFLite's own tables
  * (qsoftmax16_tables.hpp). buildQSoftmaxInt16Params derives its two
- * parameters on the host.
+ * parameters on the host. Its third template parameter picks the tables:
+ * QSoftmaxInt16TFLiteTables (the default) are TensorFlow Lite's, built in
+ * double; QSoftmaxInt16MicroTables are TFLite Micro's, built in float, whose
+ * reciprocal table differs in two entries.
  *
  * Pure integer at runtime; freestanding-safe.
  */
@@ -253,8 +256,44 @@ namespace tinymind {
     };
 
     /**
+     * The tables QSoftmaxInt16 interpolates: TensorFlow Lite's, which its
+     * SoftmaxPrepare builds with LUTPopulateInt16<double>.
+     */
+    struct QSoftmaxInt16TFLiteTables
+    {
+        static const int16_t* exp()
+        {
+            return detail::kQSoftmaxInt16ExpLUT;
+        }
+
+        static const int16_t* reciprocal()
+        {
+            return detail::kQSoftmaxInt16ReciprocalLUT;
+        }
+    };
+
+    /**
+     * TFLite Micro's tables, which it builds with LUTPopulateInt16<float>:
+     * the same exp table, and a reciprocal table two entries apart from
+     * TensorFlow Lite's. The TFLite importer uses these for a 16x8 model.
+     */
+    struct QSoftmaxInt16MicroTables
+    {
+        static const int16_t* exp()
+        {
+            return detail::kQSoftmaxInt16ExpLUT;
+        }
+
+        static const int16_t* reciprocal()
+        {
+            return detail::kQSoftmaxInt16ReciprocalLUTMicro;
+        }
+    };
+
+    /**
      * int16 softmax over Rows rows of Features values, bit-exact with TFLite's
-     * int16 SOFTMAX (reference_ops::SoftmaxInt16). For each row:
+     * int16 SOFTMAX (reference_ops::SoftmaxInt16), or with TFLite Micro's
+     * when Tables is QSoftmaxInt16MicroTables. For each row:
      *
      *   1. max over the row;
      *   2. for each x: d = x - max, rescaled by (input_multiplier,
@@ -277,9 +316,10 @@ namespace tinymind {
      * difference that overflows int32 when shifted left saturates rather
      * than wrapping.
      */
-    template<std::size_t Rows_, std::size_t Features_>
+    template<std::size_t Rows_, std::size_t Features_, typename Tables_ = QSoftmaxInt16TFLiteTables>
     struct QSoftmaxInt16
     {
+        typedef Tables_ Tables;
         typedef int16_t InputType;
         typedef int16_t OutputType;
 
@@ -299,8 +339,8 @@ namespace tinymind {
         {
             const int32_t multiplier = input_multiplier;
             const int32_t shift = input_shift;
-            const int16_t* const expTable = detail::kQSoftmaxInt16ExpLUT;
-            const int16_t* const reciprocalTable = detail::kQSoftmaxInt16ReciprocalLUT;
+            const int16_t* const expTable = Tables_::exp();
+            const int16_t* const reciprocalTable = Tables_::reciprocal();
 
             for (std::size_t r = 0; r < Rows_; ++r)
             {
@@ -376,38 +416,40 @@ namespace tinymind {
          * instead; this one keeps TFLite's spacing, which the softmax tables
          * must match to give TFLite's results.)
          */
-        inline void populateTFLiteLUT16(double input_scale, int32_t input_zero_point, double output_scale,
-                                        int32_t output_zero_point, double (*transform)(double), int16_t* lut)
+        template<typename FloatT>
+        inline void populateTFLiteLUT16(FloatT input_scale, int32_t input_zero_point, FloatT output_scale,
+                                        int32_t output_zero_point, FloatT (*transform)(FloatT), int16_t* lut)
         {
-            const double input_min = input_scale * static_cast<double>(-32768 - input_zero_point);
-            const double input_max = input_scale * static_cast<double>(32767 - input_zero_point);
-            const double output_min = output_scale * static_cast<double>(-32768 - output_zero_point);
-            const double output_max = output_scale * static_cast<double>(32767 - output_zero_point);
+            const FloatT input_min = input_scale * static_cast<FloatT>(-32768 - input_zero_point);
+            const FloatT input_max = input_scale * static_cast<FloatT>(32767 - input_zero_point);
+            const FloatT output_min = output_scale * static_cast<FloatT>(-32768 - output_zero_point);
+            const FloatT output_max = output_scale * static_cast<FloatT>(32767 - output_zero_point);
 
             const int nb_steps = 512;
-            const double step = (input_max - input_min) / nb_steps;
-            const double half_step = step / 2;
-            const double output_scaling_inv = static_cast<double>(32767 - (-32768) + 1) / (output_max - output_min);
-            const double table_min = -32768.0;
-            const double table_max = 32767.0;
+            const FloatT step = (input_max - input_min) / static_cast<FloatT>(nb_steps);
+            const FloatT half_step = step / static_cast<FloatT>(2);
+            const FloatT output_scaling_inv = static_cast<FloatT>(32767 - (-32768) + 1) / (output_max - output_min);
+            const FloatT table_min = static_cast<FloatT>(-32768);
+            const FloatT table_max = static_cast<FloatT>(32767);
+            const FloatT two = static_cast<FloatT>(2);
 
             for (int i = 0; i < nb_steps; ++i)
             {
-                const double val = transform(input_min + i * step);
-                const double val_midpoint = transform(input_min + i * step + half_step);
-                const double val_next = transform(input_min + (i + 1) * step);
+                const FloatT val = transform(input_min + static_cast<FloatT>(i) * step);
+                const FloatT val_midpoint = transform(input_min + static_cast<FloatT>(i) * step + half_step);
+                const FloatT val_next = transform(input_min + static_cast<FloatT>(i + 1) * step);
 
-                const double sample_val = std::round(val * output_scaling_inv);
-                const double midpoint_interp_val =
-                    std::round((val_next * output_scaling_inv + std::round(val * output_scaling_inv)) / 2);
-                const double midpoint_val = std::round(val_midpoint * output_scaling_inv);
-                const double midpoint_err = midpoint_interp_val - midpoint_val;
-                const double bias = std::round(midpoint_err / 2);
+                const FloatT sample_val = std::round(val * output_scaling_inv);
+                const FloatT midpoint_interp_val =
+                    std::round((val_next * output_scaling_inv + std::round(val * output_scaling_inv)) / two);
+                const FloatT midpoint_val = std::round(val_midpoint * output_scaling_inv);
+                const FloatT midpoint_err = midpoint_interp_val - midpoint_val;
+                const FloatT bias = std::round(midpoint_err / two);
 
-                const double v = sample_val - bias;
+                const FloatT v = sample_val - bias;
                 lut[i] = static_cast<int16_t>((v < table_min) ? table_min : ((v > table_max) ? table_max : v));
             }
-            const double last = std::round(transform(input_max) * output_scaling_inv);
+            const FloatT last = std::round(transform(input_max) * output_scaling_inv);
             lut[nb_steps] = static_cast<int16_t>((last < table_min) ? table_min : ((last > table_max) ? table_max : last));
         }
 
@@ -419,6 +461,16 @@ namespace tinymind {
         inline double softmaxReciprocalTransform(double x)
         {
             return 1.0 / (1.0 + x);
+        }
+
+        inline float softmaxExpTransformFloat(float x)
+        {
+            return std::exp(x);
+        }
+
+        inline float softmaxReciprocalTransformFloat(float x)
+        {
+            return 1.0f / (1.0f + x);
         }
 
     } // namespace detail
@@ -435,6 +487,22 @@ namespace tinymind {
         const double range = static_cast<double>(32767 - (-32768));
         detail::populateTFLiteLUT16(10.0 / range, 32767, 2.0 / range, 0, detail::softmaxExpTransform, exp_lut);
         detail::populateTFLiteLUT16(1.0 / range, -32768, 2.0 / range, 0, detail::softmaxReciprocalTransform,
+                                    reciprocal_lut);
+    }
+
+    /**
+     * Build the tables of QSoftmaxInt16MicroTables as TFLite Micro's
+     * softmax preparation does: the same two functions as
+     * buildQSoftmaxInt16LUTs, populated in float. The layer uses the copies
+     * in qsoftmax16_tables.hpp. Being float, the results could depend on the
+     * host's expf and on FMA contraction; on x86-64 with glibc they are the
+     * same with and without contraction, and the unit test checks them.
+     */
+    inline void buildQSoftmaxInt16MicroLUTs(int16_t* exp_lut, int16_t* reciprocal_lut)
+    {
+        const float range = static_cast<float>(32767 - (-32768));
+        detail::populateTFLiteLUT16(10.0f / range, 32767, 2.0f / range, 0, detail::softmaxExpTransformFloat, exp_lut);
+        detail::populateTFLiteLUT16(1.0f / range, -32768, 2.0f / range, 0, detail::softmaxReciprocalTransformFloat,
                                     reciprocal_lut);
     }
 

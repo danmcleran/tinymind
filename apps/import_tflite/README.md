@@ -1,7 +1,8 @@
 # tinymind_import_tflite (TFLite -> tinymind int8)
 
 Importer for int8 TensorFlow Lite models, as `TFLiteConverter` writes them
-with full-integer quantization. It turns a `.tflite` file into the same layer
+with full-integer quantization, and for 16x8 ones (int16 activations, int8
+weights; see [16x8 models](#16x8-models)). It turns a `.tflite` file into the same layer
 records the ONNX importer produces, and `apps/import_onnx/tinymind_model_codegen.py`
 writes two headers from them:
 
@@ -167,8 +168,37 @@ and convolves only one of the blocks, so most of its outputs are wrong.
 tinymind folds the three operators into one dilated convolution and matches
 TensorFlow Lite's reference kernels bit for bit.
 
+## 16x8 models
+
+A model converted with TFLite's 16x8 scheme
+(`EXPERIMENTAL_TFLITE_BUILTINS_ACTIVATIONS_INT16_WEIGHTS_INT8`: int16
+activations with zero point 0, int8 weights, int64 biases) is imported as
+such, and `model.hpp` runs it on int16 activations, bit-exact with TFLM:
+
+| TFLite (int16) | tinymind |
+|---|---|
+| `CONV_2D`, `DEPTHWISE_CONV_2D` (depth multiplier 1), `FULLY_CONNECTED` | the int8 layers with `int16_t` activations, an `int64_t` accumulator and `Requantizer<int64_t, int16_t>` (TFLite's 64-bit `MultiplyByQuantizedMultiplier`) |
+| the same with int32 biases (the converter's `_experimental_full_integer_quantization_bias_type = tf.int32`) | an `int32_t` accumulator and `Requantizer<int32_t, int16_t>`, as TFLM accumulates them; refused for `DEPTHWISE_CONV_2D`, whose TFLM kernel reads its bias as int64 whatever its type |
+| `ADD` (same shapes) | `QAdd<int16_t, ...>` with TFLM's int16 parameters (left shift 15) |
+| `MAX_POOL_2D`, `AVERAGE_POOL_2D` (`VALID` or `SAME`), `MEAN` over H and W | as for int8, on `int16_t` |
+| `LOGISTIC`, `TANH` (output scale 2^-15) | `qSigmoidInt16` / `qTanhInt16`: TFLM's own int16 kernels, a 256-entry sigmoid table interpolated on a rescaled input |
+| `SOFTMAX` (the model's output; output scale 2^-15) | `QSoftmaxInt16<1, N, QSoftmaxInt16MicroTables>`: TFLM builds its reciprocal table in float, which puts two of its 513 entries one step from TensorFlow Lite's |
+| `RELU`, reshapes, `QUANTIZE` / `DEQUANTIZE` at a float boundary | as for int8 |
+
+The weights header holds the int64 (or int32) biases, and `model.hpp` takes
+`int16_t` input, output and arena. A 16x8 model's other operators are refused
+by name (`MUL`, `CONCATENATION`, `HARD_SWISH`, `TRANSPOSE_CONV`, a broadcast
+or constant `ADD`, a dilated or grouped convolution, a depth multiplier above
+1), as are a model that mixes int8 and int16 activations and the code
+generator's int8-only options (`int4_dense`, `int4_conv`, `palette_bits`,
+`weights_blob`, `streaming`). This differs from the ONNX code generator's
+`activation_bits=16`, which widens an int8 model's grids: here the grids,
+clamps and biases are the converter's.
+
+## Refusals
+
 Anything else raises `ValueError` naming the operator and the reason; a layer
-is never skipped. Refused: int16 activations (TFLite's 16x8 models), uint8
+is never skipped. Refused: uint8
 tensors, a weight zero point other than 0, an `ADD` or `MUL` broadcast other than a scalar or a last-axis vector, a softmax that is not the model's output, a
 `QUANTIZE` between two layers, models with more than one subgraph, input or
 output, and every operator not in the table.
@@ -187,7 +217,8 @@ run time (`cpp/qweightblob.hpp`), for weights updated after the firmware
 ships; `--blob-for HASH` writes only the blob of a retrained model for code
 whose `kModelLayoutHash` is `HASH`, and refuses a model of another
 architecture. `--model-version` sets the version in the blob's header.
-`activation_bits=16` is not available for a TFLite model.
+An int8 TFLite model cannot be widened with `activation_bits=16`; convert it
+as a 16x8 model instead.
 
 ## Tests
 
@@ -256,6 +287,19 @@ make test PY=.venv/bin/python
   * Refusals: an unsupported op raises `ValueError`, and so do a stride or
     padding along time, a single-frame input and a model that starts with a
     dense layer when streaming.
+  * 16x8: the residual CNN, the sigmoid model with `MEAN`, the tanh MLP with
+    float I/O, the average-pool model and the SAME-pooling model, converted
+    as 16x8, match TFLM on every output for 32 int16 inputs each (half
+    uniform over int16), and two of them do with int32 biases; the fused ReLU
+    clamps at the int16 zero point, and a hand-narrowed clamp is emitted. The
+    Python mirror of `qSigmoidInt16` / `qTanhInt16` equals TFLM for every
+    int16 input at a general and a power-of-two input scale each. Softmax
+    rows on which TFLM and TensorFlow Lite disagree (their reciprocal tables
+    differ in two entries) come out as TFLM's. The int16 depthwise
+    convolution with an int32 bias, `MUL`, `CONCATENATION`, dilated, grouped
+    and transposed convolutions are refused, and so are the int8-only
+    generator options. Planting a full-range clamp, a wrong `MEAN` shift or
+    TensorFlow Lite's softmax tables fails them.
 
 The tests were shown to fail on planted defects: a wrong depthwise weight
 transpose, a swapped SAME padding split in either axis, a logistic table one
