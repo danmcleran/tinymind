@@ -60,7 +60,10 @@
  * LUTLookup does. buildQLUT16 (host-only) fills one for any function, as
  * TFLite's LUTPopulate<int16_t> does but with its samples on the lookup's
  * knots; buildQSigmoidLUT16 and buildQTanhLUT16 are the two this library's
- * importers use.
+ * importers use. qSigmoidInt16 and qTanhInt16 are TFLite Micro's own int16
+ * LOGISTIC and TANH instead (a 256-entry sigmoid table interpolated on a
+ * rescaled input), which the TFLite importer uses so that a 16x8 model
+ * matches TFLite Micro bit for bit.
  */
 
 namespace tinymind {
@@ -192,6 +195,110 @@ namespace tinymind {
         const int32_t slope = detail::wrapToInt16(static_cast<int32_t>(lut[index + 1]) - base);
         const int32_t delta = (slope * offset + 64) >> 7;
         return static_cast<int16_t>(detail::wrapToInt16(base + delta));
+    }
+
+    /**
+     * Size of the sigmoid table behind qSigmoidInt16 / qTanhInt16.
+     */
+    static constexpr std::size_t kQSigmoidInt16TableSize = 256;
+
+    namespace detail {
+
+        /*
+         * 65536 * sigmoid(i / 24) for i = 0..254, each less half the linear
+         * interpolation's error at its interval's midpoint, and 65535 (the
+         * function's limit, saturated) at i = 255. These are TFLite Micro's
+         * values for its int16 LOGISTIC and TANH; buildQSigmoidInt16Table
+         * regenerates them and the quantization unit test checks every entry.
+         */
+        constexpr uint16_t kQSigmoidInt16Table[kQSigmoidInt16TableSize] = {
+            32768, 33451, 34133, 34813, 35493, 36169, 36843, 37513, 38180, 38841, 39498, 40149,
+            40794, 41432, 42064, 42688, 43304, 43912, 44511, 45102, 45683, 46255, 46817, 47369,
+            47911, 48443, 48964, 49475, 49975, 50464, 50942, 51409, 51865, 52311, 52745, 53169,
+            53581, 53983, 54374, 54755, 55125, 55485, 55834, 56174, 56503, 56823, 57133, 57433,
+            57724, 58007, 58280, 58544, 58800, 59048, 59288, 59519, 59743, 59959, 60168, 60370,
+            60565, 60753, 60935, 61110, 61279, 61441, 61599, 61750, 61896, 62036, 62172, 62302,
+            62428, 62549, 62666, 62778, 62886, 62990, 63090, 63186, 63279, 63368, 63454, 63536,
+            63615, 63691, 63765, 63835, 63903, 63968, 64030, 64090, 64148, 64204, 64257, 64308,
+            64357, 64405, 64450, 64494, 64536, 64576, 64614, 64652, 64687, 64721, 64754, 64786,
+            64816, 64845, 64873, 64900, 64926, 64950, 64974, 64997, 65019, 65039, 65060, 65079,
+            65097, 65115, 65132, 65149, 65164, 65179, 65194, 65208, 65221, 65234, 65246, 65258,
+            65269, 65280, 65291, 65301, 65310, 65319, 65328, 65337, 65345, 65352, 65360, 65367,
+            65374, 65381, 65387, 65393, 65399, 65404, 65410, 65415, 65420, 65425, 65429, 65433,
+            65438, 65442, 65445, 65449, 65453, 65456, 65459, 65462, 65465, 65468, 65471, 65474,
+            65476, 65479, 65481, 65483, 65485, 65488, 65489, 65491, 65493, 65495, 65497, 65498,
+            65500, 65501, 65503, 65504, 65505, 65507, 65508, 65509, 65510, 65511, 65512, 65513,
+            65514, 65515, 65516, 65517, 65517, 65518, 65519, 65520, 65520, 65521, 65522, 65522,
+            65523, 65523, 65524, 65524, 65525, 65525, 65526, 65526, 65526, 65527, 65527, 65528,
+            65528, 65528, 65529, 65529, 65529, 65529, 65530, 65530, 65530, 65530, 65531, 65531,
+            65531, 65531, 65531, 65532, 65532, 65532, 65532, 65532, 65532, 65533, 65533, 65533,
+            65533, 65533, 65533, 65533, 65533, 65534, 65534, 65534, 65534, 65534, 65534, 65534,
+            65534, 65534, 65534, 65535
+        };
+
+        // x * multiplier, rounded half up and shifted right by shift (0..30),
+        // as TFLite Micro rescales an int16 LOGISTIC / TANH input. The
+        // product of an int16 and a multiplier below 2^15 fits int32. The
+        // shift of a negative value is a floor, written without relying on
+        // an arithmetic right shift of a signed integer.
+        inline int32_t sigmoidInt16Input(int16_t x, int32_t multiplier, int32_t shift)
+        {
+            const int32_t round = (shift > 0) ? (static_cast<int32_t>(1) << (shift - 1)) : 0;
+            const int32_t v = static_cast<int32_t>(x) * multiplier + round;
+            return (v >= 0) ? (v >> shift) : -((-v - 1) >> shift) - 1;
+        }
+
+    } // namespace detail
+
+    /**
+     * int16 sigmoid, bit-exact with TFLite Micro's int16 LOGISTIC
+     * (reference_integer_ops::Logistic): input zero point 0, output scale
+     * 2^-15 and zero point 0. The input is rescaled by (multiplier, shift)
+     * so that 2^9 steps are 1/24 (TFLite Micro's 3 * 4096 scaling), its
+     * magnitude interpolated in kQSigmoidInt16Table with the low 9 bits,
+     * and the sign folded back in. multiplier (1..32767) and shift (0..30)
+     * come from buildQSigmoidInt16Params; a power-of-two input scale takes
+     * the exact form TFLite Micro takes for it.
+     */
+    inline int16_t qSigmoidInt16(int16_t x, int32_t multiplier, int32_t shift)
+    {
+        const int32_t in = detail::sigmoidInt16Input(x, multiplier, shift);
+        const uint32_t magnitude = (in >= 0) ? static_cast<uint32_t>(in) : static_cast<uint32_t>(-in);
+        const uint32_t index = magnitude >> 9;
+        uint32_t result = static_cast<uint32_t>(0x7FFF) << 10;
+        if (index < 255u)
+        {
+            const uint32_t a = detail::kQSigmoidInt16Table[index];
+            const uint32_t b = detail::kQSigmoidInt16Table[index + 1u];
+            result = (a << 9) + (magnitude & 0x1FFu) * (b - a);
+        }
+        result = (in >= 0) ? (result + (1u << 9)) : ((1u << 25) - result + (1u << 9) - 1u);
+        return static_cast<int16_t>(result >> 10);
+    }
+
+    /**
+     * int16 tanh, bit-exact with TFLite Micro's int16 TANH
+     * (reference_integer_ops::Tanh), from the same table as qSigmoidInt16
+     * through tanh(x) = 2 sigmoid(2x) - 1: input zero point 0, output scale
+     * 2^-15 and zero point 0, (multiplier, shift) from buildQTanhInt16Params.
+     */
+    inline int16_t qTanhInt16(int16_t x, int32_t multiplier, int32_t shift)
+    {
+        const int32_t in = detail::sigmoidInt16Input(x, multiplier, shift);
+        const uint32_t magnitude = (in >= 0) ? static_cast<uint32_t>(in) : static_cast<uint32_t>(-in);
+        const uint32_t index = magnitude >> 8;
+        int32_t result = static_cast<int32_t>(static_cast<uint32_t>(0xFFFF) << 8);
+        if (index < 255u)
+        {
+            const uint32_t a = detail::kQSigmoidInt16Table[index];
+            const uint32_t b = detail::kQSigmoidInt16Table[index + 1u];
+            result = static_cast<int32_t>((a << 8) + (magnitude & 0xFFu) * (b - a));
+        }
+        // result is at most 0xFFFF << 8, so both forms stay inside int32.
+        result = (in >= 0) ? (result - (1 << 23) + (1 << 7)) : (-result + (1 << 23) + (1 << 7) - 1);
+        // A floor shift by 8: the negative branch can go below zero.
+        const int32_t shifted = (result >= 0) ? (result >> 8) : -((-result - 1) >> 8) - 1;
+        return static_cast<int16_t>(shifted);
     }
 
     /**
@@ -410,6 +517,86 @@ namespace tinymind {
                                 int16_t* lut_out)
     {
         buildQLUT16(input_scale, input_zero_point, output_scale, detail::tanhTransform, lut_out);
+    }
+
+    /**
+     * Regenerate kQSigmoidInt16Table: entry i (i < 255) is 65536 *
+     * sigmoid(i / 24) less half the linear interpolation's error at the
+     * midpoint of [i, i + 1], rounded half up; entry 255 is 65535.
+     * table_out must hold kQSigmoidInt16TableSize entries.
+     */
+    inline void buildQSigmoidInt16Table(uint16_t* table_out)
+    {
+        const double step = 1.0 / 24.0;
+        for (std::size_t i = 0; i + 1 < kQSigmoidInt16TableSize; ++i)
+        {
+            const double x = static_cast<double>(i) * step;
+            const double at = 65536.0 * detail::logisticTransform(x);
+            const double next = 65536.0 * detail::logisticTransform(x + step);
+            const double mid = 65536.0 * detail::logisticTransform(x + step / 2.0);
+            const double v = std::floor(at - ((at + next) / 2.0 - mid) / 2.0 + 0.5);
+            table_out[i] = static_cast<uint16_t>((v > 65535.0) ? 65535.0 : v);
+        }
+        table_out[kQSigmoidInt16TableSize - 1] = 65535u;
+    }
+
+    namespace detail {
+
+        // TFLite's CheckedLog2: log2(x) rounded, and whether x is within
+        // 1e-3 of that power of two in the log domain (in float, as there).
+        inline bool checkedLog2(float x, int32_t& log2_rounded)
+        {
+            const float x_log2 = std::log(x) * (1.0f / std::log(2.0f));
+            const float rounded = std::round(x_log2);
+            log2_rounded = static_cast<int32_t>(rounded);
+            return std::fabs(x_log2 - rounded) < 1e-3f;
+        }
+
+        // TFLite Micro's int16 LOGISTIC / TANH preparation: a power-of-two
+        // input scale whose shift lands in [0, max_pot_shift] keeps the exact
+        // multiplier 3 << shift; any other scale gets the multiplier that
+        // takes it to 1 / (3 * 4096), doubled until it exceeds 32767 / 2.
+        inline void sigmoidInt16Params(float input_scale, int32_t max_pot_shift, int32_t& multiplier,
+                                       int32_t& shift)
+        {
+            int32_t log2_rounded = 0;
+            const bool pot = checkedLog2(input_scale, log2_rounded);
+            const int32_t pot_shift = (15 - 3) + log2_rounded;
+            if (pot && pot_shift >= 0 && pot_shift <= max_pot_shift)
+            {
+                multiplier = static_cast<int32_t>(3) << pot_shift;
+                shift = 0;
+                return;
+            }
+            double m = static_cast<double>(input_scale) * 4096.0 * 3.0;
+            shift = 0;
+            while (m <= 32767.0 / 2.0 && shift <= 30)
+            {
+                ++shift;
+                m *= 2.0;
+            }
+            multiplier = static_cast<int32_t>(m);
+        }
+
+    } // namespace detail
+
+    /**
+     * qSigmoidInt16's (multiplier, shift) for an int16 input of scale
+     * input_scale (zero point 0), as TFLite Micro prepares its int16
+     * LOGISTIC. Pass the tensor's float32 scale.
+     */
+    inline void buildQSigmoidInt16Params(float input_scale, int32_t& multiplier, int32_t& shift)
+    {
+        detail::sigmoidInt16Params(input_scale, 0, multiplier, shift);
+    }
+
+    /**
+     * qTanhInt16's (multiplier, shift) for an int16 input of scale
+     * input_scale (zero point 0), as TFLite Micro prepares its int16 TANH.
+     */
+    inline void buildQTanhInt16Params(float input_scale, int32_t& multiplier, int32_t& shift)
+    {
+        detail::sigmoidInt16Params(input_scale, 1, multiplier, shift);
     }
 
 } // namespace tinymind
