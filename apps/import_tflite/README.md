@@ -193,7 +193,7 @@ for (std::size_t k = 0; k < detections.count; ++k)
 ```
 
 The anchors and the `0.5 * exp(h / h_scale)` tables are constants in
-`model.hpp`, and the post-processing step's working memory (25 bytes per
+`model.hpp`, and the post-processing step's working memory (29 bytes per
 anchor) is planned into the arena, where it reuses the trunk's dead
 activations. The importer refuses `max_classes_per_detection` above 1 in the
 fast form (TFLite Micro writes the second class at the wrong output offset),

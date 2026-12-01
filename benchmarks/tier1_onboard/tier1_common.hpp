@@ -27,6 +27,7 @@
 #include "tinymind_platform.hpp"
 #include "qmel.hpp"
 #include "qanomaly.hpp"
+#include "qdetection.hpp"
 
 // The generated digits models: int8, int4 weights, palettized weights, and 16x8.
 #include "model.hpp"
@@ -285,6 +286,88 @@ inline void hashFeatures(const Mel& mel, const Mfcc& mfcc, const KMeans& km, con
         h[2] = fnv(h[2], &k, 1);
         h[3] = fnv(h[3], &g, 1);
     }
+}
+
+// Detection post-processing (QDetectionPostProcess). A small detector both
+// boards hold, 8 x 8 cells x 3 anchors with 3 classes plus background, in
+// the fast and the regular form; and SSD MobileNet v1's shape (F411 only):
+// 1,917 anchors over six feature maps, 90 classes plus background, the TF
+// Object Detection API's export settings (score threshold 1e-8, so every
+// anchor is a candidate; IoU 0.6; 10 detections).
+constexpr size_t kDetSets = 4;            // inputs per detection workload
+constexpr size_t kDetSmallBoxes = 192;
+constexpr size_t kDetSmallScores = 4;     // background + 3 classes
+constexpr size_t kDetSsdBoxes = 1917;
+constexpr size_t kDetSsdScores = 91;      // background + 90 classes
+constexpr size_t kDetSsdSets = 2;
+constexpr float kDetBoxScale = 0.06f;
+constexpr int32_t kDetBoxZeroPoint = 3;
+constexpr float kDetScoreScale = 1.0f / 256.0f;   // a sigmoid's int8 grid
+constexpr int32_t kDetScoreZeroPoint = -128;
+constexpr float kDetSmallScoreThreshold = 0.5f;
+constexpr float kDetSsdScoreThreshold = 1e-8f;
+constexpr float kDetIouThreshold = 0.6f;
+typedef tinymind::QDetectionPostProcess<kDetSmallBoxes, kDetSmallScores, 3, 10, false> DetFast;
+typedef tinymind::QDetectionPostProcess<kDetSmallBoxes, kDetSmallScores, 3, 10, true, 10> DetRegular;
+typedef tinymind::QDetectionPostProcess<kDetSsdBoxes, kDetSsdScores, 90, 10, false> DetSsd;
+
+// center: dequantized y / 10 (y_scale = x_scale = 10); halfSize: 0.5 *
+// exp(dequantized h / 5) (h_scale = w_scale = 5).
+template<typename Post>
+Post makeDetPost(const float* anchors, const double* center, const double* halfSize, int32_t scoreThresholdQ)
+{
+    Post post = {{center, center, halfSize, halfSize, anchors, kDetScoreScale, kDetScoreZeroPoint, scoreThresholdQ,
+                  kDetIouThreshold}};
+    return post;
+}
+
+// An SSD-like frame: small box offsets; a confident background and low
+// class scores everywhere, except `objects` runs of 13 neighbouring anchors
+// that each score one class high, so that suppression has work to do.
+inline void makeDetectionInput(int8_t* boxes, int8_t* scores, size_t n, size_t width, size_t objects, uint32_t seed)
+{
+    uint32_t st = seed * 2654435761u + 1u;
+    for (size_t i = 0; i < n * 4; ++i)
+    {
+        boxes[i] = static_cast<int8_t>(static_cast<int32_t>((lcg(st) >> 24) % 41u) - 20);
+    }
+    for (size_t i = 0; i < n; ++i)
+    {
+        scores[i * width] = static_cast<int8_t>(100 + static_cast<int32_t>((lcg(st) >> 24) % 27u));
+        for (size_t c = 1; c < width; ++c)
+        {
+            scores[i * width + c] = static_cast<int8_t>(-128 + static_cast<int32_t>((lcg(st) >> 24) % 24u));
+        }
+    }
+    for (size_t o = 0; o < objects; ++o)
+    {
+        const size_t a = (lcg(st) >> 8) % n;
+        const size_t c = 1u + (lcg(st) >> 8) % (width - 1u);
+        for (size_t k = (a > 6u) ? a - 6u : 0u; k <= a + 6u && k < n; ++k)
+        {
+            scores[k * width + c] = static_cast<int8_t>(40 + static_cast<int32_t>((lcg(st) >> 24) % 87u));
+        }
+    }
+}
+
+template<typename Post>
+uint32_t hashDetections(uint32_t h, const typename Post::OutputType& out)
+{
+    const uint32_t count = static_cast<uint32_t>(out.count);
+    h = fnv(h, &count, 1);
+    for (size_t k = 0; k < Post::MaxDetections; ++k)
+    {
+        uint32_t bits[6];
+        const float values[5] = {out.boxes[k].ymin, out.boxes[k].xmin, out.boxes[k].ymax, out.boxes[k].xmax,
+                                 out.scores[k]};
+        for (size_t v = 0; v < 5; ++v)
+        {
+            __builtin_memcpy(&bits[v], &values[v], sizeof(uint32_t));
+        }
+        bits[5] = static_cast<uint32_t>(out.classes[k]);
+        h = fnv(h, bits, 6);
+    }
+    return h;
 }
 
 } // namespace t1

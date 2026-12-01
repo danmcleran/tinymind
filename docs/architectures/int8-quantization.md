@@ -246,15 +246,18 @@ An SSD-style detector ends in two int8 heads, box encodings (y, x, h, w relative
 ```cpp
 typedef tinymind::QDetectionPostProcess<NumAnchors, NumClasses + 1, NumClasses,
                                         10, /*RegularNms*/ false> Post;
-static double halfSize[256];   // host: buildQDetectionHalfSizeTable(boxScale, boxZp, 5.0f, halfSize)
-const Post post = {{boxScale, boxZp, 10.0f, 10.0f, halfSize, halfSize, anchors,
+// Host: buildQDetectionCenterTable(boxScale, boxZp, 10.0f, center) (y_scale = x_scale = 10)
+// and buildQDetectionHalfSizeTable(boxScale, boxZp, 5.0f, halfSize) (h_scale = w_scale = 5).
+static double center[256];
+static double halfSize[256];
+const Post post = {{center, center, halfSize, halfSize, anchors,
                     scoreScale, scoreZp, scoreThresholdQ, 0.6f}};
-static Post::Scratch scratch;   // 25 bytes per anchor
+static Post::Scratch scratch;   // 29 bytes per anchor
 Post::OutputType detections;    // boxes, classes, scores, count
 post.forward(boxHead, scoreHead, detections, scratch);
 ```
 
-- **Decoding** follows TFLite Micro's arithmetic: `ycenter = y / y_scale * anchor_h + anchor_y` in double, rounded to float, and `half_h = 0.5 * exp(h / h_scale) * anchor_h`, with `0.5 * exp(...)` read from a 256-entry table indexed by the int8 encoding. The table is built on the host, so the target needs no `<cmath>`. A box is decoded the first time suppression or the output needs it.
+- **Decoding** follows TFLite Micro's arithmetic: `ycenter = y / y_scale * anchor_h + anchor_y` in double, rounded to float, and `half_h = 0.5 * exp(h / h_scale) * anchor_h`. `y / y_scale` and `0.5 * exp(...)` are read from 256-entry tables indexed by the int8 encoding, built on the host with the same double arithmetic, so a decode is four double multiplies and two double adds and the target needs no `<cmath>`. A box is decoded the first time suppression or the output needs it, and its area is computed then, once.
 - **Scores stay int8.** Dequantizing is strictly increasing, so thresholding, sorting and suppression compare int8 values. `qDetectionScoreThreshold` turns the float threshold into the smallest int8 score kept, ties in int8 are ties in float, and the sort is a stable counting sort over the 256 values, which keeps TFLite Micro's tie order (anchor order). Only reported scores are dequantized.
 - **Fast and regular NMS.** The fast form suppresses over each anchor's best class (the first of equal ones); the regular form suppresses each class on its own (at most `DetectionsPerClass`) and keeps the `MaxDetections` best, ties in the order they were found.
 - **Validity.** TFLite Micro fails the operator if any decoded box is empty. `qDetectionBoxesAlwaysValid` checks on the host that no int8 encoding can produce one for any anchor, so `forward()` does not repeat the check.
@@ -262,7 +265,15 @@ post.forward(boxHead, scoreHead, detections, scratch);
 
 The TFLite importer maps the `TFLite_Detection_PostProcess` operator at the end of an int8 detector onto this layer: the generated `forward(input, detections, arena)` fills a `ModelDetections`, with the anchors and tables as constants and the scratch planned into the arena, where it reuses the trunk's dead activations (see the [importer README](https://github.com/danmcleran/tinymind/tree/master/apps/import_tflite#detection-models)).
 
-The unit tests compare every count, box, class and score with TFLite Micro's on 40 input sets over ten configurations: both forms, with and without a background column, a box stride of 6, a per-class limit, coarse score grids with many ties, identical boxes at an IoU threshold of 1, and scores on the threshold. Swapping the tie order, suppressing at an IoU equal to the threshold, moving the threshold by one step, taking the last of equal classes or decoding in float each fails them.
+On the board (`benchmarks/tier1_onboard`, `IMG=detect`, cycles per call at `-O3`):
+
+| | Cortex-M4 (F411, 100 MHz) | Cortex-M0+ (L031, 32 MHz) | Scratch |
+|---|---:|---:|---:|
+| 192 anchors x 3 classes, fast NMS | 75,411 (0.75 ms) | 616,184 (19.3 ms) | 6,632 B |
+| 192 anchors x 3 classes, regular NMS | 88,855 (0.89 ms) | 700,163 (21.9 ms) | 6,180 B |
+| 1,917 anchors x 90 classes (SSD MobileNet v1), fast NMS, every anchor a candidate | 3,663,992 (36.6 ms) | | 56,656 B |
+
+The unit tests compare every count, box, class and score with TFLite Micro's on 44 input sets over eleven configurations: both forms, with and without a background column, a box stride of 6, a per-class limit, coarse score grids with many ties, identical boxes at an IoU threshold of 1, scores on the threshold, and four different y, x, h and w scales. Swapping the tie order, suppressing at an IoU equal to the threshold, moving the threshold by one step, taking the last of equal classes, decoding in float, reading a center table for the wrong coordinate, giving both boxes of a pair the same area or dropping one of the class scan's running maxima each fails them.
 
 ## A Minimal int8 Pipeline
 

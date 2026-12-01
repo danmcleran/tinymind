@@ -74,6 +74,10 @@ CASES = (
      "near", 4),
     ("RegularNearThreshold", 64, 2, True, 4, 64, True, 100, 0.5, 0.5, (0.05, 0), (0.25, -2), 10.0, 5.0,
      "near", 4),
+    # y_scale, x_scale, h_scale and w_scale all different, so that a table
+    # read for the wrong coordinate changes the boxes.
+    ("RegularAsymmetric", 48, 3, True, 4, 20, True, 8, 0.3, 0.5, (0.05, 0), (1 / 256, -128), (8.0, 12.0),
+     (4.0, 6.0), "grid", 4),
 )
 
 
@@ -177,10 +181,12 @@ def main(path):
     for (name, n, c, background, stride, max_det, regular, per_class, score_thr, iou_thr, box_q, cls_q,
          yx_scale, hw_scale, layout, sets) in CASES:
         cb = c + (1 if background else 0)
+        ys, xs = yx_scale if isinstance(yx_scale, tuple) else (yx_scale, yx_scale)
+        hs, ws = hw_scale if isinstance(hw_scale, tuple) else (hw_scale, hw_scale)
         anchors = make_anchors(n, layout, rng)
         opts = dict(max_detections=max_det, max_classes_per_detection=1, detections_per_class=per_class,
                     use_regular_nms=regular, nms_score_threshold=float(score_thr), nms_iou_threshold=float(iou_thr),
-                    num_classes=c, y_scale=yx_scale, x_scale=yx_scale, h_scale=hw_scale, w_scale=hw_scale)
+                    num_classes=c, y_scale=ys, x_scale=xs, h_scale=hs, w_scale=ws)
         blob = build(n, cb, stride, anchors, box_q, cls_q, opts, max_det)
         it = runtime.Interpreter.from_bytes(blob, arena_size=1 << 20)
         boxes_in, scores_in, boxes_out, classes_out, scores_out, counts = [], [], [], [], [], []
@@ -220,8 +226,8 @@ def main(path):
         out.append(f"    constexpr int32_t {p}ScoreZeroPoint = {cls_q[1]};")
         out.append(f"    constexpr uint32_t {p}ScoreThresholdBits = {hexu(bits([score_thr])[0])};")
         out.append(f"    constexpr uint32_t {p}IouThresholdBits = {hexu(bits([iou_thr])[0])};")
-        out.append(f"    constexpr uint32_t {p}YxScaleBits = {hexu(bits([yx_scale])[0])};")
-        out.append(f"    constexpr uint32_t {p}HwScaleBits = {hexu(bits([hw_scale])[0])};")
+        for key, value in (("Y", ys), ("X", xs), ("H", hs), ("W", ws)):
+            out.append(f"    constexpr uint32_t {p}{key}ScaleBits = {hexu(bits([value])[0])};")
         array(out, "uint32_t", f"{p}AnchorBits", bits(anchors), hexu)
         array(out, "int8_t", f"{p}BoxEncodings", np.stack(boxes_in), str)
         array(out, "int8_t", f"{p}ClassScores", np.stack(scores_in), str)

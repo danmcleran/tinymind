@@ -1,0 +1,11 @@
+img=detect board=f411 level=O2 dsp=0 compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
+size  419256	      4	  57148	 476408	  744f8	build/f411/O2/detect.elf
+# begin bench
+work=detect_fast_192x3 med=77260 min=52552 max=80406 stack=376 match=1 
+detections=40 scratch=6632 
+work=detect_regular_192x3 med=88018 min=70826 max=88726 stack=376 match=1 
+detections=40 scratch=6180 
+work=detect_ssd_1917x90 med=3742139 min=3742139 max=3758568 stack=376 match=1 
+detections=20 scratch=56656 
+stack_baseline=176 static_ram=57148 
+# end bench

@@ -42,10 +42,13 @@
  *
  *  - a box is decoded as TFLite Micro decodes it, in double and rounded to
  *    float: ycenter = y / y_scale * anchor_h + anchor_y, half_h = 0.5 *
- *    exp(h / h_scale) * anchor_h, and the same along x. exp is read from a
- *    256-entry table indexed by the int8 encoding, which the host builds
- *    (buildQDetectionHalfSizeTable), so the target needs no <cmath> and gets
- *    the host's exp, which is what the importer's tests compare against;
+ *    exp(h / h_scale) * anchor_h, and the same along x. The quotient
+ *    y / y_scale and 0.5 * exp(h / h_scale) each take one of 256 values, one
+ *    per int8 encoding, so they are read from tables the host builds
+ *    (buildQDetectionCenterTable, buildQDetectionHalfSizeTable) with the
+ *    same double arithmetic: a decode is four double multiplies and two
+ *    double adds, the target needs no <cmath>, and exp is the host's, which
+ *    is what the importer's tests compare against;
  *  - a score is compared, sorted and suppressed as its int8 value, because
  *    dequantizing it is strictly increasing: the score threshold becomes the
  *    smallest int8 score it keeps (qDetectionScoreThreshold), and scores tied
@@ -61,7 +64,10 @@
  *
  * Differences from TFLite Micro's kernel, none of which changes a result:
  *
- *  - boxes are decoded on first use, not all at once;
+ *  - boxes are decoded on first use, not all at once, and each box's area is
+ *    computed once (TFLite Micro recomputes it for every pair, with the same
+ *    float result); a pair of boxes that do not overlap has IoU 0 without a
+ *    division, which is what TFLite Micro's division gives;
  *  - TFLite Micro fails the operator when any decoded box is empty
  *    (ymin >= ymax or xmin >= xmax). With int8 encodings the set of boxes is
  *    finite, and qDetectionBoxesAlwaysValid checks on the host that no
@@ -77,9 +83,9 @@
  * product in a volatile before it is added, so that FMA contraction cannot
  * fuse a product and a sum into one rounding.
  *
- * Memory: forward() works in a caller-provided Scratch of 25 bytes per anchor,
+ * Memory: forward() works in a caller-provided Scratch of 29 bytes per anchor,
  * 512 bytes of sort counts and 5 bytes per accumulator slot (MaxDetections plus
- * min(NumBoxes, DetectionsPerClass)): 49 KB for SSD MobileNet's 1,917 anchors.
+ * min(NumBoxes, DetectionsPerClass)): 57 KB for SSD MobileNet's 1,917 anchors.
  * TFLite Micro's kernel reads float copies of both heads and keeps another
  * float copy of every class score (4 bytes per anchor and class). No heap.
  */
@@ -115,12 +121,11 @@ namespace tinymind {
      */
     struct QDetectionParams
     {
-        float boxScale;              // box encodings' int8 grid
-        int32_t boxZeroPoint;
-        float yScale;                // TFLite's y_scale, x_scale
-        float xScale;
-        const double* hHalfSizeTable;  // 256 entries, int8 + 128: 0.5 * exp(h / h_scale)
-        const double* wHalfSizeTable;  // the same for w / w_scale
+        // Box-encoding tables, 256 entries each, indexed by the int8 value + 128.
+        const double* yCenterTable;    // dequantized y / y_scale (TFLite's y_scale)
+        const double* xCenterTable;    // dequantized x / x_scale
+        const double* hHalfSizeTable;  // 0.5 * exp(dequantized h / h_scale)
+        const double* wHalfSizeTable;  // 0.5 * exp(dequantized w / w_scale)
         const float* anchors;        // NumBoxes rows of (y, x, h, w)
         float scoreScale;            // class scores' int8 grid
         int32_t scoreZeroPoint;
@@ -130,32 +135,46 @@ namespace tinymind {
 
     namespace detail {
         /**
-         * Intersection over union of two boxes, as TFLite Micro's
-         * ComputeIntersectionOverUnion computes it in float.
+         * A box's area, (ymax - ymin) * (xmax - xmin) in float, as TFLite
+         * Micro's ComputeIntersectionOverUnion computes it. The product
+         * passes through a volatile, so that no later sum can fuse with it.
          */
-        inline float qDetectionIoU(const QDetectionBox& a, const QDetectionBox& b)
+        inline float qDetectionArea(const QDetectionBox& b)
         {
-            // Each product is stored before the sum that reads it, so that
-            // a fused multiply-add cannot round the two as one.
-            volatile float areaA = (a.ymax - a.ymin) * (a.xmax - a.xmin);
-            volatile float areaB = (b.ymax - b.ymin) * (b.xmax - b.xmin);
-            const float areaAValue = areaA;
-            const float areaBValue = areaB;
-            if (areaAValue <= 0.0f || areaBValue <= 0.0f)
+            volatile float area = (b.ymax - b.ymin) * (b.xmax - b.xmin);
+            return area;
+        }
+
+        /**
+         * Intersection over union of two boxes with their areas, as TFLite
+         * Micro's ComputeIntersectionOverUnion computes it in float. Boxes
+         * that do not overlap return 0 without the division (TFLite Micro
+         * divides 0 by the positive union, which is 0).
+         */
+        inline float qDetectionIoU(const QDetectionBox& a, float areaA, const QDetectionBox& b, float areaB)
+        {
+            if (areaA <= 0.0f || areaB <= 0.0f)
             {
                 return 0.0f;
             }
             const float ymin = (a.ymin > b.ymin) ? a.ymin : b.ymin;
-            const float xmin = (a.xmin > b.xmin) ? a.xmin : b.xmin;
             const float ymax = (a.ymax < b.ymax) ? a.ymax : b.ymax;
-            const float xmax = (a.xmax < b.xmax) ? a.xmax : b.xmax;
             const float dy = ymax - ymin;
+            if (!(dy > 0.0f))
+            {
+                return 0.0f;
+            }
+            const float xmin = (a.xmin > b.xmin) ? a.xmin : b.xmin;
+            const float xmax = (a.xmax < b.xmax) ? a.xmax : b.xmax;
             const float dx = xmax - xmin;
-            volatile float intersection = ((dy > 0.0f) ? dy : 0.0f) * ((dx > 0.0f) ? dx : 0.0f);
+            if (!(dx > 0.0f))
+            {
+                return 0.0f;
+            }
+            // Stored before the sum that reads it, against FMA contraction.
+            volatile float intersection = dy * dx;
             const float intersectionValue = intersection;
-            volatile float sum = areaAValue + areaBValue;
-            const float sumValue = sum;
-            return intersectionValue / (sumValue - intersectionValue);
+            return intersectionValue / (areaA + areaB - intersectionValue);
         }
     } // namespace detail
 
@@ -201,6 +220,7 @@ namespace tinymind {
         struct Scratch
         {
             QDetectionBox decoded[NumBoxes_];
+            float area[NumBoxes_];
             uint8_t isDecoded[NumBoxes_];
             uint16_t candidates[NumBoxes_];
             uint16_t order[NumBoxes_];
@@ -248,13 +268,11 @@ namespace tinymind {
         {
             const int8_t* e = boxEncodings + anchor * BoxStride_;
             const float* a = params.anchors + anchor * 4u;
-            const float y = params.boxScale * static_cast<float>(static_cast<int32_t>(e[0]) - params.boxZeroPoint);
-            const float x = params.boxScale * static_cast<float>(static_cast<int32_t>(e[1]) - params.boxZeroPoint);
             // ycenter = y / y_scale * anchor_h + anchor_y in double; the
             // product is stored first so that it is not fused with the sum.
-            volatile double yOffset = static_cast<double>(y) / static_cast<double>(params.yScale) *
+            volatile double yOffset = params.yCenterTable[static_cast<int32_t>(e[0]) + 128] *
                                       static_cast<double>(a[2]);
-            volatile double xOffset = static_cast<double>(x) / static_cast<double>(params.xScale) *
+            volatile double xOffset = params.xCenterTable[static_cast<int32_t>(e[1]) + 128] *
                                       static_cast<double>(a[3]);
             const float ycenter = static_cast<float>(yOffset + static_cast<double>(a[0]));
             const float xcenter = static_cast<float>(xOffset + static_cast<double>(a[1]));
@@ -286,6 +304,7 @@ namespace tinymind {
             if (scratch.isDecoded[anchor] == 0)
             {
                 scratch.decoded[anchor] = decode(boxEncodings, anchor);
+                scratch.area[anchor] = detail::qDetectionArea(scratch.decoded[anchor]);
                 scratch.isDecoded[anchor] = 1;
             }
             return scratch.decoded[anchor];
@@ -354,12 +373,14 @@ namespace tinymind {
                 scratch.active[i] = 0;
                 --numActive;
                 const QDetectionBox keptBox = decoded(boxEncodings, kept, scratch);
+                const float keptArea = scratch.area[kept];
                 for (std::size_t j = i + 1; j < numCandidates; ++j)
                 {
                     if (scratch.active[j] != 0)
                     {
-                        const QDetectionBox& other = decoded(boxEncodings, scratch.order[j], scratch);
-                        if (detail::qDetectionIoU(keptBox, other) > iouThreshold)
+                        const uint16_t candidate = scratch.order[j];
+                        const QDetectionBox& other = decoded(boxEncodings, candidate, scratch);
+                        if (detail::qDetectionIoU(keptBox, keptArea, other, scratch.area[candidate]) > iouThreshold)
                         {
                             scratch.active[j] = 0;
                             --numActive;
@@ -375,13 +396,28 @@ namespace tinymind {
         {
             for (std::size_t row = 0; row < NumBoxes_; ++row)
             {
+                // The largest score, over four running maxima so that the
+                // comparisons do not wait on each other.
                 const int8_t* s = classScores + row * NumClassesWithBackground_ + LabelOffset;
-                int8_t best = s[0];
-                for (std::size_t c = 1; c < NumClasses_; ++c)
+                int32_t m0 = s[0];
+                int32_t m1 = m0;
+                int32_t m2 = m0;
+                int32_t m3 = m0;
+                std::size_t c = 0;
+                for (; c + 4u <= NumClasses_; c += 4u)
                 {
-                    best = (s[c] > best) ? s[c] : best;
+                    m0 = (s[c] > m0) ? s[c] : m0;
+                    m1 = (s[c + 1u] > m1) ? s[c + 1u] : m1;
+                    m2 = (s[c + 2u] > m2) ? s[c + 2u] : m2;
+                    m3 = (s[c + 3u] > m3) ? s[c + 3u] : m3;
                 }
-                scratch.bestScore[row] = best;
+                for (; c < NumClasses_; ++c)
+                {
+                    m0 = (s[c] > m0) ? s[c] : m0;
+                }
+                m0 = (m1 > m0) ? m1 : m0;
+                m2 = (m3 > m2) ? m3 : m2;
+                scratch.bestScore[row] = static_cast<int8_t>((m2 > m0) ? m2 : m0);
             }
             const std::size_t numSelected = suppress(boxEncodings, scratch.bestScore, 1u, MaxDetections_, scratch);
             for (std::size_t k = 0; k < numSelected; ++k)
@@ -485,6 +521,21 @@ namespace tinymind {
     }
 
     /**
+     * Host-only: the 256-entry center table for one box coordinate, entry
+     * k = dequantized(k - 128) / centerScale, the int8 value dequantized to
+     * float and the quotient taken in double, as TFLite Micro decodes.
+     * centerScale is TFLite's y_scale or x_scale.
+     */
+    inline void buildQDetectionCenterTable(float boxScale, int32_t boxZeroPoint, float centerScale, double* table)
+    {
+        for (int32_t k = 0; k < 256; ++k)
+        {
+            const float value = boxScale * static_cast<float>(k - 128 - boxZeroPoint);
+            table[k] = static_cast<double>(value) / static_cast<double>(centerScale);
+        }
+    }
+
+    /**
      * Host-only: the smallest int8 score whose dequantized value is at least
      * threshold (TFLite compares scores >= threshold), or 128 when none is.
      */
@@ -524,17 +575,16 @@ namespace tinymind {
             for (std::size_t axis = 0; axis < 2u; ++axis)
             {
                 const double* table = (axis == 0) ? p.hHalfSizeTable : p.wHalfSizeTable;
-                const float scale = (axis == 0) ? p.yScale : p.xScale;
+                const double* centers = (axis == 0) ? p.yCenterTable : p.xCenterTable;
                 const float size = a[2 + axis];
                 const float center = a[axis];
                 const float narrowest = static_cast<float>(table[0] * static_cast<double>(size));
                 const float widest = static_cast<float>(table[255] * static_cast<double>(size));
                 float largest = 0.0f;
-                for (int32_t v = -128; v <= 127; v += 255)
+                for (int32_t k = 0; k <= 255; k += 255)
                 {
-                    const float e = p.boxScale * static_cast<float>(v - p.boxZeroPoint);
-                    const float c = static_cast<float>(static_cast<double>(e) / static_cast<double>(scale) *
-                                                       static_cast<double>(size) + static_cast<double>(center));
+                    volatile double offset = centers[k] * static_cast<double>(size);
+                    const float c = static_cast<float>(offset + static_cast<double>(center));
                     largest = (std::fabs(c) > largest) ? std::fabs(c) : largest;
                 }
                 const float spacing = std::nextafter(largest, std::numeric_limits<float>::infinity()) - largest;

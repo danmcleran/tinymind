@@ -56,8 +56,10 @@ namespace qdetection_test
         int32_t scoreZeroPoint;
         uint32_t scoreThresholdBits;
         uint32_t iouThresholdBits;
-        uint32_t yxScaleBits;
-        uint32_t hwScaleBits;
+        uint32_t yScaleBits;
+        uint32_t xScaleBits;
+        uint32_t hScaleBits;
+        uint32_t wScaleBits;
         const uint32_t* anchorBits;
         const int8_t* boxEncodings;
         const int8_t* classScores;
@@ -73,6 +75,8 @@ namespace qdetection_test
     template<typename Post>
     std::size_t run(const Golden& g, std::size_t& detections)
     {
+        static double yTable[256];
+        static double xTable[256];
         static double hTable[256];
         static double wTable[256];
         static std::vector<float> anchors;
@@ -83,13 +87,13 @@ namespace qdetection_test
         }
         const float boxScale = floatOf(g.boxScaleBits);
         const float scoreScale = floatOf(g.scoreScaleBits);
-        tinymind::buildQDetectionHalfSizeTable(boxScale, g.boxZeroPoint, floatOf(g.hwScaleBits), hTable);
-        tinymind::buildQDetectionHalfSizeTable(boxScale, g.boxZeroPoint, floatOf(g.hwScaleBits), wTable);
+        tinymind::buildQDetectionHalfSizeTable(boxScale, g.boxZeroPoint, floatOf(g.hScaleBits), hTable);
+        tinymind::buildQDetectionHalfSizeTable(boxScale, g.boxZeroPoint, floatOf(g.wScaleBits), wTable);
+        tinymind::buildQDetectionCenterTable(boxScale, g.boxZeroPoint, floatOf(g.yScaleBits), yTable);
+        tinymind::buildQDetectionCenterTable(boxScale, g.boxZeroPoint, floatOf(g.xScaleBits), xTable);
         Post post;
-        post.params.boxScale = boxScale;
-        post.params.boxZeroPoint = g.boxZeroPoint;
-        post.params.yScale = floatOf(g.yxScaleBits);
-        post.params.xScale = floatOf(g.yxScaleBits);
+        post.params.yCenterTable = yTable;
+        post.params.xCenterTable = xTable;
         post.params.hHalfSizeTable = hTable;
         post.params.wHalfSizeTable = wTable;
         post.params.anchors = anchors.data();
@@ -129,8 +133,9 @@ namespace qdetection_test
     qdetection_test::Golden{qdetection_golden::k##NAME##Sets, STRIDE, qdetection_golden::k##NAME##BoxScaleBits, \
         qdetection_golden::k##NAME##BoxZeroPoint, qdetection_golden::k##NAME##ScoreScaleBits, \
         qdetection_golden::k##NAME##ScoreZeroPoint, qdetection_golden::k##NAME##ScoreThresholdBits, \
-        qdetection_golden::k##NAME##IouThresholdBits, qdetection_golden::k##NAME##YxScaleBits, \
-        qdetection_golden::k##NAME##HwScaleBits, qdetection_golden::k##NAME##AnchorBits, \
+        qdetection_golden::k##NAME##IouThresholdBits, qdetection_golden::k##NAME##YScaleBits, \
+        qdetection_golden::k##NAME##XScaleBits, qdetection_golden::k##NAME##HScaleBits, \
+        qdetection_golden::k##NAME##WScaleBits, qdetection_golden::k##NAME##AnchorBits, \
         qdetection_golden::k##NAME##BoxEncodings, qdetection_golden::k##NAME##ClassScores, \
         qdetection_golden::k##NAME##BoxBits, qdetection_golden::k##NAME##Classes, \
         qdetection_golden::k##NAME##ScoreBits, qdetection_golden::k##NAME##Counts}
@@ -162,8 +167,11 @@ BOOST_AUTO_TEST_CASE(qdetection_postprocess_matches_tflm_golden)
                     QDETECTION_GOLDEN(FastNearThreshold, 4), detections)) == 0u);
     BOOST_TEST((qdetection_test::run<QDetectionPostProcess<64, 3, 2, 64, true, 100, 4> >(
                     QDETECTION_GOLDEN(RegularNearThreshold, 4), detections)) == 0u);
-    // 40 input sets holding 1,207 detections in all.
-    BOOST_TEST(detections == 1207u);
+    // y_scale, x_scale, h_scale and w_scale all different.
+    BOOST_TEST((qdetection_test::run<QDetectionPostProcess<48, 4, 3, 20, true, 8, 4> >(
+                    QDETECTION_GOLDEN(RegularAsymmetric, 4), detections)) == 0u);
+    // 44 input sets holding 1,287 detections in all.
+    BOOST_TEST(detections == 1287u);
 }
 
 BOOST_AUTO_TEST_CASE(qdetection_score_threshold_and_validity)
@@ -176,11 +184,13 @@ BOOST_AUTO_TEST_CASE(qdetection_score_threshold_and_validity)
 
     typedef tinymind::QDetectionPostProcess<2, 2, 1, 2, false> Post;
     static double table[256];
+    static double centers[256];
     tinymind::buildQDetectionHalfSizeTable(0.05f, 0, 5.0f, table);
+    tinymind::buildQDetectionCenterTable(0.05f, 0, 10.0f, centers);
+    BOOST_TEST(centers[128 + 20] == static_cast<double>(0.05f * 20.0f) / 10.0);
     float anchors[8] = {0.5f, 0.5f, 0.2f, 0.2f, 0.3f, 0.3f, 0.1f, 0.1f};
     Post post;
-    post.params = tinymind::QDetectionParams{0.05f, 0, 10.0f, 10.0f, table, table, anchors,
-                                             1.0f / 256.0f, -128, t, 0.5f};
+    post.params = tinymind::QDetectionParams{centers, centers, table, table, anchors, 1.0f / 256.0f, -128, t, 0.5f};
     BOOST_TEST(tinymind::qDetectionBoxesAlwaysValid(post));
     // A zero-height anchor gives an empty box, which TFLite Micro rejects.
     anchors[6] = 0.0f;

@@ -38,8 +38,10 @@ namespace qdetection_golden
     constexpr int32_t kFastBackgroundScoreZeroPoint = -128;
     constexpr uint32_t kFastBackgroundScoreThresholdBits = 0x3E99999Au;
     constexpr uint32_t kFastBackgroundIouThresholdBits = 0x3F000000u;
-    constexpr uint32_t kFastBackgroundYxScaleBits = 0x41200000u;
-    constexpr uint32_t kFastBackgroundHwScaleBits = 0x40A00000u;
+    constexpr uint32_t kFastBackgroundYScaleBits = 0x41200000u;
+    constexpr uint32_t kFastBackgroundXScaleBits = 0x41200000u;
+    constexpr uint32_t kFastBackgroundHScaleBits = 0x40A00000u;
+    constexpr uint32_t kFastBackgroundWScaleBits = 0x40A00000u;
     constexpr uint32_t kFastBackgroundAnchorBits[256] = {
         0x3E6B8C82u, 0x3F02C13Cu, 0x3E7BA584u, 0x3E882362u, 0x3F00F89Au, 0x3E921FB0u, 0x3EC9DC7Eu, 0x3EA00AE8u, 0x3F02F450u, 0x3F4930D8u, 0x3E8827AFu, 0x3EB458B9u,
         0x3EB7DED4u, 0x3E77B482u, 0x3E02F62Du, 0x3E3E6765u, 0x3E8E18CEu, 0x3EBE183Fu, 0x3E817E82u, 0x3E63CB05u, 0x3E598982u, 0x3F280A5Eu, 0x3E849E6Au, 0x3E670607u,
@@ -387,8 +389,10 @@ namespace qdetection_golden
     constexpr int32_t kFastNoBackgroundScoreZeroPoint = -10;
     constexpr uint32_t kFastNoBackgroundScoreThresholdBits = 0x00000000u;
     constexpr uint32_t kFastNoBackgroundIouThresholdBits = 0x3ECCCCCDu;
-    constexpr uint32_t kFastNoBackgroundYxScaleBits = 0x41000000u;
-    constexpr uint32_t kFastNoBackgroundHwScaleBits = 0x40800000u;
+    constexpr uint32_t kFastNoBackgroundYScaleBits = 0x41000000u;
+    constexpr uint32_t kFastNoBackgroundXScaleBits = 0x41000000u;
+    constexpr uint32_t kFastNoBackgroundHScaleBits = 0x40800000u;
+    constexpr uint32_t kFastNoBackgroundWScaleBits = 0x40800000u;
     constexpr uint32_t kFastNoBackgroundAnchorBits[160] = {
         0x3F3384CDu, 0x3EE539E1u, 0x3E9F5D07u, 0x3DF383C5u, 0x3F3E768Du, 0x3ECFB6D2u, 0x3EA91B18u, 0x3E82E741u, 0x3F3FE7B0u, 0x3F3F202Cu, 0x3E1F9F80u, 0x3E8B35F5u,
         0x3ED79AD4u, 0x3EE46214u, 0x3E7C6B42u, 0x3E7A8E2Cu, 0x3EC8ABBCu, 0x3F22E5FCu, 0x3E889F4Bu, 0x3E5017E6u, 0x3F42593Au, 0x3E85BD5Cu, 0x3E975482u, 0x3EC13EE9u,
@@ -585,8 +589,10 @@ namespace qdetection_golden
     constexpr int32_t kFastTiesScoreZeroPoint = -2;
     constexpr uint32_t kFastTiesScoreThresholdBits = 0x3E4CCCCDu;
     constexpr uint32_t kFastTiesIouThresholdBits = 0x3E99999Au;
-    constexpr uint32_t kFastTiesYxScaleBits = 0x41200000u;
-    constexpr uint32_t kFastTiesHwScaleBits = 0x40A00000u;
+    constexpr uint32_t kFastTiesYScaleBits = 0x41200000u;
+    constexpr uint32_t kFastTiesXScaleBits = 0x41200000u;
+    constexpr uint32_t kFastTiesHScaleBits = 0x40A00000u;
+    constexpr uint32_t kFastTiesWScaleBits = 0x40A00000u;
     constexpr uint32_t kFastTiesAnchorBits[192] = {
         0x3D924925u, 0x3D924925u, 0x3E83A83Bu, 0x3E83A83Bu, 0x3D924925u, 0x3E5B6DB7u, 0x3E83A83Bu, 0x3E83A83Bu, 0x3D924925u, 0x3EB6DB6Eu, 0x3E83A83Bu, 0x3E83A83Bu,
         0x3D924925u, 0x3F000000u, 0x3E83A83Bu, 0x3E83A83Bu, 0x3D924925u, 0x3F249249u, 0x3E83A83Bu, 0x3E83A83Bu, 0x3D924925u, 0x3F492492u, 0x3E83A83Bu, 0x3E83A83Bu,
@@ -834,8 +840,10 @@ namespace qdetection_golden
     constexpr int32_t kRegularBackgroundScoreZeroPoint = -128;
     constexpr uint32_t kRegularBackgroundScoreThresholdBits = 0x3E800000u;
     constexpr uint32_t kRegularBackgroundIouThresholdBits = 0x3F19999Au;
-    constexpr uint32_t kRegularBackgroundYxScaleBits = 0x41200000u;
-    constexpr uint32_t kRegularBackgroundHwScaleBits = 0x40A00000u;
+    constexpr uint32_t kRegularBackgroundYScaleBits = 0x41200000u;
+    constexpr uint32_t kRegularBackgroundXScaleBits = 0x41200000u;
+    constexpr uint32_t kRegularBackgroundHScaleBits = 0x40A00000u;
+    constexpr uint32_t kRegularBackgroundWScaleBits = 0x40A00000u;
     constexpr uint32_t kRegularBackgroundAnchorBits[256] = {
         0x3F399F5Fu, 0x3E93950Du, 0x3E9A4BCBu, 0x3E9EA4D3u, 0x3EA077F6u, 0x3F19EE22u, 0x3E0037A6u, 0x3EB070F2u, 0x3EC817FBu, 0x3F19997Du, 0x3E630758u, 0x3E15E130u,
         0x3EAC5BD7u, 0x3E58BC53u, 0x3EC5C7E1u, 0x3E409503u, 0x3E841AC6u, 0x3EF52501u, 0x3E08BB74u, 0x3E19D6A0u, 0x3F1C5FD9u, 0x3F2A858Eu, 0x3ECCB6ECu, 0x3E417F38u,
@@ -1122,8 +1130,10 @@ namespace qdetection_golden
     constexpr int32_t kRegularNoBackgroundScoreZeroPoint = 0;
     constexpr uint32_t kRegularNoBackgroundScoreThresholdBits = 0x3F000000u;
     constexpr uint32_t kRegularNoBackgroundIouThresholdBits = 0x3E99999Au;
-    constexpr uint32_t kRegularNoBackgroundYxScaleBits = 0x41200000u;
-    constexpr uint32_t kRegularNoBackgroundHwScaleBits = 0x40A00000u;
+    constexpr uint32_t kRegularNoBackgroundYScaleBits = 0x41200000u;
+    constexpr uint32_t kRegularNoBackgroundXScaleBits = 0x41200000u;
+    constexpr uint32_t kRegularNoBackgroundHScaleBits = 0x40A00000u;
+    constexpr uint32_t kRegularNoBackgroundWScaleBits = 0x40A00000u;
     constexpr uint32_t kRegularNoBackgroundAnchorBits[200] = {
         0x3D800000u, 0x3D800000u, 0x3E666666u, 0x3E666666u, 0x3D800000u, 0x3E400000u, 0x3E666666u, 0x3E666666u, 0x3D800000u, 0x3EA00000u, 0x3E666666u, 0x3E666666u,
         0x3D800000u, 0x3EE00000u, 0x3E666666u, 0x3E666666u, 0x3D800000u, 0x3F100000u, 0x3E666666u, 0x3E666666u, 0x3D800000u, 0x3F300000u, 0x3E666666u, 0x3E666666u,
@@ -1306,8 +1316,10 @@ namespace qdetection_golden
     constexpr int32_t kRegularTiesScoreZeroPoint = -3;
     constexpr uint32_t kRegularTiesScoreThresholdBits = 0x3DCCCCCDu;
     constexpr uint32_t kRegularTiesIouThresholdBits = 0x3EE66666u;
-    constexpr uint32_t kRegularTiesYxScaleBits = 0x40A00000u;
-    constexpr uint32_t kRegularTiesHwScaleBits = 0x40000000u;
+    constexpr uint32_t kRegularTiesYScaleBits = 0x40A00000u;
+    constexpr uint32_t kRegularTiesXScaleBits = 0x40A00000u;
+    constexpr uint32_t kRegularTiesHScaleBits = 0x40000000u;
+    constexpr uint32_t kRegularTiesWScaleBits = 0x40000000u;
     constexpr uint32_t kRegularTiesAnchorBits[144] = {
         0x3DAAAAABu, 0x3DAAAAABu, 0x3E99999Au, 0x3E99999Au, 0x3DAAAAABu, 0x3E800000u, 0x3E99999Au, 0x3E99999Au, 0x3DAAAAABu, 0x3ED55555u, 0x3E99999Au, 0x3E99999Au,
         0x3DAAAAABu, 0x3F155555u, 0x3E99999Au, 0x3E99999Au, 0x3DAAAAABu, 0x3F400000u, 0x3E99999Au, 0x3E99999Au, 0x3DAAAAABu, 0x3F6AAAABu, 0x3E99999Au, 0x3E99999Au,
@@ -1456,8 +1468,10 @@ namespace qdetection_golden
     constexpr int32_t kFastDuplicatesScoreZeroPoint = -128;
     constexpr uint32_t kFastDuplicatesScoreThresholdBits = 0x3DCCCCCDu;
     constexpr uint32_t kFastDuplicatesIouThresholdBits = 0x3F800000u;
-    constexpr uint32_t kFastDuplicatesYxScaleBits = 0x41200000u;
-    constexpr uint32_t kFastDuplicatesHwScaleBits = 0x40A00000u;
+    constexpr uint32_t kFastDuplicatesYScaleBits = 0x41200000u;
+    constexpr uint32_t kFastDuplicatesXScaleBits = 0x41200000u;
+    constexpr uint32_t kFastDuplicatesHScaleBits = 0x40A00000u;
+    constexpr uint32_t kFastDuplicatesWScaleBits = 0x40A00000u;
     constexpr uint32_t kFastDuplicatesAnchorBits[128] = {
         0x3E89B762u, 0x3F3CA85Fu, 0x3DEC1E5Eu, 0x3E015866u, 0x3F07C5CEu, 0x3F23263Bu, 0x3E908EC8u, 0x3DD3E960u, 0x3E6BD03Bu, 0x3EFFE6E3u, 0x3E1B604Cu, 0x3E0CD631u,
         0x3F055C5Fu, 0x3F2F81F1u, 0x3DFF5BAFu, 0x3EC9C675u, 0x3F2AE6FCu, 0x3F0886C2u, 0x3E655D5Bu, 0x3E98EC90u, 0x3EACA618u, 0x3E80D0BEu, 0x3EB69AE1u, 0x3E60C586u,
@@ -1632,8 +1646,10 @@ namespace qdetection_golden
     constexpr int32_t kRegularDuplicatesScoreZeroPoint = -128;
     constexpr uint32_t kRegularDuplicatesScoreThresholdBits = 0x3DCCCCCDu;
     constexpr uint32_t kRegularDuplicatesIouThresholdBits = 0x3F800000u;
-    constexpr uint32_t kRegularDuplicatesYxScaleBits = 0x41200000u;
-    constexpr uint32_t kRegularDuplicatesHwScaleBits = 0x40A00000u;
+    constexpr uint32_t kRegularDuplicatesYScaleBits = 0x41200000u;
+    constexpr uint32_t kRegularDuplicatesXScaleBits = 0x41200000u;
+    constexpr uint32_t kRegularDuplicatesHScaleBits = 0x40A00000u;
+    constexpr uint32_t kRegularDuplicatesWScaleBits = 0x40A00000u;
     constexpr uint32_t kRegularDuplicatesAnchorBits[128] = {
         0x3F03682Du, 0x3EF6661Du, 0x3E7C5B96u, 0x3E3AC6B9u, 0x3F424244u, 0x3E9E3029u, 0x3EA0E3DAu, 0x3E8F4792u, 0x3F2942A7u, 0x3EA6E39Fu, 0x3E482A5Au, 0x3E8ED68Fu,
         0x3EF9F1D5u, 0x3EBA761Eu, 0x3E7E3527u, 0x3E397784u, 0x3E95A30Du, 0x3F41BF85u, 0x3E46B39Du, 0x3DFEAA65u, 0x3E72F849u, 0x3EB563DCu, 0x3E50A2C7u, 0x3DE297C7u,
@@ -1798,8 +1814,10 @@ namespace qdetection_golden
     constexpr int32_t kFastNearThresholdScoreZeroPoint = -2;
     constexpr uint32_t kFastNearThresholdScoreThresholdBits = 0x3F000000u;
     constexpr uint32_t kFastNearThresholdIouThresholdBits = 0x3F000000u;
-    constexpr uint32_t kFastNearThresholdYxScaleBits = 0x41200000u;
-    constexpr uint32_t kFastNearThresholdHwScaleBits = 0x40A00000u;
+    constexpr uint32_t kFastNearThresholdYScaleBits = 0x41200000u;
+    constexpr uint32_t kFastNearThresholdXScaleBits = 0x41200000u;
+    constexpr uint32_t kFastNearThresholdHScaleBits = 0x40A00000u;
+    constexpr uint32_t kFastNearThresholdWScaleBits = 0x40A00000u;
     constexpr uint32_t kFastNearThresholdAnchorBits[256] = {
         0x3E9B8A37u, 0x3F1091ECu, 0x3EA689A9u, 0x3E8E39A7u, 0x3E4F6418u, 0x3E5F6223u, 0x3EB56817u, 0x3E3AF82Au, 0x3E99268Bu, 0x3EF98DDAu, 0x3E81DC0Fu, 0x3E195C1Bu,
         0x3E6FBA0Eu, 0x3EDC9A17u, 0x3E231D8Eu, 0x3E03DE65u, 0x3F18553Au, 0x3EEF309Fu, 0x3E3BD1ABu, 0x3EBA8AFBu, 0x3ED1E371u, 0x3E8E0380u, 0x3E986F68u, 0x3E3D1AC0u,
@@ -2083,8 +2101,10 @@ namespace qdetection_golden
     constexpr int32_t kRegularNearThresholdScoreZeroPoint = -2;
     constexpr uint32_t kRegularNearThresholdScoreThresholdBits = 0x3F000000u;
     constexpr uint32_t kRegularNearThresholdIouThresholdBits = 0x3F000000u;
-    constexpr uint32_t kRegularNearThresholdYxScaleBits = 0x41200000u;
-    constexpr uint32_t kRegularNearThresholdHwScaleBits = 0x40A00000u;
+    constexpr uint32_t kRegularNearThresholdYScaleBits = 0x41200000u;
+    constexpr uint32_t kRegularNearThresholdXScaleBits = 0x41200000u;
+    constexpr uint32_t kRegularNearThresholdHScaleBits = 0x40A00000u;
+    constexpr uint32_t kRegularNearThresholdWScaleBits = 0x40A00000u;
     constexpr uint32_t kRegularNearThresholdAnchorBits[256] = {
         0x3ED42FCAu, 0x3F263718u, 0x3EA1D12Eu, 0x3E17AE44u, 0x3E8557ABu, 0x3EDA25F5u, 0x3DDBDC2Eu, 0x3EBF3CB9u, 0x3EA945BCu, 0x3EC8B163u, 0x3DFBCEE2u, 0x3E148F95u,
         0x3ED29B9Au, 0x3E801DF4u, 0x3E9BAD68u, 0x3E5E0F0Eu, 0x3ED762A3u, 0x3F0CD10Cu, 0x3ECC02C3u, 0x3EA21EFBu, 0x3F0F5945u, 0x3E8AE2A8u, 0x3E118FB5u, 0x3ECB1BB4u,
@@ -2401,5 +2421,217 @@ namespace qdetection_golden
     };
     constexpr uint32_t kRegularNearThresholdCounts[4] = {
         64, 64, 64, 64,
+    };
+    // RegularAsymmetric: 48 anchors, 3 classes + background, stride 4, regular NMS, at most 20
+    constexpr std::size_t kRegularAsymmetricSets = 4;
+    constexpr uint32_t kRegularAsymmetricBoxScaleBits = 0x3D4CCCCDu;
+    constexpr int32_t kRegularAsymmetricBoxZeroPoint = 0;
+    constexpr uint32_t kRegularAsymmetricScoreScaleBits = 0x3B800000u;
+    constexpr int32_t kRegularAsymmetricScoreZeroPoint = -128;
+    constexpr uint32_t kRegularAsymmetricScoreThresholdBits = 0x3E99999Au;
+    constexpr uint32_t kRegularAsymmetricIouThresholdBits = 0x3F000000u;
+    constexpr uint32_t kRegularAsymmetricYScaleBits = 0x41000000u;
+    constexpr uint32_t kRegularAsymmetricXScaleBits = 0x41400000u;
+    constexpr uint32_t kRegularAsymmetricHScaleBits = 0x40800000u;
+    constexpr uint32_t kRegularAsymmetricWScaleBits = 0x40C00000u;
+    constexpr uint32_t kRegularAsymmetricAnchorBits[192] = {
+        0x3D924925u, 0x3D924925u, 0x3E83A83Bu, 0x3E83A83Bu, 0x3D924925u, 0x3E5B6DB7u, 0x3E83A83Bu, 0x3E83A83Bu, 0x3D924925u, 0x3EB6DB6Eu, 0x3E83A83Bu, 0x3E83A83Bu,
+        0x3D924925u, 0x3F000000u, 0x3E83A83Bu, 0x3E83A83Bu, 0x3D924925u, 0x3F249249u, 0x3E83A83Bu, 0x3E83A83Bu, 0x3D924925u, 0x3F492492u, 0x3E83A83Bu, 0x3E83A83Bu,
+        0x3D924925u, 0x3F6DB6DBu, 0x3E83A83Bu, 0x3E83A83Bu, 0x3E5B6DB7u, 0x3D924925u, 0x3E83A83Bu, 0x3E83A83Bu, 0x3E5B6DB7u, 0x3E5B6DB7u, 0x3E83A83Bu, 0x3E83A83Bu,
+        0x3E5B6DB7u, 0x3EB6DB6Eu, 0x3E83A83Bu, 0x3E83A83Bu, 0x3E5B6DB7u, 0x3F000000u, 0x3E83A83Bu, 0x3E83A83Bu, 0x3E5B6DB7u, 0x3F249249u, 0x3E83A83Bu, 0x3E83A83Bu,
+        0x3E5B6DB7u, 0x3F492492u, 0x3E83A83Bu, 0x3E83A83Bu, 0x3E5B6DB7u, 0x3F6DB6DBu, 0x3E83A83Bu, 0x3E83A83Bu, 0x3EB6DB6Eu, 0x3D924925u, 0x3E83A83Bu, 0x3E83A83Bu,
+        0x3EB6DB6Eu, 0x3E5B6DB7u, 0x3E83A83Bu, 0x3E83A83Bu, 0x3EB6DB6Eu, 0x3EB6DB6Eu, 0x3E83A83Bu, 0x3E83A83Bu, 0x3EB6DB6Eu, 0x3F000000u, 0x3E83A83Bu, 0x3E83A83Bu,
+        0x3EB6DB6Eu, 0x3F249249u, 0x3E83A83Bu, 0x3E83A83Bu, 0x3EB6DB6Eu, 0x3F492492u, 0x3E83A83Bu, 0x3E83A83Bu, 0x3EB6DB6Eu, 0x3F6DB6DBu, 0x3E83A83Bu, 0x3E83A83Bu,
+        0x3F000000u, 0x3D924925u, 0x3E83A83Bu, 0x3E83A83Bu, 0x3F000000u, 0x3E5B6DB7u, 0x3E83A83Bu, 0x3E83A83Bu, 0x3F000000u, 0x3EB6DB6Eu, 0x3E83A83Bu, 0x3E83A83Bu,
+        0x3F000000u, 0x3F000000u, 0x3E83A83Bu, 0x3E83A83Bu, 0x3F000000u, 0x3F249249u, 0x3E83A83Bu, 0x3E83A83Bu, 0x3F000000u, 0x3F492492u, 0x3E83A83Bu, 0x3E83A83Bu,
+        0x3F000000u, 0x3F6DB6DBu, 0x3E83A83Bu, 0x3E83A83Bu, 0x3F249249u, 0x3D924925u, 0x3E83A83Bu, 0x3E83A83Bu, 0x3F249249u, 0x3E5B6DB7u, 0x3E83A83Bu, 0x3E83A83Bu,
+        0x3F249249u, 0x3EB6DB6Eu, 0x3E83A83Bu, 0x3E83A83Bu, 0x3F249249u, 0x3F000000u, 0x3E83A83Bu, 0x3E83A83Bu, 0x3F249249u, 0x3F249249u, 0x3E83A83Bu, 0x3E83A83Bu,
+        0x3F249249u, 0x3F492492u, 0x3E83A83Bu, 0x3E83A83Bu, 0x3F249249u, 0x3F6DB6DBu, 0x3E83A83Bu, 0x3E83A83Bu, 0x3F492492u, 0x3D924925u, 0x3E83A83Bu, 0x3E83A83Bu,
+        0x3F492492u, 0x3E5B6DB7u, 0x3E83A83Bu, 0x3E83A83Bu, 0x3F492492u, 0x3EB6DB6Eu, 0x3E83A83Bu, 0x3E83A83Bu, 0x3F492492u, 0x3F000000u, 0x3E83A83Bu, 0x3E83A83Bu,
+        0x3F492492u, 0x3F249249u, 0x3E83A83Bu, 0x3E83A83Bu, 0x3F492492u, 0x3F492492u, 0x3E83A83Bu, 0x3E83A83Bu, 0x3F492492u, 0x3F6DB6DBu, 0x3E83A83Bu, 0x3E83A83Bu,
+        0x3F6DB6DBu, 0x3D924925u, 0x3E83A83Bu, 0x3E83A83Bu, 0x3F6DB6DBu, 0x3E5B6DB7u, 0x3E83A83Bu, 0x3E83A83Bu, 0x3F6DB6DBu, 0x3EB6DB6Eu, 0x3E83A83Bu, 0x3E83A83Bu,
+        0x3F6DB6DBu, 0x3F000000u, 0x3E83A83Bu, 0x3E83A83Bu, 0x3F6DB6DBu, 0x3F249249u, 0x3E83A83Bu, 0x3E83A83Bu, 0x3F6DB6DBu, 0x3F492492u, 0x3E83A83Bu, 0x3E83A83Bu,
+    };
+    constexpr int8_t kRegularAsymmetricBoxEncodings[768] = {
+        123, 99, 85, -95, 102, 32, -102, -26, -76, 111, 72, -87,
+        122, -118, 126, 19, -5, 39, 34, 115, 36, -88, 7, 70,
+        48, 58, 84, 96, 41, -33, 12, 111, 82, 120, -66, -27,
+        101, -58, -110, -39, 68, -42, 44, -30, -92, 38, 122, 71,
+        126, -56, 88, -27, 86, 3, 109, 23, 113, 27, -126, 116,
+        40, 2, -62, -37, 82, 57, 94, 100, -8, -23, -34, 90,
+        86, -46, -106, 78, -60, -6, -15, -9, -72, 84, -96, -1,
+        15, -54, 39, -99, -9, -13, 90, -57, 55, 59, 45, -76,
+        77, 40, -102, -99, -4, 13, -28, 89, -100, -9, -116, -12,
+        69, -101, 46, -102, 30, -5, -112, 57, -72, 34, -90, -35,
+        -43, -20, -94, 15, -65, -110, 98, -111, -108, 20, 26, 88,
+        -4, 18, 57, 30, -21, -35, 124, -37, -52, -79, -49, 30,
+        -24, -105, 96, 116, 73, 123, 93, 85, 5, -4, -87, -67,
+        79, -81, 116, -107, -56, 51, 76, -93, -49, 21, -33, -102,
+        21, -50, 40, -72, -8, 33, -45, 26, 112, -77, -118, -114,
+        1, 53, -51, -4, 23, -82, -36, -91, -21, -62, -89, 17,
+        62, -99, 64, 61, 62, -91, 35, -75, 9, -30, -87, 88,
+        -42, -81, 19, 3, -20, -102, -27, -28, 121, -86, 127, 10,
+        -78, 44, -67, 103, -64, -57, 40, -86, -65, 86, 80, 25,
+        24, -37, -119, -29, -8, -4, -86, 59, 60, 123, 72, -89,
+        -94, 12, -126, -99, -126, -57, -1, 35, -44, 127, 52, 83,
+        -119, -29, -55, -81, -51, 60, 111, 4, -38, -105, 23, -38,
+        55, 83, 13, -58, 41, 44, -73, -70, 103, -103, 78, -14,
+        30, -17, -19, -96, -113, -38, 66, -27, 83, -96, -108, 90,
+        -74, -60, -39, 0, 49, -113, 0, 40, 113, -113, -81, -49,
+        14, -7, -119, -47, 71, -52, 105, 91, -41, 25, -14, 14,
+        -72, 90, -116, 55, 69, -15, -63, 67, -119, -27, 113, -31,
+        93, 125, 104, -87, -17, 120, -7, 97, 7, -48, 67, -86,
+        85, 62, -14, 105, -66, 57, 35, -118, 36, 12, -116, -64,
+        -30, -7, 88, 18, 92, 85, -126, -110, -43, -9, -66, -106,
+        54, 17, -79, -84, 55, 6, 10, 49, 62, -25, -118, -105,
+        -71, -117, 101, -63, 29, -2, 109, 125, -47, 22, 19, 15,
+        -105, 56, 44, 17, -54, 114, 2, 91, -12, -20, -59, -5,
+        58, 14, 20, 96, -92, 36, -40, 28, -52, 75, -3, 8,
+        17, 42, 117, 108, 58, -64, -68, -3, -98, -83, 41, 12,
+        104, 24, 99, -77, 16, -115, 73, 105, 111, 35, 92, 122,
+        81, 2, 75, 111, -34, -124, -64, -50, 39, 45, -35, -48,
+        1, 112, -47, 17, 68, 78, 21, -54, -32, -72, -70, 36,
+        91, 120, 74, -118, -109, -93, -123, -8, -101, -111, 11, -48,
+        98, -15, 52, -62, 41, -88, -72, -24, 48, 59, -99, 98,
+        86, -62, -28, -78, 57, -96, -26, -20, -76, 18, -101, -57,
+        68, 96, -111, 20, 28, 53, 85, -123, 111, 96, -67, -9,
+        103, 33, -55, -67, -11, 82, -76, 110, -29, 98, -21, -121,
+        -46, -77, 31, 97, 31, -38, 89, -122, -79, 68, -59, -30,
+        -39, 21, -125, 116, -118, 82, -6, -63, -123, -19, 8, 49,
+        -111, -99, 49, 61, 68, 120, -64, -42, 82, 16, 29, -86,
+        93, 119, -29, 83, -6, -13, -49, -114, -99, -87, -74, -5,
+        62, 32, -2, 4, -10, -117, -24, 53, -84, 109, 22, -78,
+        -99, 96, 92, -104, -21, -111, 46, 87, 106, -28, 8, 65,
+        62, -73, -23, -78, 14, 42, -69, 49, -42, -84, -3, 118,
+        109, 70, -13, 39, -95, -48, -114, 126, -119, 102, -30, -65,
+        31, -111, 123, -29, 125, 59, -48, 9, -54, 17, -111, -74,
+        99, -12, 33, -118, -118, -51, -102, -92, 89, -49, -95, 123,
+        -104, 78, -57, 125, -108, 53, -115, -128, -87, -121, 119, -89,
+        48, -46, 89, 117, 94, -51, -14, -102, 126, -52, 121, 54,
+        -120, -10, 118, -19, -44, 38, -7, 87, -37, 43, -33, -72,
+        -101, 100, 39, 9, -83, 108, 45, 39, -47, -124, 56, -111,
+        124, -97, 85, 32, 68, -64, 65, -83, 83, 55, 83, 4,
+        116, 42, -48, 84, -89, 101, 32, 4, -91, -6, -40, 42,
+        74, -81, 31, 53, -71, 112, -97, 118, -20, -35, 45, -127,
+        -74, 88, 114, -72, 23, -53, -24, 20, -79, -26, 123, -128,
+        125, 53, -6, 46, -101, 54, -22, 28, 127, 47, 85, -70,
+        19, 26, 1, -118, -120, 100, 88, -95, 58, -62, 72, -126,
+        -12, -46, 9, -52, 83, 127, -73, 37, 94, -63, -90, 4,
+    };
+    constexpr int8_t kRegularAsymmetricClassScores[768] = {
+        -123, 91, 13, 10, 55, 74, 96, -55, 73, -4, -106, -111,
+        7, 1, -53, -75, 86, -119, 36, 9, 54, 59, 81, -40,
+        -25, -46, 111, -56, -74, -42, 70, 97, -38, 56, -89, 111,
+        1, -100, 50, 49, -74, -125, 4, -87, 71, -68, -113, -18,
+        17, 8, -95, 28, 20, -91, -11, 23, -82, -34, -15, 5,
+        -7, 76, -81, 95, 41, 63, -75, 92, -33, -33, 42, -81,
+        -89, -82, -49, -9, 75, -54, 57, -19, 116, 42, 53, -90,
+        5, 111, -52, -79, -114, 39, -31, -93, -1, 63, 15, 126,
+        -116, 108, 56, -109, 108, 5, -38, 24, -123, 43, -122, 28,
+        6, 25, 119, -56, -30, 8, -69, -6, 101, 51, 44, -95,
+        -124, -12, 22, 60, 1, -24, -55, -45, -88, 62, -28, -118,
+        -42, -99, 78, -106, 3, 85, 0, -120, -122, 65, -104, -44,
+        45, 24, -83, -112, 32, -68, 52, -6, -66, 39, 100, 33,
+        54, -97, -42, -91, 42, -18, 42, 104, 5, 16, -48, 26,
+        -101, 122, -33, -57, 84, 114, -15, -49, -89, -3, 90, -79,
+        127, -36, -100, 10, 17, -54, 57, -123, -17, -99, 95, -126,
+        -57, -123, 118, -26, 67, -34, 105, 33, 79, -92, -79, 47,
+        -19, -37, 33, 54, -50, -84, -117, -75, -46, 51, 63, -22,
+        85, -72, 7, -113, -3, 51, -52, 59, 63, -83, -84, 29,
+        -69, 63, 49, -28, 100, 6, -1, -48, -9, -8, -32, 1,
+        -54, 80, -27, -120, -43, 38, -112, -80, -120, -74, 15, 40,
+        -1, -1, 82, 112, -7, -92, 93, 124, 14, 75, -67, -100,
+        4, -23, -63, -89, -55, 34, 94, -5, -108, -94, -100, -73,
+        -42, -111, 45, 113, -74, -58, -27, 31, -59, 107, 76, -19,
+        -86, -28, -117, -3, -2, 89, 80, -123, -76, -76, -60, -22,
+        -125, -100, -3, -58, 91, 104, 47, 42, -75, -121, 17, -119,
+        57, 96, 12, 74, -49, 116, 124, -43, 19, -36, -128, 99,
+        -37, 120, -65, -70, 102, -31, 37, 108, -106, -30, -50, -92,
+        75, 98, -21, 41, -61, 48, -40, -48, 76, -23, 81, 33,
+        -32, 17, 34, -114, -49, -15, -111, 88, 70, -117, 14, 107,
+        -68, 122, 36, -117, -63, 119, -24, 101, -68, 42, -38, -66,
+        100, -98, -34, -12, 123, 24, -62, -83, 7, -99, -73, -16,
+        -62, 84, -114, -12, 75, -120, 106, 125, 77, -64, 119, 9,
+        57, -32, 72, -97, -19, 45, -100, 120, 111, 118, -74, 41,
+        97, -82, 107, 8, -85, -11, 9, -40, 78, -122, -43, 104,
+        17, 49, -20, -40, 115, 50, 29, 78, 105, -89, -59, 7,
+        -53, 35, 0, -30, -125, -86, -6, 72, -111, -71, -114, 50,
+        92, -49, -8, 44, -6, -15, 2, 118, 109, 96, -107, 9,
+        -77, 115, 126, 67, -13, -127, -9, -19, -67, -25, -78, 22,
+        69, 76, -86, 84, 31, -73, -17, 73, -2, 30, -107, 85,
+        110, -29, -69, 97, -45, 67, 24, 106, 12, 35, -58, -61,
+        -46, 102, -82, 106, -11, 59, -55, 107, 1, -71, 102, 99,
+        -6, 35, -42, 18, 26, 57, -104, 80, -6, -26, -106, -41,
+        25, 36, -53, -50, 68, 24, 108, -106, -17, -39, -40, -127,
+        -81, -17, -60, 56, 66, -124, -119, 49, -65, 35, -94, 24,
+        -54, -53, 123, 88, 49, -84, -67, -94, 95, -122, 96, 30,
+        -32, -65, -100, -54, -36, -122, -86, -104, -45, 63, -61, 126,
+        -87, -36, 120, 118, -79, 30, 121, 59, -99, 102, 98, -94,
+        -40, 4, 107, -6, 33, 93, 36, -15, -55, -50, 50, 91,
+        38, -60, -81, 18, -67, 54, -123, 120, 4, 92, 80, -123,
+        -90, 114, -65, -111, 63, -20, -102, -3, -4, -64, 22, -13,
+        -115, 106, 81, 5, -128, -89, 13, 13, 39, -82, -20, 63,
+        95, -14, 118, -95, 18, -73, 107, -81, 94, -32, -27, -122,
+        78, 52, -105, -12, -9, -58, -5, 82, -43, 33, 18, -66,
+        -73, -63, 62, 9, 5, -75, 125, 32, -97, 102, 107, -65,
+        -29, -92, -2, 88, -43, -71, -114, 127, 99, -123, -43, 116,
+        -104, -108, 48, 109, 23, 115, -15, -7, 92, 106, -24, -89,
+        80, -90, -60, -126, 117, 20, 108, 89, 9, -65, 43, 119,
+        93, 124, -106, -81, -79, -61, 77, -38, -79, 96, 38, -19,
+        73, 63, 4, 90, 124, -125, 73, 64, -50, -103, 94, -1,
+        20, -54, 125, 40, -5, 19, 109, 14, -77, 98, -26, 87,
+        -118, -84, -52, 62, 102, -19, 122, 40, 102, -39, -125, 81,
+        -51, 27, 96, -32, -97, 22, -58, 13, 47, -120, 85, -119,
+        72, 56, 118, -40, -21, 77, 47, 0, 101, 61, 47, 101,
+    };
+    constexpr uint32_t kRegularAsymmetricBoxBits[320] = {
+        0x3EB9B972u, 0x3EB447A0u, 0x3F50651Bu, 0x3EFA2A7Cu, 0x3F40167Au, 0xBD57E086u, 0x3F964F75u, 0x3DB514D5u, 0x3EC3CA8Cu, 0x3F43F180u, 0x3F56E1AEu, 0x3F601458u,
+        0x3F57AB3Au, 0x3DB8402Au, 0x3F7D2D46u, 0x3ED19256u, 0x3EA1287Au, 0xBD2F32D1u, 0x3F3BC389u, 0x3D8F3015u, 0xBE6017D3u, 0x3F345EEAu, 0x3F041783u, 0x3FA36FFEu,
+        0x3E945716u, 0x3E75F492u, 0x3ECE0976u, 0x3EE41BA9u, 0x3F167B95u, 0x3EF91830u, 0x3F28E095u, 0x3F196548u, 0x3EB9FDFDu, 0x3F47F7BAu, 0x3F839AD6u, 0x3F664B90u,
+        0x3F401B21u, 0x3ED82420u, 0x3F564B45u, 0x3F11BC33u, 0x3E05F067u, 0xBE938ADDu, 0x3EDBEEEEu, 0x3EB87AC5u, 0x3E4C3776u, 0x3E1486ECu, 0x3E8AE5BCu, 0x3EB4460Du,
+        0x3F5A4111u, 0x3F1236AAu, 0x3F6FE4F7u, 0x3F5E0F8Cu, 0x3EB971A8u, 0x3DF9CBE8u, 0x3EF61952u, 0x3E9F2C7Au, 0x3D94AD24u, 0x3DFA9F7Cu, 0x3F67BF34u, 0x3F36CC40u,
+        0xBDD2CB30u, 0x3DF43718u, 0x3F2421D0u, 0x3E716994u, 0x3F8A21D1u, 0x3E66512Bu, 0x3F91A985u, 0x3EA61364u, 0x3B5B5300u, 0x3F4BEEE1u, 0x3F9B80C8u, 0x3F7C4BA1u,
+        0xBC34EBF0u, 0x3EEC0BE6u, 0x3E8A0ADAu, 0x3F6BFCF9u, 0x3EBF9F1Bu, 0x3F23D135u, 0x3F660A68u, 0x3F7857C1u, 0x3F31FC11u, 0x3E84B814u, 0x3F4FEF75u, 0x3F356972u,
+        0xBE757B26u, 0x3E93B62Bu, 0x3F4A42FEu, 0x3F0DEA68u, 0x3F77ABAEu, 0x3CD35280u, 0x3F88189Bu, 0x3E1D2C5Du, 0x3EA41FBEu, 0x3F5B7CC5u, 0x3FA1CDA4u, 0x3F7B5EA9u,
+        0x3F5F0BCCu, 0x3CDFAAE8u, 0x3F94D1E0u, 0x3ED4083Eu, 0xBDEBA998u, 0xBE7E5B50u, 0x3EEA17C0u, 0x3E376878u, 0x3F31FC11u, 0x3E84B814u, 0x3F4FEF75u, 0x3F356972u,
+        0x3EE4C606u, 0xBB954F60u, 0x3F264C89u, 0x3DE34C2Fu, 0x3DCF5886u, 0x3DF1279Bu, 0x3E6C135Du, 0x3E7EA540u, 0x3EFED744u, 0x3F44C374u, 0x3F3BBBDCu, 0x3FAC3F30u,
+        0x3F199DA9u, 0xBC92A310u, 0x3F2AAE69u, 0x3F06C6D6u, 0x3F2906F8u, 0x3F5DA38Cu, 0x3F45E028u, 0x3F78DA42u, 0xBCE5E640u, 0x3D447864u, 0x3EBD8BBEu, 0x3E3E0F3Fu,
+        0x3E8EFB9Eu, 0xBE847AC5u, 0x3F9E0982u, 0x3E94922Du, 0x3F5F0BCCu, 0x3CDFAAE8u, 0x3F94D1E0u, 0x3ED4083Eu, 0xBD9C5500u, 0x3F03BEA9u, 0x3F7AC3ACu, 0x3F36962Fu,
+        0x3F507BF2u, 0xBCE30560u, 0x3F83DF49u, 0x3F16D1F4u, 0x3EFE74A9u, 0x3E801FF9u, 0x3F0EAB56u, 0x3F282A88u, 0x3EBE29B0u, 0x3F42D817u, 0x3EF30696u, 0x3F679429u,
+        0xBE757B26u, 0x3E93B62Bu, 0x3F4A42FEu, 0x3F0DEA68u, 0x3E3773CAu, 0x3F392C7Au, 0x3F53DFC4u, 0x3F51CC36u, 0x3F37EE6Au, 0x3E0FFA8Cu, 0x3F5208CEu, 0x3EC64604u,
+        0xBE16B73Eu, 0x3D7DCF28u, 0x3DEE8759u, 0x3F1C636Cu, 0x3EBD7E08u, 0x3EA564A2u, 0x3F5833D0u, 0x3F402343u, 0x3F51376Cu, 0x3EA293B6u, 0x3F80FDE3u, 0x3F37ABE7u,
+        0x3F671F08u, 0x3ECD7E94u, 0x3F93A988u, 0x3F2ACE9Cu, 0xBE1E1DF0u, 0x3F04E1A8u, 0x3ACBADC0u, 0x3F58028Cu, 0xBC194128u, 0x3E597CBEu, 0x3DE8BBE5u, 0x3EEB071Du,
+        0xBE0B3EE8u, 0x3F3A87EAu, 0x3DE4C118u, 0x3F8072E6u, 0x3E993900u, 0x3EB7ABECu, 0x3F22333Au, 0x3F05CF58u, 0x3F671F08u, 0x3ECD7E94u, 0x3F93A988u, 0x3F2ACE9Cu,
+        0x3E3773CAu, 0x3F392C7Au, 0x3F53DFC4u, 0x3F51CC36u, 0x3E9A6768u, 0x3F576211u, 0x3F8AB988u, 0x3F6F3325u, 0xBEE99ACEu, 0x3F284738u, 0x3F275CC3u, 0x3FA5185Eu,
+        0x3EA1B39Au, 0x3DA81B4Du, 0x3F87AA82u, 0x3E328792u, 0xBE16B73Eu, 0x3D7DCF28u, 0x3DEE8759u, 0x3F1C636Cu, 0x3EFF5705u, 0x3EDCC1DEu, 0x3F2F3BA0u, 0x3F2619F1u,
+        0x3F13C22Cu, 0x3F61297Eu, 0x3F243220u, 0x3F9776F5u, 0x3F13C22Cu, 0x3F61297Eu, 0x3F243220u, 0x3F9776F5u, 0x3F1FD255u, 0x3F55DB73u, 0x3F767CA9u, 0x3F783907u,
+        0x3E9F7B1Cu, 0xBC2B7740u, 0x3F0C0DC8u, 0x3F053D39u, 0x3ECCF20Au, 0x3F2D1613u, 0x3F1DBBA5u, 0x3F4938EBu, 0x3E076078u, 0x3E73B8E0u, 0x3F99C669u, 0x3EC21DB6u,
+        0x3F423BC0u, 0x3E12AB5Au, 0x3F665C64u, 0x3F293AD6u, 0x3F069679u, 0x3F2E63DAu, 0x3F3896DFu, 0x3F80C25Fu, 0x3D227049u, 0x3EFD2808u, 0x3E17C18Eu, 0x3F619ACCu,
+        0x3ED3A965u, 0x3E0FA6D8u, 0x3F91CDF9u, 0x3ECFF210u, 0x3E377972u, 0x3F398A18u, 0x3F114EFEu, 0x3F5229D6u, 0x3F43F194u, 0x3EBC160Du, 0x3F86CE28u, 0x3F08B900u,
+        0x3EB5F9EAu, 0x3EAA5178u, 0x3F0690F1u, 0x3EF292BEu, 0x3E105718u, 0x3F14A3D1u, 0x3F179E28u, 0x3F6FBFA9u, 0x3E0C9D74u, 0x3F535C22u, 0x3EB637DDu, 0x3F973BFDu,
+        0x3F3A38E3u, 0x3E1807FAu, 0x3F6AFD3Du, 0x3EE78CD5u, 0x3E0369D0u, 0x3EEFE6CDu, 0x3F0C09C0u, 0x3F3EE808u, 0x3EECC00Au, 0xBD7C0068u, 0x3F855C6Cu, 0x3D89B422u,
+        0xBEFCCA70u, 0x3DF640BEu, 0x3EA30206u, 0x3E69CF8Bu, 0xBEAB12E3u, 0x3E0C89E9u, 0x3F5CC27Eu, 0x3EADA97Eu, 0x3E2986C8u, 0x3F1A1473u, 0x3F2EF1B0u, 0x3F342ED7u,
+        0xBCC326E0u, 0x3F2BD4E0u, 0x3F92515Eu, 0x3F898920u, 0x3F84D9F8u, 0x3F15D53Bu, 0x3F8F8982u, 0x3F59E48Du,
+    };
+    constexpr int32_t kRegularAsymmetricClasses[80] = {
+        2, 0, 1, 0, 0, 1, 2, 0, 2, 1, 2, 1,
+        1, 2, 2, 0, 1, 0, 1, 1, 1, 2, 0, 0,
+        0, 1, 0, 2, 2, 2, 0, 2, 1, 0, 2, 2,
+        0, 0, 1, 1, 1, 2, 2, 1, 1, 1, 2, 1,
+        0, 2, 2, 0, 1, 1, 2, 1, 2, 2, 0, 0,
+        2, 1, 1, 0, 1, 2, 2, 1, 1, 2, 0, 0,
+        1, 2, 1, 1, 0, 0, 0, 2,
+    };
+    constexpr uint32_t kRegularAsymmetricScoreBits[80] = {
+        0x3F7E0000u, 0x3F7A0000u, 0x3F770000u, 0x3F720000u, 0x3F6F0000u, 0x3F6F0000u, 0x3F6F0000u, 0x3F6C0000u, 0x3F680000u, 0x3F640000u, 0x3F610000u, 0x3F600000u,
+        0x3F5F0000u, 0x3F5F0000u, 0x3F5C0000u, 0x3F5B0000u, 0x3F5A0000u, 0x3F550000u, 0x3F510000u, 0x3F4E0000u, 0x3F7C0000u, 0x3F7C0000u, 0x3F7A0000u, 0x3F780000u,
+        0x3F770000u, 0x3F760000u, 0x3F740000u, 0x3F710000u, 0x3F700000u, 0x3F6C0000u, 0x3F6B0000u, 0x3F6B0000u, 0x3F690000u, 0x3F680000u, 0x3F650000u, 0x3F630000u,
+        0x3F620000u, 0x3F600000u, 0x3F5E0000u, 0x3F5D0000u, 0x3F7E0000u, 0x3F7E0000u, 0x3F7D0000u, 0x3F7B0000u, 0x3F790000u, 0x3F780000u, 0x3F780000u, 0x3F770000u,
+        0x3F760000u, 0x3F760000u, 0x3F760000u, 0x3F730000u, 0x3F6C0000u, 0x3F6B0000u, 0x3F6B0000u, 0x3F6A0000u, 0x3F6A0000u, 0x3F6A0000u, 0x3F660000u, 0x3F660000u,
+        0x3F7F0000u, 0x3F7D0000u, 0x3F7D0000u, 0x3F7C0000u, 0x3F7A0000u, 0x3F780000u, 0x3F770000u, 0x3F760000u, 0x3F760000u, 0x3F740000u, 0x3F730000u, 0x3F720000u,
+        0x3F6D0000u, 0x3F6D0000u, 0x3F6C0000u, 0x3F6B0000u, 0x3F6A0000u, 0x3F6A0000u, 0x3F660000u, 0x3F650000u,
+    };
+    constexpr uint32_t kRegularAsymmetricCounts[4] = {
+        20, 20, 20, 20,
     };
 }
