@@ -47,6 +47,7 @@ check :
 	cd examples/import_moe_demo && make clean && make && make release && make run && cd -
 	cd examples/import_lstm_demo && make clean && make && make release && make run && cd -
 	cd examples/onnx_digits_int8 && make clean && make && make release && make run && cd -
+	cd examples/int8_on_device_training && make clean && make && make release && make run && cd -
 	cd examples/tflite_digits_int8 && make clean && make && make release && make run && cd -
 	cd examples/tflite_mobilenet_v3_int8 && make clean && make && make release && make run && cd -
 	cd examples/tflite_streaming_int8 && make clean && make && make release && make run && cd -

@@ -35,6 +35,12 @@
 #include "model_palette.hpp"
 #include "model_int16x8.hpp"
 #include "reference.hpp"
+// The trainable models of examples/int8_on_device_training (namespace adapt).
+#include "../../examples/int8_on_device_training/model_head.hpp"
+#include "../../examples/int8_on_device_training/model_bias.hpp"
+#include "../../examples/int8_on_device_training/model_bias_head.hpp"
+#include "../../examples/int8_on_device_training/model_sparse.hpp"
+#include "../../examples/int8_on_device_training/model_last_two.hpp"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -366,6 +372,79 @@ uint32_t hashDetections(uint32_t h, const typename Post::OutputType& out)
         }
         bits[5] = static_cast<uint32_t>(out.classes[k]);
         h = fnv(h, bits, 6);
+    }
+    return h;
+}
+
+// On-device training (examples/int8_on_device_training): one generated
+// trainable model per method behind one interface. A step is forward() and
+// backward(); the deltas are fixed (target class s % 10 at 0.9, the rest at
+// -0.1) so the host and the board need no softmax, and the masks still come
+// from each forward pass. Every float operation is the same on both sides
+// with -ffp-contract=off (the image and gen_tables are built with it).
+constexpr float kTrainRate = 0.01f;
+
+#define T1_TRAIN_METHOD(NS)                                                                                     \
+    struct Train_##NS                                                                                           \
+    {                                                                                                           \
+        typedef adapt::NS::ModelTrainable Params;                                                               \
+        static const char* name() { return "train_" #NS; }                                                      \
+        static size_t deltaSize() { return adapt::NS::kModelDeltaSize; }                                        \
+        static size_t trainableBytes() { return adapt::NS::kModelTrainableBytes; }                              \
+        static void init(Params& p) { adapt::NS::initTrainable(p); }                                            \
+        __attribute__((noinline)) static void forward(const Params& p, const int8_t* in, int8_t* out, int8_t* arena) \
+        {                                                                                                       \
+            adapt::NS::forward(p, in, out, arena);                                                              \
+        }                                                                                                       \
+        __attribute__((noinline)) static void backward(Params& p, const int8_t* in, const int8_t* out, int8_t* arena, \
+                                                       float* d)                                                \
+        {                                                                                                       \
+            adapt::NS::backward(p, in, out, arena, d, kTrainRate);                                              \
+        }                                                                                                       \
+    };
+T1_TRAIN_METHOD(head)
+T1_TRAIN_METHOD(bias)
+T1_TRAIN_METHOD(bias_head)
+T1_TRAIN_METHOD(sparse)
+T1_TRAIN_METHOD(last_two)
+#undef T1_TRAIN_METHOD
+
+constexpr size_t kTrainDeltaSize = 384;   // the largest kModelDeltaSize of the methods
+static_assert(adapt::head::kModelDeltaSize <= kTrainDeltaSize && adapt::bias::kModelDeltaSize <= kTrainDeltaSize &&
+                  adapt::bias_head::kModelDeltaSize <= kTrainDeltaSize &&
+                  adapt::sparse::kModelDeltaSize <= kTrainDeltaSize &&
+                  adapt::last_two::kModelDeltaSize <= kTrainDeltaSize,
+              "delta scratch");
+
+inline void trainDeltas(uint32_t s, float* d)
+{
+    for (uint32_t c = 0; c < 10; ++c)
+    {
+        d[c] = (c == s % 10u) ? 0.9f : -0.1f;
+    }
+}
+
+// One step on each of the kFrames digits, then the hash of the trained
+// model's logits on all of them.
+template<typename M>
+uint32_t hashTraining(const uint8_t (*pixels)[64], typename M::Params& params, int8_t* arena, float* d)
+{
+    M::init(params);
+    int8_t in[digits::kModelInputSize];
+    int8_t out[digits::kModelOutputSize];
+    for (uint32_t s = 0; s < kFrames; ++s)
+    {
+        digitsInput8(pixels[s], in);
+        M::forward(params, in, out, arena);
+        trainDeltas(s, d);
+        M::backward(params, in, out, arena, d);
+    }
+    uint32_t h = 0x811C9DC5u;
+    for (uint32_t s = 0; s < kFrames; ++s)
+    {
+        digitsInput8(pixels[s], in);
+        M::forward(params, in, out, arena);
+        h = fnv(h, out, digits::kModelOutputSize);
     }
     return h;
 }

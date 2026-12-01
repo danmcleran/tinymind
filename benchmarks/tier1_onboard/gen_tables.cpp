@@ -340,6 +340,26 @@ int main(int argc, char* argv[])
     std::fprintf(f, "#define HASH_DET_FAST 0x%08Xu\n#define HASH_DET_REGULAR 0x%08Xu\n#define HASH_DET_SSD 0x%08Xu\n",
                  hDetFast, hDetRegular, hDetSsd);
     std::fprintf(f, "#define HASH_PALETTE 0x%08Xu\n", hPalette);
+    // On-device training: the logits after one step per digit, per method.
+    {
+        static int8_t trainArena[adapt::head::kModelArenaSize];
+        static float d[t1::kTrainDeltaSize];
+        static t1::Train_head::Params pHead;
+        static t1::Train_bias::Params pBias;
+        static t1::Train_bias_head::Params pBiasHead;
+        static t1::Train_sparse::Params pSparse;
+        static t1::Train_last_two::Params pLastTwo;
+        const uint32_t ht[5] = {t1::hashTraining<t1::Train_head>(pixels, pHead, trainArena, d),
+                                t1::hashTraining<t1::Train_bias>(pixels, pBias, trainArena, d),
+                                t1::hashTraining<t1::Train_bias_head>(pixels, pBiasHead, trainArena, d),
+                                t1::hashTraining<t1::Train_sparse>(pixels, pSparse, trainArena, d),
+                                t1::hashTraining<t1::Train_last_two>(pixels, pLastTwo, trainArena, d)};
+        std::fprintf(f, "#define HASH_TRAIN_HEAD 0x%08Xu\n#define HASH_TRAIN_BIAS 0x%08Xu\n"
+                        "#define HASH_TRAIN_BIAS_HEAD 0x%08Xu\n#define HASH_TRAIN_SPARSE 0x%08Xu\n"
+                        "#define HASH_TRAIN_LAST_TWO 0x%08Xu\n", ht[0], ht[1], ht[2], ht[3], ht[4]);
+        std::printf("train head %08X bias %08X bias_head %08X sparse %08X last_two %08X\n", ht[0], ht[1], ht[2],
+                    ht[3], ht[4]);
+    }
     // The MobileNetV3 image's expected hash: TFLM's own outputs for the same
     // kFrames test digits, so a match on the board is a match with TFLM.
     uint32_t hMnv3 = 0x811C9DC5u;

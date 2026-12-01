@@ -153,6 +153,30 @@ over 172,530 scores 1.41M. The scratch includes the regular form's accumulator, 
 above the harness is 200 bytes on the F411 and 240 to 264 bytes on the L031. The L031 -O3 image is 31,452
 bytes of flash.
 
+### On-device training (`IMG=train`)
+
+One training step of `examples/int8_on_device_training`'s models: `forward()` over the trained
+parameters in RAM, then the generated `backward()`, with fixed float deltas (target class at 0.9, the
+others at -0.1, so neither side needs a softmax; the masks come from each forward pass). One step per
+digit on the first 8 test digits must leave a model whose logits hash to the host's; the image and
+`gen_tables` are built with `-ffp-contract=off`, since the F411's FPU would otherwise fuse multiplies
+and adds the host does not. The F411 runs every method in one image; the L031 one per method
+(`TRAIN=<method>`), at -O2, the only level at which they fit its 32 KB of flash.
+
+| Method | F411 -O3 forward | F411 -O3 backward | F411 -O2 backward | L031 -O2 forward | L031 -O2 backward |
+|---|---:|---:|---:|---:|---:|
+| `head` | 471,580 | 122,029 (1.2) | 124,559 | 786,719 | 2,560,338 (80.0) |
+| `bias` | 474,081 | 69,762 (0.7) | 78,466 | 789,093 | 1,655,026 (51.7) |
+| `bias_head` | 471,480 | 194,492 (1.9) | 206,200 | 786,216 | 4,210,603 (131.6) |
+| `sparse` | 471,431 | 200,351 (2.0) | 213,591 | 788,810 | 4,370,534 (136.6) |
+| `last_two` | 471,208 | 189,544 (1.9) | 202,709 | 788,947 | 4,105,287 (128.3) |
+
+`forward()` costs what the inference-only digits model does with scalar kernels (477,010 on the F411 at
+-O3). The L031 has no FPU: its float deltas run in software, and a step costs 3.1 to 6.5 inferences
+against 1.15 to 1.42 on the F411. The first version of the float rounding converted every weight step
+through `int64_t`, a library call per weight on the Cortex-M4: head-only `backward()` took 626,760
+cycles at -O3 before it converted through `int32_t` (clamped at 2^30).
+
 ### Stack
 
 The deepest stack each workload adds, above what the harness itself uses at the same point (`-O3`):
@@ -229,7 +253,8 @@ make all-run                        # F411, -O3, scalar kernels: every image
 make DSP=1 all-run                  # F411 with the Arm DSP backend
 make BOARD=l031 LEVEL=O2 all-run    # Cortex-M0+
 make BOARD=l031 IMG=features run    # one image
+make BOARD=l031 LEVEL=O2 IMG=train TRAIN=sparse run   # one training method on the L031
 ```
 
-`make run` writes `results/raw_<img>_<board>_<level>[_dsp][_layers].txt`. The probe serials come from
+`make run` writes `results/raw_<img>_<board>_<level>[_dsp][_layers][_<method>].txt`. The probe serials come from
 `../framework_comparison_f411/local.mk` (`STLINK_f411`, `STLINK_l031`) or `STLINK=<serial>`.
