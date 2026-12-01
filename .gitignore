@@ -60,6 +60,7 @@ examples/iris/output/
 examples/energy_efficiency/output/
 examples/optical_digits/output/
 examples/onnx_digits_int8/output/
+examples/int8_on_device_training/output/
 examples/tflite_digits_int8/output/
 examples/tflite_mobilenet_v3_int8/output/
 examples/tflite_streaming_int8/output/

@@ -319,8 +319,9 @@ BOOST_AUTO_TEST_CASE(qtrain_round_half_away_from_zero)
     BOOST_TEST(D::round(-2.5) == -3);
     BOOST_TEST(D::round(2.4999) == 2);
     BOOST_TEST(D::round(-0.49) == 0);
-    BOOST_TEST(D::round(1.0e15) == 1099511627776LL);
-    BOOST_TEST(D::round(-1.0e15) == -1099511627776LL);
+    BOOST_TEST(D::round(1.0e15) == 1073741824LL);
+    BOOST_TEST(D::round(-1.0e15) == -1073741824LL);
+    BOOST_TEST(D::round(1073741823.4) == 1073741823LL);
     BOOST_TEST(Q::round(qtrain_test::toValue<qtrain_test::Q16>(2.5)) == 3);
     BOOST_TEST(Q::round(qtrain_test::toValue<qtrain_test::Q16>(-2.5)) == -3);
     BOOST_TEST(Q::round(qtrain_test::toValue<qtrain_test::Q16>(-0.25)) == 0);

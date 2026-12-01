@@ -1,0 +1,20 @@
+img=train board=f411 level=O3 dsp=0 compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
+size   99492	      0	  13948	 113440	  1bb20	build/f411/O3/train.elf
+# begin bench
+work=train_head_forward med=471580 min=471580 max=471582 stack=952 match=1 
+work=train_head_backward med=122029 min=121194 max=122836 stack=952 match=1 
+trainable=2600 deltas=40 arena=1024 
+work=train_bias_forward med=474081 min=474081 max=474081 stack=952 match=1 
+work=train_bias_backward med=69762 min=68617 max=71025 stack=952 match=1 
+trainable=136 deltas=1536 arena=1024 
+work=train_bias_head_forward med=471480 min=471480 max=471480 stack=952 match=1 
+work=train_bias_head_backward med=194492 min=183385 max=196966 stack=952 match=1 
+trainable=2696 deltas=1536 arena=1024 
+work=train_sparse_forward med=471431 min=471431 max=471431 stack=944 match=1 
+work=train_sparse_backward med=200351 min=189098 max=203547 stack=944 match=1 
+trainable=2824 deltas=1536 arena=1024 
+work=train_last_two_forward med=471208 min=471208 max=471208 stack=944 match=1 
+work=train_last_two_backward med=189544 min=167876 max=198324 stack=944 match=1 
+trainable=2792 deltas=1064 arena=1024 
+stack_baseline=352 static_ram=13948 
+# end bench

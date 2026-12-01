@@ -55,7 +55,7 @@ that `forward()` takes first, `crossEntropyDeltas()` for a softmax output and
 and int32 biases (see the ONNX importer's README for the rules). On the
 committed digits model, training the last convolution's biases and two of
 its channels and the dense layer keeps 1,416 bytes of parameters in RAM and
-2 KB of float delta scratch, and the arena stays 1,536 bytes.
+1,088 bytes of float delta scratch, and the arena stays 1,536 bytes.
 
 A model with a float input and output (QUANTIZE first, DEQUANTIZE last) is
 imported from the int8 tensors behind them: quantize the input with

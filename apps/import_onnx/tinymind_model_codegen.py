@@ -1609,7 +1609,7 @@ class TrainPlan:
     logits: int                # the layer whose output the caller's deltas are for
     specs: dict                # layer index -> (train biases, weight channels: None, "all" or a list)
     keep: frozenset            # tensors backward() reads, live to the end of the model
-    delta_size: int            # ModelTrainValue elements of delta scratch (two halves)
+    delta_size: int            # ModelTrainValue elements of delta scratch (a layer's and its input's)
 
 
 def plan_training(layers, trainable: dict) -> TrainPlan:
@@ -1800,23 +1800,23 @@ def _emit_training(p: list, layers, sizes: dict, train: TrainPlan, value_type: s
 
 def _emit_backward(p: list, layers, sizes: dict, train: TrainPlan, ptr) -> None:
     """backward(): from the logits' deltas down to the earliest trained layer."""
-    half = train.delta_size // 2
+    size = train.delta_size
     p.append("    /**\n"
              "     * One SGD step on every trained parameter, from deltas[0, kModelLogitSize): the\n"
              "     * logits' deltas, -dL/dz in real units (crossEntropyDeltas() writes them for a\n"
              "     * softmax model). Run it after forward() with the same params, input, output and\n"
              "     * arena, left as forward() left them. deltas is kModelDeltaSize elements of\n"
-             "     * scratch and is overwritten.\n"
+             "     * scratch and is overwritten: each layer's deltas sit at one end of it and its\n"
+             "     * input's at the other.\n"
              "     */\n")
     p.append("    inline void backward(ModelTrainable& params, const int8_t* input, const int8_t* output, int8_t* arena,\n"
              "                         ModelTrainValue* deltas, const ModelTrainValue learningRate)\n    {\n"
              "        (void)params;\n        (void)input;\n        (void)output;\n        (void)arena;\n"
-             "        (void)learningRate;\n"
-             "        ModelTrainValue* d = deltas;\n"
-             f"        ModelTrainValue* next = deltas + {half};\n"
-             "        ModelTrainValue* swap = nullptr;\n"
-             "        (void)next;\n        (void)swap;\n")
-    flip = "        swap = d;\n        d = next;\n        next = swap;\n"
+             "        (void)learningRate;\n")
+    cur = 0          # where the current layer's output deltas start
+
+    def at(offset: int) -> str:
+        return "deltas" if offset == 0 else f"(deltas + {offset})"
     for i in range(train.logits, train.first - 1, -1):
         layer = layers[i]
         nm = ti.sanitize(layer.name)
@@ -1826,17 +1826,21 @@ def _emit_backward(p: list, layers, sizes: dict, train: TrainPlan, ptr) -> None:
         src = ptr(layer.sources[0])
         n = sizes[i]
         below = i > train.first
+        # The input's deltas go to the other end of the scratch, so they never
+        # overlap the output's (delta_size holds both).
+        nxt = size - sizes[layer.sources[0]] if cur == 0 else 0
+        d, nx = at(cur), at(nxt)
         p.append(f"        // [{i}] {layer.op_type} {nm}\n")
         if layer.op_type in TRAIN_WEIGHT_OPS or layer.op_type == "AveragePool":
             spec = train.specs.get(i)
             weights = (f"params.{nm}_weights" if spec is not None and spec[1] is not None else f"{k}_Weights")
             back = f"tinymind::QBackward<model_detail::{nm}_type, ModelTrainValue>"
             p.append(f"        tinymind::qMaskClampedDeltas<int8_t, ModelTrainValue>({out}, {layer.act_min}, "
-                     f"{layer.act_max}, {n}, d);\n")
+                     f"{layer.act_max}, {n}, {d});\n")
             if below:
-                p.append(f"        {back}::inputDeltas({weights}, model_detail::{nm}_train_scales, d, next);\n")
+                p.append(f"        {back}::inputDeltas({weights}, model_detail::{nm}_train_scales, {d}, {nx});\n")
             if spec is not None:
-                p.append(f"        {back}::updateBiases(params.{nm}_biases, model_detail::{nm}_train_scales, d, "
+                p.append(f"        {back}::updateBiases(params.{nm}_biases, model_detail::{nm}_train_scales, {d}, "
                          "learningRate);\n")
                 if spec[1] is not None:
                     if spec[1] == "all":
@@ -1844,18 +1848,18 @@ def _emit_backward(p: list, layers, sizes: dict, train: TrainPlan, ptr) -> None:
                     else:
                         chans, count = f"model_detail::{nm}_train_channels", len(spec[1])
                     p.append(f"        {back}::updateWeights(params.{nm}_weights, {src}, {layer.input_zp}, "
-                             f"model_detail::{nm}_train_scales, d, learningRate, {chans}, {count});\n")
+                             f"model_detail::{nm}_train_scales, {d}, learningRate, {chans}, {count});\n")
             if below:
-                p.append(flip)
+                cur = nxt
         elif layer.op_type == "Relu":
             p.append(f"        tinymind::qMaskClampedDeltas<int8_t, ModelTrainValue>({out}, {layer.output_zp}, 127, "
-                     f"{n}, d);\n")
+                     f"{n}, {d});\n")
         elif layer.op_type == "MaxPool":
             p.append(f"        tinymind::QMaxPoolBackward<ModelTrainValue, {g['InputHeight']}, {g['InputWidth']}, "
                      f"{g['InputChannels']}, {g['KernelHeight']}, {g['KernelWidth']}, {g['StrideH']}, "
                      f"{g['StrideW']}, {g.get('PadTop', 0)}, {g.get('PadBottom', 0)}, {g.get('PadLeft', 0)}, "
-                     f"{g.get('PadRight', 0)}>::inputDeltas({src}, {out}, d, next);\n")
-            p.append(flip)
+                     f"{g.get('PadRight', 0)}>::inputDeltas({src}, {out}, {d}, {nx});\n")
+            cur = nxt
         else:   # AvgPool2D, Mean
             if layer.op_type == "Mean":
                 kh, kw, sh, sw, pads = g["InputHeight"], g["InputWidth"], 1, 1, (0, 0, 0, 0)
@@ -1863,11 +1867,11 @@ def _emit_backward(p: list, layers, sizes: dict, train: TrainPlan, ptr) -> None:
                 kh, kw, sh, sw = g["KernelHeight"], g["KernelWidth"], g["StrideH"], g["StrideW"]
                 pads = tuple(g.get(x, 0) for x in ("PadTop", "PadBottom", "PadLeft", "PadRight"))
             p.append(f"        tinymind::qMaskClampedDeltas<int8_t, ModelTrainValue>({out}, {layer.act_min}, "
-                     f"{layer.act_max}, {n}, d);\n")
+                     f"{layer.act_max}, {n}, {d});\n")
             p.append(f"        tinymind::QAvgPoolBackward<ModelTrainValue, {g['InputHeight']}, {g['InputWidth']}, "
                      f"{g['InputChannels']}, {kh}, {kw}, {sh}, {sw}, {pads[0]}, {pads[1]}, {pads[2]}, "
-                     f"{pads[3]}>::inputDeltas(d, next);\n")
-            p.append(flip)
+                     f"{pads[3]}>::inputDeltas({d}, {nx});\n")
+            cur = nxt
     p.append("    }\n")
 
 
@@ -2026,8 +2030,11 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
                        last_scratch=det_scratch, keep=train.keep if train is not None else frozenset())
     check_plan(plan)
     if train is not None:
-        largest = max(sizes[j] for j in range(train.first, train.logits + 1))
-        train.delta_size = 2 * largest
+        # Each layer that passes deltas down holds its output's and its input's
+        # at once, at the two ends of the scratch.
+        pairs = [sizes[i] + sizes[layers[i].sources[0]] for i in range(train.first + 1, train.logits + 1)
+                 if layers[i].op_type != "Relu"]
+        train.delta_size = max([sizes[train.logits]] + pairs)
 
     last = len(layers) - 1
     out_layer = layers[last]

@@ -141,22 +141,26 @@ namespace tinymind {
                 return static_cast<ValueType>(0);
             }
 
-            // Nearest integer, half away from zero. Values beyond +-2^40 are
-            // clamped there first: every caller saturates to int32 anyway.
+            // Nearest integer, half away from zero. Values beyond +-2^30 are
+            // clamped there first (every caller saturates to int32 or int8
+            // anyway), so the conversion is to int32: one instruction with a
+            // single-precision FPU, where a conversion to int64 is a library
+            // call per weight.
             static int64_t round(const ValueType& value)
             {
-                const ValueType limit = static_cast<ValueType>(1099511627776.0);
+                const ValueType limit = static_cast<ValueType>(1073741824.0);
                 if (value >= limit)
                 {
-                    return static_cast<int64_t>(1099511627776LL);
+                    return static_cast<int64_t>(1073741824);
                 }
                 if (value <= -limit)
                 {
-                    return -static_cast<int64_t>(1099511627776LL);
+                    return -static_cast<int64_t>(1073741824);
                 }
 
                 const ValueType half = static_cast<ValueType>(0.5);
-                return (value >= zero()) ? static_cast<int64_t>(value + half) : -static_cast<int64_t>(half - value);
+                return (value >= zero()) ? static_cast<int64_t>(static_cast<int32_t>(value + half))
+                                         : -static_cast<int64_t>(static_cast<int32_t>(half - value));
             }
         };
 

@@ -39,6 +39,9 @@
 //   WORK_DETECT    detection post-processing (QDetectionPostProcess): 192
 //                  anchors, 3 classes, fast and regular NMS; with DETECT_SSD
 //                  (F411) also SSD MobileNet v1's 1,917 anchors x 90 classes
+//   WORK_TRAIN     on-device training of the digits model
+//                  (examples/int8_on_device_training): forward() and the
+//                  generated backward() (float deltas) for each method
 //
 // Prints one key=value line per workload over the ST-LINK virtual COM port.
 #include "board.hpp"
@@ -50,8 +53,9 @@
 #endif
 
 #if !defined(WORK_INT8) && !defined(WORK_INT4) && !defined(WORK_PALETTE) && !defined(WORK_BLOB) && \
-    !defined(WORK_MNV3) && !defined(WORK_16X8) && !defined(WORK_FEATURES) && !defined(WORK_DETECT)
-#error "define one of WORK_INT8, WORK_INT4, WORK_PALETTE, WORK_BLOB, WORK_MNV3, WORK_16X8, WORK_FEATURES, WORK_DETECT"
+    !defined(WORK_MNV3) && !defined(WORK_16X8) && !defined(WORK_FEATURES) && !defined(WORK_DETECT) && \
+    !defined(WORK_TRAIN)
+#error "define one of WORK_INT8, WORK_INT4, WORK_PALETTE, WORK_BLOB, WORK_MNV3, WORK_16X8, WORK_FEATURES, WORK_DETECT, WORK_TRAIN"
 #endif
 
 #if defined(WORK_MNV3)
@@ -335,6 +339,88 @@ void timeDetect(const char* name, const Post& post, const int8_t* boxes, const i
 }
 #endif
 
+#if defined(WORK_TRAIN)
+alignas(adapt::head::kModelArenaAlignment) int8_t gTrainArena[adapt::head::kModelArenaSize];
+int8_t gTrainIn[digits::kModelInputSize];
+int8_t gTrainOut[digits::kModelOutputSize];
+float gDeltas[t1::kTrainDeltaSize];
+uint32_t gForward[REPS];
+
+const char* joined(char* out, const char* a, const char* b)
+{
+    char* o = out;
+    for (; *a != 0; ++a)
+    {
+        *o++ = *a;
+    }
+    for (; *b != 0; ++b)
+    {
+        *o++ = *b;
+    }
+    *o = 0;
+    return out;
+}
+
+template<typename M>
+typename M::Params& trainParams()
+{
+    static typename M::Params params;
+    return params;
+}
+
+template<typename M>
+void oneStep()
+{
+    typename M::Params& p = trainParams<M>();
+    t1::digitsInput8(kDigitPixels[0], gTrainIn);
+    M::forward(p, gTrainIn, gTrainOut, gTrainArena);
+    t1::trainDeltas(0, gDeltas);
+    M::backward(p, gTrainIn, gTrainOut, gTrainArena, gDeltas);
+}
+
+// The hash of a few steps against the host's, then REPS steps cycling
+// through the digits, forward() and backward() timed apart. Reports the
+// backward() line with the method's RAM: the trained parameters, the float
+// delta scratch and the arena.
+template<typename M>
+void timeTrain(uint32_t expect)
+{
+    typename M::Params& p = trainParams<M>();
+    const bool match = t1::hashTraining<M>(kDigitPixels, p, gTrainArena, gDeltas) == expect;
+    M::init(p);
+    for (int r = 0; r < REPS; ++r)
+    {
+        const uint32_t s = static_cast<uint32_t>(r) % t1::kFrames;
+        t1::digitsInput8(kDigitPixels[s], gTrainIn);
+        uint32_t a = board_cycles();
+        M::forward(p, gTrainIn, gTrainOut, gTrainArena);
+        gForward[r] = board_cycles() - a;
+        t1::trainDeltas(s, gDeltas);
+        a = board_cycles();
+        M::backward(p, gTrainIn, gTrainOut, gTrainArena, gDeltas);
+        gT[r] = board_cycles() - a;
+    }
+    const uint32_t stack = stackOf(oneStep<M>);
+    uint32_t backward[REPS];
+    for (int r = 0; r < REPS; ++r)
+    {
+        backward[r] = gT[r];
+        gT[r] = gForward[r];
+    }
+    char name[48];
+    report(joined(name, M::name(), "_forward"), stack, match);
+    for (int r = 0; r < REPS; ++r)
+    {
+        gT[r] = backward[r];
+    }
+    report(joined(name, M::name(), "_backward"), stack, match);
+    kv("trainable", static_cast<uint32_t>(M::trainableBytes()));
+    kv("deltas", static_cast<uint32_t>(M::deltaSize() * sizeof(float)));
+    kv("arena", static_cast<uint32_t>(sizeof(gTrainArena)));
+    board_puts("\n");
+}
+#endif
+
 #if defined(WORK_FEATURES)
 tinymind::QMelWorkspace<t1::kMelN> gWs;
 int16_t gFrame[t1::kMelN];
@@ -351,7 +437,7 @@ void oneMel() { t1::runMel(kMel, gFrame, gLogMel, gWs); }
 void oneMfcc() { t1::runMfcc(kMfcc, gLogMel, gCoeffs); }
 void oneKMeans() { gSink = t1::runKMeans(kKMeans, gFeat[0]); }
 void oneGauss() { gSink = t1::runGaussian(kGauss, gFeat[0]); }
-#elif !defined(WORK_DETECT)
+#elif !defined(WORK_DETECT) && !defined(WORK_TRAIN)
 void oneModel() { runOne(0); }
 #endif
 
@@ -374,7 +460,29 @@ int main()
 
     // Each workload: one untimed call (warms the flash accelerator and
     // branch state), then REPS timed calls cycling through the inputs.
-#if defined(WORK_DETECT)
+#if defined(WORK_TRAIN)
+#if !defined(TRAIN_ONLY_head) && !defined(TRAIN_ONLY_bias) && !defined(TRAIN_ONLY_bias_head) && \
+    !defined(TRAIN_ONLY_sparse) && !defined(TRAIN_ONLY_last_two)
+#define TRAIN_ALL 1
+#else
+#define TRAIN_ALL 0
+#endif
+#if defined(TRAIN_ONLY_head) || TRAIN_ALL
+    timeTrain<t1::Train_head>(HASH_TRAIN_HEAD);
+#endif
+#if defined(TRAIN_ONLY_bias) || TRAIN_ALL
+    timeTrain<t1::Train_bias>(HASH_TRAIN_BIAS);
+#endif
+#if defined(TRAIN_ONLY_bias_head) || TRAIN_ALL
+    timeTrain<t1::Train_bias_head>(HASH_TRAIN_BIAS_HEAD);
+#endif
+#if defined(TRAIN_ONLY_sparse) || TRAIN_ALL
+    timeTrain<t1::Train_sparse>(HASH_TRAIN_SPARSE);
+#endif
+#if defined(TRAIN_ONLY_last_two) || TRAIN_ALL
+    timeTrain<t1::Train_last_two>(HASH_TRAIN_LAST_TWO);
+#endif
+#elif defined(WORK_DETECT)
     timeDetect("detect_fast_192x3", kDetFast, kDetSmallBoxEncodings, kDetSmallClassScores, t1::kDetSets, oneFast,
                HASH_DET_FAST);
     timeDetect("detect_regular_192x3", kDetRegular, kDetSmallBoxEncodings, kDetSmallClassScores, t1::kDetSets,

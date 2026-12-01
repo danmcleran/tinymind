@@ -4,7 +4,7 @@
 # learning step. Shares the board support and the ST-LINK selection of
 # ../framework_comparison_f411. See README.md.
 #
-# One workload group per image (IMG=int8 | int4 | palette | blob | mnv3 | 16x8 | features | detect), so each
+# One workload group per image (IMG=int8 | int4 | palette | blob | mnv3 | 16x8 | features | detect | train), so each
 # fits the L031K6's 32 KB of flash:
 #
 #   make IMG=int8                build build/<BOARD>/<LEVEL>/<IMG>.elf
@@ -56,8 +56,19 @@ else ifeq ($(IMG),detect)
   ifeq ($(BOARD),f411)
     WORK += -DDETECT_SSD
   endif
+else ifeq ($(IMG),train)
+  # Float training steps must round as on the host, which has no FMA.
+  WORK = WORK_TRAIN -ffp-contract=off
+  LAYERS ?= 0
+  # TRAIN=<method> builds one method only (the L031K6's 8 KB of RAM holds one
+  # method's trained parameters at a time); the default is every method.
+  TRAIN ?= all
+  ifneq ($(TRAIN),all)
+    WORK += -DTRAIN_ONLY_$(TRAIN)
+    TRAIN_SUFFIX = _$(TRAIN)
+  endif
 else
-  $(error IMG must be int8, int4, palette, blob, mnv3, 16x8, features or detect)
+  $(error IMG must be int8, int4, palette, blob, mnv3, 16x8, features, detect or train)
 endif
 
 # DSP=1 (F411 only) turns on the Arm DSP backend (SMLAD dot products),
@@ -96,8 +107,8 @@ ifeq ($(LAYERS),1)
   SUFFIX   := $(SUFFIX)_layers
 endif
 
-RAW := results/raw_$(IMG)_$(BOARD)_$(LEVEL)$(SUFFIX).txt
-B   := build/$(BOARD)/$(LEVEL)$(SUFFIX)
+RAW := results/raw_$(IMG)_$(BOARD)_$(LEVEL)$(SUFFIX)$(TRAIN_SUFFIX).txt
+B   := build/$(BOARD)/$(LEVEL)$(SUFFIX)$(TRAIN_SUFFIX)
 
 # Probe serials (STLINK_f411 / STLINK_l031) live in the untracked local.mk
 # next door; STLINK=<serial> on the command line overrides it.
@@ -113,13 +124,14 @@ CXXFLAGS = $(CPU) -$(LEVEL) -g -ffunction-sections -fdata-sections -Wall -Wextra
            -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit $(EXTRA)
 LD       = -L$(FC)/board -T $(LDSCRIPT) -nostartfiles --specs=nano.specs --specs=nosys.specs -Wl,--gc-sections
 TM_HDRS  = $(shell find $(TM)/cpp $(TM)/include -name '*.hpp' -o -name '*.h') $(wildcard $(DIGITS)/*.hpp) \
+           $(wildcard $(TM)/examples/int8_on_device_training/*.hpp) \
            $(wildcard $(TM)/examples/tflite_mobilenet_v3_int8/*.hpp)
 
 all: $(B)/$(IMG).elf
 
 build/gen_tables: gen_tables.cpp tier1_common.hpp $(TM_HDRS)
 	@mkdir -p $(@D)
-	$(HOST_CXX) -std=c++14 -O2 -Wall -Wextra -Werror $(TM_INC) -DTINYMIND_ENABLE_FLOAT=1 -DTINYMIND_ENABLE_STD=1 \
+	$(HOST_CXX) -std=c++14 -O2 -ffp-contract=off -Wall -Wextra -Werror $(TM_INC) -DTINYMIND_ENABLE_FLOAT=1 -DTINYMIND_ENABLE_STD=1 \
 	    -I. gen_tables.cpp -o $@
 
 build/tables.h: build/gen_tables $(TM)/examples/optical_digits/optdigits.tes $(DIGITS)/models/digits_int8.bin \
@@ -152,8 +164,21 @@ run: $(B)/$(IMG).elf
 	@! grep -Eq 'match=0' $(B)/$(IMG).txt || { echo "output hash mismatch: board differs from host"; exit 1; }
 	@cp $(B)/$(IMG).txt $(RAW)
 
+# The training image: every method in one image on the F411; on the L031 one
+# image per method, at -O2 only (at -O3 none fits its 32 KB of flash).
+TRAIN_METHODS = head bias bias_head sparse last_two
+
 all-run:
 	@for img in int8 int4 palette blob mnv3 16x8 features detect; do $(MAKE) --no-print-directory IMG=$$img DSP=$(DSP) run || exit 1; done
+ifeq ($(BOARD),l031)
+ifeq ($(LEVEL),O3)
+	@echo "IMG=train: skipped on the L031 at -O3 (no method fits its flash); run LEVEL=O2"
+else
+	@for t in $(TRAIN_METHODS); do $(MAKE) --no-print-directory IMG=train TRAIN=$$t run || exit 1; done
+endif
+else
+	@$(MAKE) --no-print-directory IMG=train DSP=$(DSP) run
+endif
 
 clean:
 	rm -rf build
