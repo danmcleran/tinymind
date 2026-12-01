@@ -2117,10 +2117,46 @@ TRAIN_DRIVER = r"""
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include "qformat.hpp"
 #include "@HEADER@"
 
 namespace
 {
+    // The deltas' type as a double and back: float and double convert, a
+    // QValue is its raw word over 2^F (rounded to nearest on the way in).
+    template<typename T>
+    double asDouble(const T& v)
+    {
+        return static_cast<double>(v);
+    }
+
+    template<unsigned I, unsigned F, bool S, template<typename, unsigned> class R, template<typename> class W>
+    double asDouble(const tinymind::QValue<I, F, S, R, W>& v)
+    {
+        return static_cast<double>(v.getValue()) / static_cast<double>(1ULL << F);
+    }
+
+    template<typename T>
+    struct FromDouble
+    {
+        static T get(const double v)
+        {
+            return static_cast<T>(v);
+        }
+    };
+
+    template<unsigned I, unsigned F, bool S, template<typename, unsigned> class R, template<typename> class W>
+    struct FromDouble<tinymind::QValue<I, F, S, R, W> >
+    {
+        static tinymind::QValue<I, F, S, R, W> get(const double v)
+        {
+            const double scaled = v * static_cast<double>(1ULL << F);
+            const long long raw = static_cast<long long>(scaled < 0 ? scaled - 0.5 : scaled + 0.5);
+            return tinymind::QValue<I, F, S, R, W>(
+                static_cast<typename tinymind::QValue<I, F, S, R, W>::FullWidthFieldType>(raw));
+        }
+    };
+
     struct PrintHook
     {
         void before(std::size_t) {}
@@ -2180,7 +2216,9 @@ int main()
         {
             for (std::size_t k = 0; k < m::kModelLogitSize; ++k)
             {
-                if (std::scanf("%lf", &deltas[k]) != 1) { return 2; }
+                double v = 0.0;
+                if (std::scanf("%lf", &v) != 1) { return 2; }
+                deltas[k] = FromDouble<m::ModelTrainValue>::get(v);
             }
         }
         if (report)
@@ -2188,11 +2226,11 @@ int main()
             std::printf("delta");
             for (std::size_t k = 0; k < m::kModelLogitSize; ++k)
             {
-                std::printf(" %.17g", deltas[k]);
+                std::printf(" %.17g", asDouble(deltas[k]));
             }
             std::printf("\n");
         }
-        m::backward(params, input, output, arena, deltas, static_cast<m::ModelTrainValue>(rate));
+        m::backward(params, input, output, arena, deltas, FromDouble<m::ModelTrainValue>::get(rate));
         if (report)
         {
 @PRINT@
@@ -2390,12 +2428,12 @@ class TrainableModels(unittest.TestCase):
                 out[layer.name] = "bias"
         return out
 
-    def build(self, layers, tag, spec, extra=()):
+    def build(self, layers, tag, spec, extra=(), value_type="double"):
         weights = os.path.join(self.workdir, f"{tag}_weights.hpp")
         model = os.path.join(self.workdir, f"{tag}_model.hpp")
         ti.emit_weights_header(weights, tag, layers)
         gen = cg.emit_model_header(model, tag, layers, os.path.basename(weights), trainable=spec,
-                                   train_value_type="double")
+                                   train_value_type=value_type)
         softmax = layers[-1].op_type == "Softmax"
         src = (TRAIN_DRIVER.replace("@HEADER@", os.path.basename(model)).replace("@NS@", tag)
                .replace("@SOFTMAX@", "true" if softmax else "false")
@@ -2561,6 +2599,91 @@ class TrainableModels(unittest.TestCase):
         spec = {layers[-4].name: [0, 2], layers[-2].name: "weights"}
         shape = (1,) + tuple(layers[0].geometry[k] for k in ("InputChannels", "InputHeight", "InputWidth"))
         self.check_layers(layers, "trn_tflite", spec, shape, "TFLite digits (Conv, MEAN, Dense)")
+
+    def check_fixed_point(self, layers, tag, spec, input_shape):
+        """A q12.20 model's step against autograd's on the same int8 forward
+        pass and the same deltas: only the fixed-point rounding of the deltas
+        differs: a delta scaled by a weight scale near 0.002 keeps a few dozen
+        raw steps, so deep in the chain a step can be a few percent off.
+        Each parameter must land within 2 units plus 5% of its step (a wrong
+        scale or an overflow misses by far more)."""
+        exe, gen = self.build(layers, tag, spec, value_type="q12.20")
+        with open(os.path.join(self.workdir, f"{tag}_model.hpp")) as f:
+            text = f.read()
+        self.assertIn("typedef tinymind::QValue<12, 20, true, tinymind::RoundUpPolicy> ModelTrainValue;", text)
+        self.assertNotIn("float", text.split("namespace model_detail")[1].split("struct ModelTrainable")[0])
+        inputs = nhwc_inputs(input_shape, layers[0], n=6, seed=11)
+        classes = gen.sizes[len(layers) - 1]
+        compared = off_by_one = moved = 0
+        worst = 0.0
+        for n, q in enumerate(inputs):
+            acts, params, deltas, _ = self.run_train(exe, q, n % classes, 0.05, 1)
+            want, _ = train_reference(layers, gen.train, q.reshape(-1), acts, deltas, 0.05)
+            for i, (new_b, new_w) in want.items():
+                pairs = [(params[i]["bias"], new_b, layers[i].bias)]
+                if new_w is not None:
+                    pairs.append((params[i]["weight"], new_w, layers[i].weight.reshape(-1)))
+                for got, exp, old in pairs:
+                    base = (old if old is not None else np.zeros_like(exp)).astype(np.int64)
+                    diff = np.abs(got.astype(np.int64) - exp.astype(np.int64))
+                    allowed = 2 + 0.05 * np.abs(exp.astype(np.int64) - base)
+                    compared += diff.size
+                    off_by_one += int(np.sum(diff > 0))
+                    worst = max(worst, float(np.max(diff / allowed)))
+                    moved += int(np.sum(exp != base))
+        self.assertLessEqual(worst, 1.0)
+        self.assertLess(off_by_one, 0.5 * moved)
+        self.assertGreater(moved, 20)
+        _, _, _, after = self.run_train(exe, inputs[0], 2, 0.05, 30)
+        acts, _, _, _ = self.run_train(exe, inputs[0], 2, 0.05, 1)
+        if layers[-1].op_type == "Softmax":
+            self.assertGreater(after[2], acts[len(layers) - 1][2] + 10)
+        # The model needs no floating point: it builds freestanding.
+        src = (f'#include <cstdint>\n#include "{tag}_model.hpp"\n'
+               f"namespace m = {tag};\n"
+               "int8_t in[m::kModelInputSize], out[m::kModelOutputSize];\n"
+               "alignas(m::kModelArenaAlignment) int8_t arena[m::kModelArenaSize];\n"
+               "m::ModelTrainable params;\nm::ModelTrainValue d[m::kModelDeltaSize];\n"
+               "int main()\n{\n    m::initTrainable(params);\n    m::forward(params, in, out, arena);\n"
+               "    m::crossEntropyDeltas(out, 1, d);\n"
+               "    m::backward(params, in, out, arena, d, m::ModelTrainValue(static_cast<m::ModelTrainValue::FullWidthFieldType>(52429)));\n"
+               "    return out[0];\n}\n")
+        _compile(src, self.workdir, f"{tag}_freestanding",
+                 ["-DTINYMIND_ENABLE_QUANTIZATION=1", "-DTINYMIND_ENABLE_FLOAT=0", "-DTINYMIND_ENABLE_STD=0"])
+        print(f"\n  q12.20 deltas, {tag}: {compared} parameters compared, {moved} moved, {off_by_one} off "
+              f"autograd's (worst {worst:.2f} of the allowance); 30 steps: p[2] {acts[len(layers) - 1][2]} -> {after[2]}; "
+              "builds freestanding")
+
+    def test_fixed_point_deltas(self):
+        torch.manual_seed(3)
+        path = export_and_quantize(ChainNet(True), CHAIN_INPUT_SHAPE, self.workdir, "QDQ", True, "trn_q")
+        layers = ti.parse_onnx_model(path)
+        self.check_fixed_point(layers, "trn_q", self.spec(layers), CHAIN_INPUT_SHAPE)
+        sys.path.insert(0, os.path.join(HERE, "..", "import_tflite"))
+        import tinymind_import_tflite as tt
+        model = os.path.join(HERE, "..", "..", "examples", "tflite_digits_int8", "models", "digits_int8.tflite")
+        tfl = tt.parse_tflite_model(model)
+        shape = (1,) + tuple(tfl[0].geometry[k] for k in ("InputChannels", "InputHeight", "InputWidth"))
+        self.check_fixed_point(tfl, "trn_q_tflite", {tfl[-4].name: [0, 2], tfl[-2].name: "weights"}, shape)
+
+    def test_fixed_point_format_checks(self):
+        torch.manual_seed(3)
+        path = export_and_quantize(ChainNet(True), CHAIN_INPUT_SHAPE, self.workdir, "QDQ", True, "trn_qf")
+        layers = ti.parse_onnx_model(path)
+        dense = next(l.name for l in layers if l.op_type == "Dense")
+        with tempfile.TemporaryDirectory() as d:
+            def gen(vt):
+                cg.emit_model_header(os.path.join(d, "m.hpp"), "net", layers, "w.hpp", trainable={dense: "weights"},
+                                     train_value_type=vt)
+            gen("q12.20")
+            with self.assertRaisesRegex(ValueError, "fractional bits"):
+                gen("q16.16")
+            with self.assertRaisesRegex(ValueError, "integer bits"):
+                gen("q2.30")
+            with self.assertRaisesRegex(ValueError, "16 or 32 bits"):
+                gen("q10.10")
+            with self.assertRaisesRegex(ValueError, "qI.F"):
+                gen("fixed")
 
     def test_refusals(self):
         torch.manual_seed(0)

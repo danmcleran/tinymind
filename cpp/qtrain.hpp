@@ -131,6 +131,26 @@ namespace tinymind {
                 const int64_t half = static_cast<int64_t>(1) << halfShift;
                 return (raw >= 0) ? ((raw + half) >> fractionalBits) : -((half - raw) >> fractionalBits);
             }
+
+            // Nearest integer to a x b, half away from zero, from the raw
+            // words' 64-bit product: a step in a parameter's integer units can
+            // exceed the format's range (a bias's units are a tiny real
+            // scale, s_x * s_w), so the product is never stored as a QValue.
+            static int64_t roundProduct(const ValueType& a, const ValueType& b)
+            {
+                static_assert(sizeof(typename ValueType::FullWidthValueType) <= 4,
+                              "QTrainValue::roundProduct needs a QValue of at most 32 bits.");
+                const unsigned shift = 2 * ValueType::NumberOfFractionalBits;
+                const int64_t product = static_cast<int64_t>(a.getValue()) * static_cast<int64_t>(b.getValue());
+                if (shift == 0)
+                {
+                    return product;
+                }
+
+                const unsigned halfShift = (shift > 0) ? (shift - 1) : 0;
+                const int64_t half = static_cast<int64_t>(1) << halfShift;
+                return (product >= 0) ? ((product + half) >> shift) : -((half - product) >> shift);
+            }
         };
 
         template<typename ValueType>
@@ -161,6 +181,11 @@ namespace tinymind {
                 const ValueType half = static_cast<ValueType>(0.5);
                 return (value >= zero()) ? static_cast<int64_t>(static_cast<int32_t>(value + half))
                                          : -static_cast<int64_t>(static_cast<int32_t>(half - value));
+            }
+
+            static int64_t roundProduct(const ValueType& a, const ValueType& b)
+            {
+                return round(a * b);
             }
         };
 
@@ -196,8 +221,9 @@ namespace tinymind {
         inline void qTrainStepBias(int32_t& bias, const ValueType& step, const ValueType& inverseInputScale,
                                    const ValueType& inverseWeightScale)
         {
-            const ValueType units = static_cast<ValueType>(step * inverseInputScale) * inverseWeightScale;
-            bias = qTrainSaturateBias(static_cast<int64_t>(bias) + QTrainValue<ValueType>::round(units));
+            const ValueType perInput = step * inverseInputScale;
+            bias = qTrainSaturateBias(static_cast<int64_t>(bias) +
+                                      QTrainValue<ValueType>::roundProduct(perInput, inverseWeightScale));
         }
 
         // weight += round(step * s_x / s_w), the step in real units per unit
@@ -205,8 +231,8 @@ namespace tinymind {
         template<typename ValueType>
         inline void qTrainStepWeight(int8_t& weight, const ValueType& step, const ValueType& inputOverWeightScale)
         {
-            const ValueType units = step * inputOverWeightScale;
-            weight = qTrainSaturateWeight(static_cast<int64_t>(weight) + QTrainValue<ValueType>::round(units));
+            weight = qTrainSaturateWeight(static_cast<int64_t>(weight) +
+                                          QTrainValue<ValueType>::roundProduct(step, inputOverWeightScale));
         }
     }
 

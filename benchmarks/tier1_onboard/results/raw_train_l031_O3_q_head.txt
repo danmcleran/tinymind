@@ -1,0 +1,8 @@
+img=train board=l031 level=O3 dsp=0 compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
+size   26940	      0	   5504	  32444	   7ebc	build/l031/O3_q_head/train.elf
+# begin bench
+work=train_head_q_forward med=752518 min=752442 max=752629 stack=1756 match=1 
+work=train_head_q_backward med=758098 min=752752 max=759965 stack=1756 match=1 
+trainable=2600 deltas=40 arena=1024 
+stack_baseline=336 static_ram=5504 
+# end bench

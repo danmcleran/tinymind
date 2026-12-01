@@ -48,7 +48,7 @@ mymodel::forward(input, output, arena);   // int8 NHWC in, int8 out
 
 `--train LAYER=WHAT` (repeatable; `WHAT` is `bias`, `weights` or a list of
 output channels such as `0,2`) generates a trainable model, with
-`--train-value-type float|double` for the deltas; from Python, pass
+`--train-value-type float|double|q12.20` (any `qI.F` of 16 or 32 bits) for the deltas; from Python, pass
 `trainable={...}`. The model then has `initTrainable()`, a `ModelTrainable`
 that `forward()` takes first, `crossEntropyDeltas()` for a softmax output and
 `backward()`, which takes one SGD step on the trained layers' int8 weights

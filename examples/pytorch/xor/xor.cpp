@@ -93,8 +93,6 @@ int main(const int argc, char *argv[])
     ValueType output[NeuralNetworkType::NumberOfOutputLayerNeurons];
     ValueType learnedValues[NeuralNetworkType::NumberOfOutputLayerNeurons];
     ValueType error;
-    ValueType avgError(0U);
-    ValueType lastAvgError(0U);
 
     if (!weightsInputFile.is_open())
     {

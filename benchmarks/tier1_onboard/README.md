@@ -171,9 +171,20 @@ and adds the host does not. The F411 runs every method in one image; the L031 on
 | `sparse` | 471,431 | 200,351 (2.0) | 213,591 | 788,810 | 4,370,534 (136.6) |
 | `last_two` | 471,208 | 189,544 (1.9) | 202,709 | 788,947 | 4,105,287 (128.3) |
 
+With `VALUE=q` the same methods run with q12.20 fixed-point deltas (`model_<method>_q.hpp`, no floating
+point), and the L031 images fit at -O3 too. `backward()`, float against q12.20:
+
+| Method | F411 -O3 | F411 -O2 | L031 -O3 | L031 -O2 |
+|---|---:|---:|---:|---:|
+| `head` | 122,029 / 99,132 | 124,559 / 102,503 | / 758,098 | 2,560,338 / 757,503 |
+| `bias` | 69,762 / 53,813 | 78,466 / 61,317 | / 372,237 | 1,655,026 / 400,755 |
+| `bias_head` | 194,492 / 163,382 | 206,200 / 163,881 | / 1,140,826 | 4,210,603 / 1,171,650 |
+| `sparse` | 200,351 / 159,537 | 213,591 / 170,081 | / 1,177,852 | 4,370,534 / 1,215,168 |
+| `last_two` | 189,544 / 145,952 | 202,709 / 169,550 | / 1,140,928 | 4,105,287 / 1,167,620 |
+
 `forward()` costs what the inference-only digits model does with scalar kernels (477,010 on the F411 at
 -O3). The L031 has no FPU: its float deltas run in software, and a step costs 3.1 to 6.5 inferences
-against 1.15 to 1.42 on the F411. The first version of the float rounding converted every weight step
+against 1.15 to 1.42 on the F411; with q12.20 deltas, 1.5 to 2.5 on the L031. The first version of the float rounding converted every weight step
 through `int64_t`, a library call per weight on the Cortex-M4: head-only `backward()` took 626,760
 cycles at -O3 before it converted through `int32_t` (clamped at 2^30).
 
@@ -254,7 +265,8 @@ make DSP=1 all-run                  # F411 with the Arm DSP backend
 make BOARD=l031 LEVEL=O2 all-run    # Cortex-M0+
 make BOARD=l031 IMG=features run    # one image
 make BOARD=l031 LEVEL=O2 IMG=train TRAIN=sparse run   # one training method on the L031
+make BOARD=l031 IMG=train VALUE=q TRAIN=sparse run    # the same with q12.20 deltas
 ```
 
-`make run` writes `results/raw_<img>_<board>_<level>[_dsp][_layers][_<method>].txt`. The probe serials come from
+`make run` writes `results/raw_<img>_<board>_<level>[_dsp][_layers][_q][_<method>].txt`. The probe serials come from
 `../framework_comparison_f411/local.mk` (`STLINK_f411`, `STLINK_l031`) or `STLINK=<serial>`.

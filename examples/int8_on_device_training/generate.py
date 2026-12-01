@@ -29,7 +29,11 @@ digits_int8.onnx), one per adaptation method, all sharing one weights header.
 Writes, next to this script:
   weights.hpp         the int8 model's weights, biases and requantizers
   model_<method>.hpp  the model with trainable= set for that method, in
-                      namespace adapt::<method>
+                      namespace adapt::<method>, with float deltas
+  model_<method>_q.hpp
+                      the same with q12.20 fixed-point deltas
+                      (QValue<12, 20>), in namespace adapt::<method>_q:
+                      no floating point at all on the target
 
 The trunk (two convolutions, the residual Add and the max pool) stays frozen
 in every method: the generated backward() cannot pass deltas through the Add,
@@ -74,6 +78,8 @@ def main():
                                    nested_namespace=method, trainable=spec, train_value_type="float")
         print(f"{method:10s} arena {gen.plan.arena_size} B, deltas {gen.train.delta_size} floats, "
               f"backward() from layer {gen.train.logits} to layer {gen.train.first}")
+        cg.emit_model_header(os.path.join(HERE, f"model_{method}_q.hpp"), NAMESPACE, layers, "weights.hpp",
+                             nested_namespace=f"{method}_q", trainable=spec, train_value_type="q12.20")
 
 
 if __name__ == "__main__":

@@ -1686,6 +1686,13 @@ class Training(unittest.TestCase):
                                                              check=True).stdout.split())
             print(f"\n  --train on digits_int8.tflite: class 3 output {before} -> {after} after 30 float steps")
             self.assertGreater(after, before + 50)
+            self.assertEqual(tt.main([model, "--namespace", "digits", "--out-dir", d, "--train", f"{conv}=0,2",
+                                      "--train-value-type", "q12.20"]), 0)
+            with open(os.path.join(d, "model.hpp")) as f:
+                self.assertIn("tinymind::QValue<12, 20, true, tinymind::RoundUpPolicy> ModelTrainValue", f.read())
+            with self.assertRaisesRegex(ValueError, "qI.F"):
+                tt.main([model, "--namespace", "digits", "--out-dir", d, "--train", f"{conv}=bias",
+                         "--train-value-type", "half"])
             with self.assertRaisesRegex(ValueError, "LAYER=WHAT"):
                 tt.main([model, "--namespace", "digits", "--out-dir", d, "--train", conv])
             with self.assertRaisesRegex(ValueError, "list of channels"):

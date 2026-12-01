@@ -1295,8 +1295,9 @@ def main(argv=None) -> int:
     ap.add_argument("--train", action="append", default=None, metavar="LAYER=WHAT",
                     help="train LAYER on the device: WHAT is bias, weights, or a comma-separated list of output "
                          "channels (their weights and every bias); model.hpp then has a backward(). Repeatable")
-    ap.add_argument("--train-value-type", default="float", choices=("float", "double"),
-                    help="the type backward() computes deltas in (default: float)")
+    ap.add_argument("--train-value-type", default="float", metavar="TYPE",
+                    help="the type backward() computes deltas in: float (default), double, or qI.F, a signed "
+                         "fixed-point QValue of 16 or 32 bits such as q12.20 (no floating point on the target)")
     args = ap.parse_args(argv)
     os.makedirs(args.out_dir, exist_ok=True)
     trainable = cg.parse_train_args(args.train) if args.train else None

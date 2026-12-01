@@ -1,0 +1,20 @@
+img=train board=f411 level=O2 dsp=0 compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
+size   33624	      0	  13948	  47572	   b9d4	build/f411/O2_q/train.elf
+# begin bench
+work=train_head_q_forward med=489358 min=489358 max=489359 stack=740 match=1 
+work=train_head_q_backward med=102503 min=100822 max=103119 stack=740 match=1 
+trainable=2600 deltas=40 arena=1024 
+work=train_bias_q_forward med=492345 min=492345 max=492345 stack=756 match=1 
+work=train_bias_q_backward med=61317 min=60020 max=62726 stack=756 match=1 
+trainable=136 deltas=1536 arena=1024 
+work=train_bias_head_q_forward med=489323 min=489323 max=489323 stack=756 match=1 
+work=train_bias_head_q_backward med=163881 min=156181 max=166371 stack=756 match=1 
+trainable=2696 deltas=1536 arena=1024 
+work=train_sparse_q_forward med=489221 min=489221 max=489221 stack=756 match=1 
+work=train_sparse_q_backward med=170081 min=162258 max=172644 stack=756 match=1 
+trainable=2824 deltas=1536 arena=1024 
+work=train_last_two_q_forward med=489289 min=489287 max=489289 stack=756 match=1 
+work=train_last_two_q_backward med=169550 min=155767 max=176001 stack=756 match=1 
+trainable=2792 deltas=1064 arena=1024 
+stack_baseline=296 static_ram=13948 
+# end bench

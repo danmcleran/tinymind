@@ -328,6 +328,18 @@ BOOST_AUTO_TEST_CASE(qtrain_round_half_away_from_zero)
     BOOST_TEST(Q::round(qtrain_test::toValue<qtrain_test::Q16>(-1.75)) == -2);
     BOOST_TEST(Q::round(qtrain_test::toValue<qtrain_test::Q16>(7.0)) == 7);
 
+    // A product beyond the format's range still rounds to the right integer:
+    // a bias step in its integer units is a real step over a tiny scale.
+    const qtrain_test::Q16 big = qtrain_test::toValue<qtrain_test::Q16>(300.5);
+    const qtrain_test::Q16 factor = qtrain_test::toValue<qtrain_test::Q16>(400.0);
+    BOOST_TEST(Q::roundProduct(big, factor) == 120200);
+    BOOST_TEST(Q::roundProduct(qtrain_test::toValue<qtrain_test::Q16>(-0.75), qtrain_test::toValue<qtrain_test::Q16>(2.0)) == -2);
+    BOOST_TEST(Q::roundProduct(qtrain_test::toValue<qtrain_test::Q16>(-0.25), qtrain_test::toValue<qtrain_test::Q16>(1.5)) == 0);
+    BOOST_TEST(D::roundProduct(-1.25, 2.0) == -3);
+    int32_t wideBias = 0;
+    ::tinymind::detail::qTrainStepBias(wideBias, big, qtrain_test::toValue<qtrain_test::Q16>(2.0), factor);
+    BOOST_TEST(wideBias == 240400);
+
     int8_t weight = 120;
     ::tinymind::detail::qTrainStepWeight(weight, 30.0, 1.0);
     BOOST_TEST(weight == 127);
