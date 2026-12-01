@@ -95,7 +95,7 @@ An inference-only model plus a head adapts in 28% of the RAM that training the w
 
 ## Beyond the head: training the int8 layers
 
-A head adapts what the backbone's embedding already separates. When the input itself shifts, the int8 layers under the head can train too, in their deployed form: [`qtrain.hpp`](https://github.com/danmcleran/tinymind/blob/master/cpp/qtrain.hpp) gives the backward pass and the SGD step for `QDense`, `QPointwiseConv2D`, `QPointwiseConv2DPerChannel` (what the importers emit for a dense layer) and `QDepthwiseConv2D`, with int8 weights and activations and int32 biases left as they are.
+A head adapts what the backbone's embedding already separates. When the input itself shifts, the int8 layers under the head can train too, in their deployed form: [`qtrain.hpp`](https://github.com/danmcleran/tinymind/blob/master/cpp/qtrain.hpp) gives the backward pass and the SGD step for `QDense`, `QPointwiseConv2D`, `QPointwiseConv2DPerChannel` (what the importers emit for a dense layer), `QConv2D`, `QConv2DPerChannel` and `QDepthwiseConv2D`, with int8 weights and activations and int32 biases left as they are, and passes deltas through max and average pools (`QMaxPoolBackward`, `QAvgPoolBackward`).
 
 ```cpp
 #include "qtrain.hpp"
@@ -117,7 +117,23 @@ Backward::updateWeights(weights, layerInput, inputZeroPoint, scales, deltas, lea
 - **Clamps.** A requantized output is a clamp of the accumulator, and a fused ReLU or ReLU6 is the same clamp. `qMaskSaturatedDeltas` zeroes the delta of every output on its clamp, which is ReLU's derivative for a fused ReLU and the straight-through estimator with a saturation mask otherwise.
 - **Rounding.** The learning-rate product rounds to nearest (`multiplyRoundNearest`), and so does the integer step, so a weight step under half an LSB is lost. Weights saturate to [-127, 127], biases to int32.
 
-`unit_test/quantization` checks the input deltas and the updated weights and biases against PyTorch's autograd on the dequantized layers (`gen_qtrain_golden.py`: dense, pointwise over 9 pixels, depthwise padded and strided, saturation), in double, float and Q16.16, and trains an int8 layer to a target through its biases alone and through two of its weight channels.
+`unit_test/quantization` checks the input deltas and the updated weights and biases against PyTorch's autograd on the dequantized layers (`gen_qtrain_golden.py`: dense, pointwise over 9 pixels, convolutions and depthwise layers padded and strided, max and average pools with ties and padding, saturation), in double, float and Q16.16, and trains an int8 layer to a target through its biases alone and through two of its weight channels.
+
+### A generated backward()
+
+The ONNX, TFLite and PyTorch code generators write the backward pass for a whole imported model. Name the layers to train (`trainable={"conv5": [0, 2], "fc7": "weights"}` from Python, or `--train conv5=0,2 --train fc7=weights` on the TFLite importer's command line) and `model.hpp` gains:
+
+```cpp
+static mymodel::ModelTrainable params;                       // the trained parameters, in RAM
+static mymodel::ModelTrainValue deltas[mymodel::kModelDeltaSize];
+mymodel::initTrainable(params);                              // the shipped values
+
+mymodel::forward(params, input, output, arena);
+mymodel::crossEntropyDeltas(output, label, deltas);          // for a softmax model
+mymodel::backward(params, input, output, arena, deltas, 0.05f);
+```
+
+`backward()` walks from the logits down to the earliest trained layer, through dense, convolution, depthwise, pooling and ReLU layers that form a chain (each reading only the one before it), masking every clamp, passing deltas down with the current weights and stepping every trained bias and weight. The tensors it reads stay live in the arena after `forward()`. On the TFLite digits model, training the last convolution's biases and two of its channels and the dense layer keeps 1,416 bytes of parameters in RAM and 2 KB of float delta scratch, and the arena stays 1,536 bytes. Each step of the generated code gives the parameters PyTorch's autograd gives on the dequantized model, checked in `apps/import_onnx`'s tests.
 
 ## What the application still owns
 

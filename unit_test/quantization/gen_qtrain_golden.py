@@ -21,7 +21,7 @@
 """Golden backward passes and sparse updates for cpp/qtrain.hpp, from
 PyTorch's autograd.
 
-Each case is one int8 layer (pointwise or depthwise) with per-channel weight
+Each case is one int8 layer (pointwise, convolution or depthwise) with per-channel weight
 scales, an int8 input, int32 biases and a set of output deltas. The layer is
 rebuilt in float64 as its dequantized self,
 
@@ -37,6 +37,9 @@ rounded half away from zero, weights saturated to [-127, 127] and biases to
 int32. None of this uses qtrain.hpp's formulas: autograd does the chain rule,
 so a transposed index, a missing scale or a padding mistake in the C++ shows
 up as a mismatch.
+
+The pool cases (max and average, padded or not, global) check only the
+input deltas, the pools having no parameters.
 
 A step whose fractional part is within 1e-7 of one half could round either
 way after the C++ sums in another order, so the learning rate is nudged
@@ -97,8 +100,24 @@ def depthwise_grads(c):
     return -x.grad.numpy().ravel(), -w.grad.numpy(), -b.grad.numpy()
 
 
+def conv_grads(c):
+    H, W, C, KH, KW, Fn = c["H"], c["W"], c["C"], c["KH"], c["KW"], c["F"]
+    x = torch.tensor(c["sx"] * (c["x"].astype(np.float64) - c["zp"]).reshape(1, H, W, C), requires_grad=True)
+    w = torch.tensor(c["sw"][:, None] * c["w"].astype(np.float64), requires_grad=True)
+    b = torch.tensor(c["sx"] * c["sw"] * c["b"].astype(np.float64), requires_grad=True)
+    pt, pb, pl, pr = c["pad"]
+    xp = F.pad(x.permute(0, 3, 1, 2), (pl, pr, pt, pb))
+    # OHWI -> OIHW
+    z = F.conv2d(xp, w.reshape(Fn, KH, KW, C).permute(0, 3, 1, 2), b, stride=c["stride"])
+    delta = torch.tensor(c["delta"].reshape(1, c["OH"], c["OW"], Fn)).permute(0, 3, 1, 2)
+    assert z.shape == delta.shape, (z.shape, delta.shape)
+    loss = -(z * delta).sum()
+    loss.backward()
+    return -x.grad.numpy().ravel(), -w.grad.numpy(), -b.grad.numpy()
+
+
 def expected(c):
-    grads = pointwise_grads if c["kind"] == "pw" else depthwise_grads
+    grads = {"pw": pointwise_grads, "dw": depthwise_grads, "conv": conv_grads}[c["kind"]]
     in_delta, gw, gb = grads(c)
     lr = c["lr"]
     while True:
@@ -132,9 +151,9 @@ def make_case(rng, name, kind, dims, zp, channels, weight_step, saturate=False):
         c["OH"] = (H + pt + pb - KH) // sh + 1
         c["OW"] = (W + pl + pr - KW) // sw_ + 1
         c["x"] = rng.integers(-128, 128, H * W * C)
-        c["w"] = rng.integers(-127, 128, (C, KH * KW))
-        nout = C
-        out_size = c["OH"] * c["OW"] * C
+        nout = C if kind == "dw" else dims["F"]
+        c["w"] = rng.integers(-127, 128, (nout, KH * KW * (1 if kind == "dw" else C)))
+        out_size = c["OH"] * c["OW"] * nout
     c["sx"] = float(rng.uniform(0.01, 0.08))
     c["sw"] = rng.uniform(0.002, 0.02, nout)
     c["b"] = rng.integers(-20000, 20000, nout)
@@ -195,6 +214,12 @@ def emit(c):
     lines = [f"    namespace {c['name']}", "    {"]
     if c["kind"] == "pw":
         lines.append(f"        constexpr std::size_t Pixels = {c['P']}, InChannels = {c['In']}, OutChannels = {c['Out']};")
+    elif c["kind"] == "conv":
+        pt, pb, pl, pr = c["pad"]
+        lines.append(f"        constexpr std::size_t H = {c['H']}, W = {c['W']}, InChannels = {c['C']}, KH = {c['KH']}, "
+                     f"KW = {c['KW']}, Filters = {c['F']};")
+        lines.append(f"        constexpr std::size_t StrideH = {c['stride'][0]}, StrideW = {c['stride'][1]};")
+        lines.append(f"        constexpr std::size_t PadTop = {pt}, PadBottom = {pb}, PadLeft = {pl}, PadRight = {pr};")
     else:
         pt, pb, pl, pr = c["pad"]
         lines.append(f"        constexpr std::size_t H = {c['H']}, W = {c['W']}, Channels = {c['C']}, KH = {c['KH']}, KW = {c['KW']};")
@@ -228,6 +253,57 @@ def emit(c):
     return "\n".join(lines)
 
 
+POOL_STRUCT = """    struct PoolCase
+    {
+        const int8_t* input;
+        const int8_t* output;
+        const double* outputDeltas;
+        const double* expectedInputDeltas;
+        std::size_t inputSize;
+        std::size_t outputSize;
+    };"""
+
+
+def make_pool(rng, name, kind, dims):
+    """A max or average pool: the expected input deltas from autograd. The
+    max pool's inputs take a few values only, so windows hold ties, which
+    torch (like the C++) resolves to the first maximum in the window."""
+    H, W, C, KH, KW = dims["H"], dims["W"], dims["C"], dims["KH"], dims["KW"]
+    pt, pb, pl, pr = dims["pad"]
+    sh, sw_ = dims["stride"]
+    OH = (H + pt + pb - KH) // sh + 1
+    OW = (W + pl + pr - KW) // sw_ + 1
+    xq = rng.integers(-3, 3, H * W * C) if kind == "max" else rng.integers(-128, 128, H * W * C)
+    x = torch.tensor(xq.astype(np.float64).reshape(1, H, W, C), requires_grad=True)
+    xn = x.permute(0, 3, 1, 2)
+    if kind == "max":
+        xn = F.pad(xn, (pl, pr, pt, pb), value=-1e9)
+        y = F.max_pool2d(xn, (KH, KW), stride=(sh, sw_))
+    else:
+        # count_include_pad=False needs symmetric padding in torch: pad by hand
+        # and divide by the window's real tap count.
+        ones = F.pad(torch.ones(1, C, H, W), (pl, pr, pt, pb))
+        xs = F.pad(xn, (pl, pr, pt, pb))
+        y = F.avg_pool2d(xs, (KH, KW), stride=(sh, sw_)) / F.avg_pool2d(ones, (KH, KW), stride=(sh, sw_))
+    delta = rng.standard_normal(OH * OW * C)
+    yq = y.detach().permute(0, 2, 3, 1).numpy().ravel()
+    loss = -(y * torch.tensor(delta.reshape(1, OH, OW, C)).permute(0, 3, 1, 2)).sum()
+    loss.backward()
+    lines = [f"    namespace {name}", "    {"]
+    lines.append(f"        constexpr std::size_t H = {H}, W = {W}, Channels = {C}, KH = {KH}, KW = {KW};")
+    lines.append(f"        constexpr std::size_t StrideH = {sh}, StrideW = {sw_};")
+    lines.append(f"        constexpr std::size_t PadTop = {pt}, PadBottom = {pb}, PadLeft = {pl}, PadRight = {pr};")
+    lines.append(f"        constexpr int8_t kInput[] = {{{ints(xq)}}};")
+    out = yq if kind == "max" else np.zeros(OH * OW * C)
+    lines.append(f"        constexpr int8_t kOutput[] = {{{ints(out)}}};")
+    lines.append(f"        constexpr double kOutputDeltas[] = {{{doubles(delta)}}};")
+    lines.append(f"        constexpr double kExpectedInputDeltas[] = {{{doubles(-x.grad.numpy().ravel())}}};")
+    lines.append(f"        constexpr PoolCase kCase = {{kInput, kOutput, kOutputDeltas, kExpectedInputDeltas, "
+                 f"{H * W * C}, {OH * OW * C}}};")
+    lines.append("    }")
+    return "\n".join(lines)
+
+
 def main(path):
     rng = np.random.default_rng(20261201)
     torch.set_default_dtype(torch.float64)
@@ -241,16 +317,32 @@ def main(path):
         make_case(rng, "depthwise_strided", "dw",
                   {"H": 7, "W": 6, "C": 3, "KH": 3, "KW": 2, "stride": (2, 1), "pad": (0, 1, 1, 0)},
                   -5, [2, 0], 2.0),
+        make_case(rng, "conv_padded", "conv",
+                  {"H": 5, "W": 4, "C": 3, "F": 4, "KH": 3, "KW": 3, "stride": (1, 1), "pad": (1, 1, 1, 1)},
+                  -128, None, 1.5),
+        make_case(rng, "conv_strided", "conv",
+                  {"H": 7, "W": 6, "C": 2, "F": 5, "KH": 3, "KW": 2, "stride": (2, 2), "pad": (1, 0, 0, 1)},
+                  7, [4, 1], 2.0),
+    ]
+    pools = [
+        make_pool(rng, "maxpool", "max", {"H": 6, "W": 6, "C": 3, "KH": 2, "KW": 2, "stride": (2, 2),
+                                          "pad": (0, 0, 0, 0)}),
+        make_pool(rng, "maxpool_padded", "max", {"H": 5, "W": 5, "C": 2, "KH": 3, "KW": 3, "stride": (2, 2),
+                                                 "pad": (1, 1, 1, 1)}),
+        make_pool(rng, "avgpool_padded", "avg", {"H": 5, "W": 6, "C": 2, "KH": 3, "KW": 2, "stride": (2, 2),
+                                                 "pad": (1, 1, 0, 1)}),
+        make_pool(rng, "global_avgpool", "avg", {"H": 3, "W": 4, "C": 5, "KH": 3, "KW": 4, "stride": (1, 1),
+                                                 "pad": (0, 0, 0, 0)}),
     ]
     changed = sum(int(np.sum(c["new_w"] != c["w"])) for c in cases)
     total = sum(c["w"].size for c in cases)
-    body = "\n\n".join(emit(c) for c in cases)
+    body = "\n\n".join([emit(c) for c in cases] + pools)
     comment = LICENSE.replace("# ", "* ").replace("#", "*")
     with open(path, "w") as out:
         out.write("/**\n" + comment + "*/\n\n")
         out.write(f"// Generated by gen_qtrain_golden.py from PyTorch {torch.__version__} autograd. Do not edit.\n\n")
         out.write("#pragma once\n\n#include <cstddef>\n#include <cstdint>\n\n")
-        out.write("namespace qtrain_golden\n{\n" + CASE_STRUCT + "\n\n" + body + "\n}\n")
+        out.write("namespace qtrain_golden\n{\n" + CASE_STRUCT + "\n\n" + POOL_STRUCT + "\n\n" + body + "\n}\n")
     print(f"wrote {path}: {len(cases)} cases, {changed} of {total} weights changed")
 
 

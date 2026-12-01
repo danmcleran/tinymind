@@ -46,6 +46,7 @@ QConv2D, QMaxPool2D, QDepthwiseConv2D, QAdd (buildQAddParams), QDense and
 QSoftmaxFixedPoint1D.
 """
 
+import copy
 import os
 import shutil
 import subprocess
@@ -2110,6 +2111,495 @@ class ModelCodegen(unittest.TestCase):
         layers[0].geometry = {}
         with tempfile.TemporaryDirectory() as d, self.assertRaisesRegex(ValueError, "input|softmax"):
             cg.emit_model_header(os.path.join(d, "m.hpp"), "net", layers, "w.hpp")
+
+
+TRAIN_DRIVER = r"""
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include "@HEADER@"
+
+namespace
+{
+    struct PrintHook
+    {
+        void before(std::size_t) {}
+        void after(std::size_t layer, const int8_t* out, std::size_t size)
+        {
+            if (out == nullptr)
+            {
+                return;
+            }
+            std::printf("act %u", static_cast<unsigned>(layer));
+            for (std::size_t k = 0; k < size; ++k)
+            {
+                std::printf(" %d", static_cast<int>(out[k]));
+            }
+            std::printf("\n");
+        }
+    };
+}
+
+int main()
+{
+    namespace m = @NS@;
+    static int8_t input[m::kModelInputSize];
+    static int8_t output[m::kModelOutputSize];
+    alignas(m::kModelArenaAlignment) static int8_t arena[m::kModelArenaSize > 0 ? m::kModelArenaSize : 1];
+    static m::ModelTrainable params;
+    static m::ModelTrainValue deltas[m::kModelDeltaSize];
+    std::memset(arena, 0x5A, sizeof(arena));
+    for (std::size_t i = 0; i < m::kModelInputSize; ++i)
+    {
+        int v;
+        if (std::scanf("%d", &v) != 1) { return 2; }
+        input[i] = static_cast<int8_t>(v);
+    }
+    unsigned label = 0;
+    double rate = 0.0;
+    int steps = 0;
+    if (std::scanf("%u %lf %d", &label, &rate, &steps) != 3) { return 2; }
+    m::initTrainable(params);
+    for (int step = 0; step < steps; ++step)
+    {
+        PrintHook hook;
+        const bool report = (step == steps - 1);
+        if (report)
+        {
+            m::forward(params, input, output, arena, hook);
+        }
+        else
+        {
+            m::forward(params, input, output, arena);
+        }
+        if (@SOFTMAX@)
+        {
+            @CROSS_ENTROPY@
+        }
+        else
+        {
+            for (std::size_t k = 0; k < m::kModelLogitSize; ++k)
+            {
+                if (std::scanf("%lf", &deltas[k]) != 1) { return 2; }
+            }
+        }
+        if (report)
+        {
+            std::printf("delta");
+            for (std::size_t k = 0; k < m::kModelLogitSize; ++k)
+            {
+                std::printf(" %.17g", deltas[k]);
+            }
+            std::printf("\n");
+        }
+        m::backward(params, input, output, arena, deltas, static_cast<m::ModelTrainValue>(rate));
+        if (report)
+        {
+@PRINT@
+        }
+    }
+    m::forward(params, input, output, arena);
+    std::printf("final");
+    for (std::size_t k = 0; k < m::kModelOutputSize; ++k)
+    {
+        std::printf(" %d", static_cast<int>(output[k]));
+    }
+    std::printf("\n");
+    return 0;
+}
+"""
+
+
+def _train_print(layers, plan):
+    out = []
+    for i in sorted(plan.specs):
+        nm = ti.sanitize(layers[i].name)
+        out.append(f'            std::printf("bias {i}");\n'
+                   f"            for (int v : params.{nm}_biases) {{ std::printf(\" %d\", v); }}\n"
+                   f'            std::printf("\\n");\n')
+        if plan.specs[i][1] is not None:
+            out.append(f'            std::printf("weight {i}");\n'
+                       f"            for (int8_t v : params.{nm}_weights) {{ std::printf(\" %d\", static_cast<int>(v)); }}\n"
+                       f'            std::printf("\\n");\n')
+    return "".join(out)
+
+
+def _nchw(v, H, W, C):
+    return v.reshape(1, H, W, C).permute(0, 3, 1, 2)
+
+
+def _nhwc(t):
+    return t.permute(0, 2, 3, 1).reshape(-1)
+
+
+def train_reference(layers, plan, q_input, acts, deltas, rate):
+    """The trained parameters after one SGD step, from PyTorch's autograd on
+    the dequantized chain: each tensor takes its int8 value from the C++
+    forward pass (acts), and gradients pass a clamp only where its output is
+    not on the clamp (the straight-through estimator qtrain.hpp uses).
+    Returns ({layer: (biases, weights or None)}, near_tie)."""
+    import torch.nn.functional as tf
+    dt = torch.float64
+
+    def real(j):
+        if j < 0:
+            reader = layers[plan.first]
+            return torch.tensor(reader.input_scale * (q_input.astype(np.float64) - reader.input_zp), dtype=dt)
+        return torch.tensor(layers[j].output_scale * (acts[j].astype(np.float64) - layers[j].output_zp), dtype=dt)
+
+    def ste(i, z, mask=True):
+        layer = layers[i]
+        v = real(i)
+        if not mask:
+            return v + (z - z.detach())
+        q = torch.tensor(acts[i])
+        lo, hi = (layer.output_zp, 127) if layer.op_type == "Relu" else (layer.act_min, layer.act_max)
+        m = ((q != lo) & (q != hi)).to(dt)
+        return v + (z - z.detach()) * m
+
+    leaves = {}
+    x = real(layers[plan.first].sources[0])
+    for i in range(plan.first, plan.logits + 1):
+        layer = layers[i]
+        g = layer.geometry
+        if layer.op_type in ("Dense", "Conv", "DepthwiseConv", "AveragePool"):
+            sw = np.array(layer.weight_scales, dtype=np.float64)
+            channels = cg._train_channels(layer)
+            if sw.size == 1:
+                sw = np.full(channels, sw[0])
+            wq = layer.weight.astype(np.float64).reshape(channels, -1)
+            bq = (layer.bias.astype(np.float64) if layer.bias is not None else np.zeros(channels))
+            w = torch.tensor(sw[:, None] * wq, dtype=dt, requires_grad=i in plan.specs)
+            b = torch.tensor(layer.input_scale * sw * bq, dtype=dt, requires_grad=i in plan.specs)
+            if i in plan.specs:
+                leaves[i] = (w, b, sw)
+            if layer.op_type == "Dense":
+                z = w @ x + b
+            else:
+                H, W, C = g["InputHeight"], g["InputWidth"], g["InputChannels"]
+                KH, KW = g["KernelHeight"], g["KernelWidth"]
+                xp = tf.pad(_nchw(x, H, W, C), (g["PadLeft"], g["PadRight"], g["PadTop"], g["PadBottom"]))
+                if layer.op_type == "Conv":
+                    kern = w.reshape(channels, KH, KW, C).permute(0, 3, 1, 2)
+                    z = _nhwc(tf.conv2d(xp, kern, b, stride=(g["StrideH"], g["StrideW"])))
+                else:
+                    kern = w.reshape(C, 1, KH, KW)
+                    z = _nhwc(tf.conv2d(xp, kern, b, stride=(g["StrideH"], g["StrideW"]), groups=C))
+            x = ste(i, z)
+        elif layer.op_type == "Relu":
+            x = ste(i, x)
+        elif layer.op_type == "MaxPool":
+            H, W, C = g["InputHeight"], g["InputWidth"], g["InputChannels"]
+            pads = (g.get("PadLeft", 0), g.get("PadRight", 0), g.get("PadTop", 0), g.get("PadBottom", 0))
+            xp = tf.pad(_nchw(x, H, W, C), pads, value=-1e9)
+            z = _nhwc(tf.max_pool2d(xp, (g["KernelHeight"], g["KernelWidth"]), stride=(g["StrideH"], g["StrideW"])))
+            x = ste(i, z, mask=False)
+        else:
+            H, W, C = g["InputHeight"], g["InputWidth"], g["InputChannels"]
+            if layer.op_type == "Mean":
+                z = _nchw(x, H, W, C).mean(dim=(2, 3)).reshape(-1)
+            else:
+                pads = (g.get("PadLeft", 0), g.get("PadRight", 0), g.get("PadTop", 0), g.get("PadBottom", 0))
+                k, st = (g["KernelHeight"], g["KernelWidth"]), (g["StrideH"], g["StrideW"])
+                ones = tf.pad(torch.ones(1, C, H, W, dtype=dt), pads)
+                z = _nhwc(tf.avg_pool2d(tf.pad(_nchw(x, H, W, C), pads), k, st) / tf.avg_pool2d(ones, k, st))
+            x = ste(i, z)
+    loss = -(x * torch.tensor(deltas, dtype=dt)).sum()
+    loss.backward()
+    expected = {}
+    tie = False
+    for i, (w, b, sw) in leaves.items():
+        layer = layers[i]
+        units_b = rate * (-b.grad.numpy()) / (layer.input_scale * sw)
+        units_w = rate * (-w.grad.numpy()) / sw[:, None]
+        tie = tie or near_half(units_b)
+        bq = (layer.bias.astype(np.int64) if layer.bias is not None else np.zeros(sw.size, dtype=np.int64))
+        new_b = bq + np.array([lround_ref(u) for u in units_b], dtype=np.int64)
+        new_w = None
+        what = plan.specs[i][1]
+        if what is not None:
+            rows = range(sw.size) if what == "all" else what
+            new_w = layer.weight.astype(np.int64).reshape(sw.size, -1).copy()
+            for o in rows:
+                tie = tie or near_half(units_w[o])
+                new_w[o] = np.clip(new_w[o] + np.array([lround_ref(u) for u in units_w[o]]), -127, 127)
+            new_w = new_w.reshape(-1)
+        expected[i] = (new_b, new_w)
+    return expected, tie
+
+
+def near_half(units):
+    a = np.abs(np.asarray(units, dtype=np.float64))
+    return bool(np.any(np.abs(a - np.floor(a) - 0.5) < 1e-7))
+
+
+if HAVE_STACK:
+    class ChainNet(nn.Module):
+        """Conv 3x3 + ReLU -> MaxPool 2x2 -> depthwise 3x3 + ReLU -> pointwise
+        + ReLU -> AvgPool 2x2 -> global average pool -> Linear [-> Softmax]:
+        every layer kind backward() passes deltas through, in one chain."""
+
+        def __init__(self, softmax, variant=False):
+            super().__init__()
+            self.softmax = softmax
+            self.variant = variant
+            self.c1 = nn.Conv2d(2, 6, 3, padding=1)
+            self.dw = nn.Conv2d(6, 6, 3, padding=1, groups=6)
+            self.pw = nn.Conv2d(6, 8, 1)
+            self.f = nn.Linear(8, 5)
+
+        def forward(self, x):
+            if self.variant:
+                h = torch.nn.functional.max_pool2d(torch.relu(self.c1(x)), 3, 2, 1)
+            else:
+                h = torch.nn.functional.max_pool2d(torch.relu(self.c1(x)), 2)
+            h = torch.relu(self.dw(h))
+            h = torch.relu(self.pw(h))
+            h = torch.nn.functional.avg_pool2d(h, 2)
+            h = torch.nn.functional.adaptive_avg_pool2d(h, 1).flatten(1)
+            h = self.f(h)
+            return torch.softmax(h, 1) if self.softmax else h
+
+    CHAIN_INPUT_SHAPE = (1, 2, 8, 12)
+
+
+@unittest.skipUnless(HAVE_STACK, "needs torch, onnx and onnxruntime")
+@unittest.skipIf(GXX is None, "needs g++")
+class TrainableModels(unittest.TestCase):
+    """trainable=: one SGD step of the generated backward() must give the
+    parameters PyTorch's autograd gives on the dequantized chain, and
+    forward() must compute what the inference-only model computes."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.workdir = cls.tmp.name
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def spec(self, layers):
+        out = {}
+        for layer in layers:
+            if layer.op_type == "Dense":
+                out[layer.name] = "weights"
+            elif layer.op_type == "Conv" and layer.geometry["KernelHeight"] == 1:
+                out[layer.name] = [1, 4, 6]
+            elif layer.op_type in ("Conv", "DepthwiseConv"):
+                out[layer.name] = "bias"
+        return out
+
+    def build(self, layers, tag, spec, extra=()):
+        weights = os.path.join(self.workdir, f"{tag}_weights.hpp")
+        model = os.path.join(self.workdir, f"{tag}_model.hpp")
+        ti.emit_weights_header(weights, tag, layers)
+        gen = cg.emit_model_header(model, tag, layers, os.path.basename(weights), trainable=spec,
+                                   train_value_type="double")
+        softmax = layers[-1].op_type == "Softmax"
+        src = (TRAIN_DRIVER.replace("@HEADER@", os.path.basename(model)).replace("@NS@", tag)
+               .replace("@SOFTMAX@", "true" if softmax else "false")
+               .replace("@CROSS_ENTROPY@", "m::crossEntropyDeltas(output, label, deltas);" if softmax else "")
+               .replace("@PRINT@", _train_print(layers, gen.train)))
+        exe = _compile(src, self.workdir, f"{tag}_train",
+                       ["-DTINYMIND_ENABLE_QUANTIZATION=1", "-DTINYMIND_ENABLE_FLOAT=1", "-DTINYMIND_ENABLE_STD=0"]
+                       + list(extra))
+        return exe, gen
+
+    def run_train(self, exe, q, label, rate, steps, logit_deltas=None):
+        stdin = "\n".join(str(v) for v in q.reshape(-1).tolist()) + f"\n{label} {rate!r} {steps}\n"
+        if logit_deltas is not None:
+            stdin += " ".join(repr(float(v)) for v in logit_deltas) * 1 + "\n"
+            stdin += ("\n" + " ".join(repr(float(v)) for v in logit_deltas)) * (steps - 1) + "\n"
+        out = subprocess.run([exe], input=stdin, capture_output=True, text=True, check=True).stdout
+        acts, params, deltas, final = {}, {}, None, None
+        for line in out.splitlines():
+            head, *vals = line.split()
+            if head == "act":
+                acts[int(vals[0])] = np.array([int(v) for v in vals[1:]])
+            elif head == "delta":
+                deltas = np.array([float(v) for v in vals])
+            elif head in ("bias", "weight"):
+                params.setdefault(int(vals[0]), {})[head] = np.array([int(v) for v in vals[1:]])
+            elif head == "final":
+                final = np.array([int(v) for v in vals])
+        return acts, params, deltas, final
+
+    def check_chain(self, per_channel, softmax):
+        torch.manual_seed(3)
+        tag = f"trn_{int(per_channel)}_{int(softmax)}"
+        path = export_and_quantize(ChainNet(softmax), CHAIN_INPUT_SHAPE, self.workdir, "QDQ", per_channel, tag)
+        layers = ti.parse_onnx_model(path)
+        self.check_layers(layers, tag, self.spec(layers), CHAIN_INPUT_SHAPE,
+                          f"chain per_channel={per_channel!s:5s} softmax={softmax!s:5s}")
+
+    def check_layers(self, layers, tag, spec, input_shape, label_text):
+        softmax = layers[-1].op_type == "Softmax"
+        per_channel = True
+        exe, gen = self.build(layers, tag, spec)
+        # Every tensor backward() reads stays live to the end of the model, so
+        # no later layer reuses its bytes.
+        end = len(layers) - 1
+        for j in gen.train.keep:
+            if j < end:
+                owner = next(b for b in gen.plan.buffers if j in b.layers)
+                self.assertEqual(owner.last, end, f"{layers[j].name}: kept tensor dies before backward()")
+        self.assertIn(layers[gen.train.first].sources[0], set(gen.train.keep) | {-1})
+        self.assertIsNone(simulate_plan(layers, gen.sizes, gen.plan))
+        plain, _ = compile_model(layers, self.workdir, tag + "_plain")
+        inputs = nhwc_inputs(input_shape, layers[0], n=6, seed=11)
+        classes = gen.sizes[len(layers) - 1]
+        rng = np.random.default_rng(5)
+        checked = changed = 0
+        for n, q in enumerate(inputs):
+            label = n % classes
+            logit_deltas = None if softmax else rng.standard_normal(gen.sizes[gen.train.logits]) * 0.3
+            rate = 0.05
+            for _ in range(8):
+                acts, params, deltas, _ = self.run_train(exe, q, label, rate, 1, logit_deltas)
+                want, tie = train_reference(layers, gen.train, q.reshape(-1), acts, deltas, rate)
+                if not tie:
+                    break
+                rate *= 1.000137
+            self.assertFalse(tie, "no learning rate away from a rounding tie")
+            # forward() over the trainable params is the inference-only model.
+            (plain_out,) = run_exes([plain], [q])
+            np.testing.assert_array_equal(acts[len(layers) - 1], plain_out[0])
+            for i, (new_b, new_w) in want.items():
+                np.testing.assert_array_equal(params[i]["bias"], new_b, err_msg=f"{layers[i].name} biases")
+                old_b = layers[i].bias if layers[i].bias is not None else np.zeros_like(new_b)
+                changed += int(np.sum(new_b != old_b))
+                if new_w is not None:
+                    np.testing.assert_array_equal(params[i]["weight"], new_w, err_msg=f"{layers[i].name} weights")
+                    changed += int(np.sum(new_w != layers[i].weight.reshape(-1)))
+                checked += 1
+        self.assertGreater(changed, 20, "the step must move parameters, or the comparison is empty")
+        # A second step starts from the first step's parameters: forward()
+        # must run on them (the inference-only model built from updated
+        # records computes the same) and backward() must pass deltas through
+        # them, not through the shipped weights.
+        q = inputs[0]
+        logit_deltas = None if softmax else rng.standard_normal(gen.sizes[gen.train.logits]) * 0.3
+        rate = 0.05
+        for _ in range(8):
+            _, first, _, _ = self.run_train(exe, q, 0, rate, 1, logit_deltas)
+            updated = copy.deepcopy(layers)
+            for i, got in first.items():
+                updated[i].bias = got["bias"].astype(np.int32)
+                if "weight" in got:
+                    updated[i].weight = got["weight"].astype(np.int8).reshape(updated[i].weight.shape)
+            acts, params, deltas, _ = self.run_train(exe, q, 0, rate, 2, logit_deltas)
+            want, tie = train_reference(updated, gen.train, q.reshape(-1), acts, deltas, rate)
+            if not tie:
+                break
+            rate *= 1.000137
+        self.assertFalse(tie)
+        plain2, _ = compile_model(updated, self.workdir, tag + "_plain2")
+        (plain2_out,) = run_exes([plain2], [q])
+        np.testing.assert_array_equal(acts[len(layers) - 1], plain2_out[0])
+        for i, (new_b, new_w) in want.items():
+            np.testing.assert_array_equal(params[i]["bias"], new_b, err_msg=f"{layers[i].name} biases, step 2")
+            if new_w is not None:
+                np.testing.assert_array_equal(params[i]["weight"], new_w, err_msg=f"{layers[i].name} weights, step 2")
+        # Training on one sample moves its output toward the target.
+        q, label = inputs[0], 2
+        logit_deltas = None
+        before = after = None
+        if softmax:
+            acts, _, _, _ = self.run_train(exe, q, label, 0.05, 1)
+            before = acts[len(layers) - 1]
+            _, _, _, after = self.run_train(exe, q, label, 0.05, 30)
+            self.assertGreater(after[label], before[label] + 10)
+        del per_channel
+        print(f"\n  trainable {label_text}: {checked} layer steps "
+              f"equal autograd's, {changed} parameters moved; arena {gen.plan.arena_size} B, "
+              f"deltas {gen.train.delta_size} values"
+              + (f"; 30 steps: p[{label}] {before[label]} -> {after[label]}" if softmax else ""))
+
+    def test_chain_per_channel_softmax(self):
+        self.check_chain(True, True)
+
+    def test_chain_per_tensor_logits(self):
+        self.check_chain(False, False)
+
+    def test_relu_padded_max_pool_and_avg_pool(self):
+        # A padded max pool, then two records ONNX Runtime does not produce
+        # here: a standalone Relu after the pool (a no-op on its non-negative
+        # values, but its own record with its own mask), and the average pool
+        # before the global one as a TFLite-style AvgPool2D record
+        # (QAvgPool2D, on its input's grid).
+        torch.manual_seed(3)
+        tag = "trn_variant"
+        path = export_and_quantize(ChainNet(True, variant=True), CHAIN_INPUT_SHAPE, self.workdir, "QDQ", True, tag)
+        layers = ti.parse_onnx_model(path)
+        m = next(i for i, l in enumerate(layers) if l.op_type == "MaxPool")
+        self.assertEqual(layers[m].geometry.get("PadTop"), 1)
+        relu = copy.deepcopy(layers[m])
+        relu.op_type, relu.name, relu.sources, relu.geometry = "Relu", "pool_relu", [m], {}
+        relu.input_scale, relu.input_zp = relu.output_scale, relu.output_zp
+        for later in layers[m + 1:]:
+            later.sources = [j + 1 if j >= m else j for j in later.sources]
+        layers.insert(m + 1, relu)
+        ops = [l.op_type for l in layers]
+        k = ops.index("AveragePool")
+        avg = layers[k]
+        avg.op_type, avg.weight, avg.bias = "AvgPool2D", None, None
+        avg.output_scale, avg.output_zp, avg.act_min, avg.act_max = avg.input_scale, avg.input_zp, -128, 127
+        layers[k + 1].input_scale, layers[k + 1].input_zp = avg.input_scale, avg.input_zp
+        self.check_layers(layers, tag, self.spec(layers), CHAIN_INPUT_SHAPE,
+                          "chain with a ReLU, a padded max pool and an AvgPool2D")
+
+    def test_tflite_digits_mean(self):
+        # The committed TFLite digits model ends in Conv -> MEAN -> Dense ->
+        # Softmax after its residual Add (its parser needs only numpy).
+        sys.path.insert(0, os.path.join(HERE, "..", "import_tflite"))
+        import tinymind_import_tflite as tt
+        model = os.path.join(HERE, "..", "..", "examples", "tflite_digits_int8", "models", "digits_int8.tflite")
+        layers = tt.parse_tflite_model(model)
+        ops = [l.op_type for l in layers]
+        self.assertEqual(ops[-4:], ["Conv", "Mean", "Dense", "Softmax"])
+        spec = {layers[-4].name: [0, 2], layers[-2].name: "weights"}
+        shape = (1,) + tuple(layers[0].geometry[k] for k in ("InputChannels", "InputHeight", "InputWidth"))
+        self.check_layers(layers, "trn_tflite", spec, shape, "TFLite digits (Conv, MEAN, Dense)")
+
+    def test_refusals(self):
+        torch.manual_seed(0)
+        path = export_and_quantize(ResNetish(True), GRAPH_INPUT_SHAPE, self.workdir, "QDQ", True, "trn_res")
+        res = ti.parse_onnx_model(path)
+        path = export_and_quantize(ChainNet(True), CHAIN_INPUT_SHAPE, self.workdir, "QDQ", True, "trn_ref")
+        chain = ti.parse_onnx_model(path)
+        dense = next(l.name for l in chain if l.op_type == "Dense")
+        with tempfile.TemporaryDirectory() as d:
+            def gen(layers, **kw):
+                cg.emit_model_header(os.path.join(d, "m.hpp"), "net", layers, "w.hpp", **kw)
+            pre_add = next(l.name for l in res if l.op_type == "DepthwiseConv")
+            with self.assertRaisesRegex(ValueError, "cannot pass deltas through Add"):
+                gen(res, trainable={pre_add: "bias"})
+            branched = copy.deepcopy(chain)
+            pw = next(i for i, l in enumerate(branched) if l.op_type == "Conv" and l.geometry["KernelHeight"] == 1)
+            branched[pw].sources = [pw - 2]
+            with self.assertRaisesRegex(ValueError, "chain"):
+                gen(branched, trainable={branched[pw - 1].name: "bias"})
+            with self.assertRaisesRegex(ValueError, "no layer named"):
+                gen(chain, trainable={"nope": "bias"})
+            with self.assertRaisesRegex(ValueError, "channels must be in"):
+                gen(chain, trainable={dense: [9]})
+            with self.assertRaisesRegex(ValueError, "bias"):
+                gen(chain, trainable={dense: "everything"})
+            with self.assertRaisesRegex(ValueError, "only dense"):
+                gen(chain, trainable={next(l.name for l in chain if l.op_type == "MaxPool"): "bias"})
+            with self.assertRaisesRegex(ValueError, "excludes"):
+                gen(chain, trainable={dense: "bias"}, int4_dense=True)
+            with self.assertRaisesRegex(ValueError, "train_value_type"):
+                gen(chain, trainable={dense: "bias"}, train_value_type="half")
+            with self.assertRaisesRegex(ValueError, "names no layer"):
+                gen(chain, trainable={})
+        torch.manual_seed(0)
+        path = export_and_quantize(ActNet(), (1, 6), self.workdir, "QDQ", True, "trn_act")
+        act = ti.parse_onnx_model(path)
+        with tempfile.TemporaryDirectory() as d, self.assertRaisesRegex(ValueError, "cannot pass deltas"):
+            cg.emit_model_header(os.path.join(d, "m.hpp"), "net", act, "w.hpp",
+                                 trainable={act[0].name: "bias"})
 
 
 def lround_ref(x):

@@ -209,6 +209,28 @@ tables then always have 2^N entries) and excludes `activation_bits=16`,
 `int4_dense`, `int4_conv` and `streaming`. On `examples/onnx_digits_int8`
 the blob is 4,316 bytes and `ModelParams` 892 bytes of RAM.
 
+`trainable={layer: what}` makes the model trainable on the device
+(`cpp/qtrain.hpp`). `what` is `"bias"`, `"weights"` (the biases and every
+weight) or a list of output channels (the biases and those channels'
+weights); dense, convolution and depthwise layers train. The trained
+parameters live in a generated `ModelTrainable` in RAM, filled by
+`initTrainable(params)`, and `forward(params, input, output, arena)` and
+`forwardLayer(layer, params, ...)` take it first. After `forward()`,
+`backward(params, input, output, arena, deltas, learningRate)` takes the
+logits' deltas (`-dL/dz` in real units, in the first `kModelLogitSize`
+elements of `kModelDeltaSize` values of scratch; `crossEntropyDeltas(output,
+label, deltas)` writes them for a model that ends in a softmax) and takes
+one SGD step on every trained parameter, passing deltas from the logits
+down to the earliest trained layer through dense, convolution, depthwise,
+pooling (max, average, `MEAN`) and `Relu` records, each reading only the
+layer before it. The tensors `backward()` reads stay live in the arena to
+the end of the model, so the arena can grow. Deltas are
+`train_value_type` (`"float"` or `"double"`). An `Add`, `Concat`, `Mul` or
+lookup-table activation between the logits and a trained layer is refused,
+as are `activation_bits=16`, int4, palettes, `streaming`, `weights_blob`
+and detection models. Training listed channels still keeps the layer's whole
+weight tensor in RAM, since the layer reads it as one array.
+
 ### Quantization-aware training for int4
 
 `tinymind_qat.py` (needs torch) trains a PyTorch model for the int4 options.
@@ -380,6 +402,28 @@ matches ONNX Runtime to within 1 LSB (99% exactly) in QDQ and QOperator form.
 A model of three transposed convolutions (3x3 at stride 2 with padding 1 and
 `output_padding` 1, 2x2 at stride 2, 3x3 at strides 1 and 2) matches ONNX
 Runtime exactly in QDQ form; its QOperator form is refused.
+
+Five cover `trainable`. Each runs one `backward()` step of a generated
+model and compares every trained bias and weight with PyTorch's autograd on
+the dequantized chain, each tensor taking its int8 value from the C++
+forward pass and every clamp passing deltas only where its output is off the
+clamp; then a second step from the first step's parameters, with
+`forward()` checked against the inference-only model built from the updated
+records:
+
+* A chain of convolution, max pool, depthwise, pointwise, two average pools
+  and a dense layer with a softmax, per channel (cross-entropy deltas), and
+  per tensor with no softmax (given deltas): every layer kind trains (biases,
+  listed channels, every weight).
+* The same chain with a padded max pool, a standalone `Relu` record and a
+  TFLite-style `AvgPool2D` record.
+* The committed TFLite digits model (`examples/tflite_digits_int8`), whose
+  chain after its residual `Add` is convolution, `MEAN` and dense.
+* Thirty steps on one sample must raise its class's softmax output, and
+  every tensor `backward()` reads must stay live to the end of the arena
+  plan.
+* Refusals: an `Add` or a branch on the path, unknown layers, out-of-range
+  channels, a lookup-table activation, and the excluded options.
 
 Four cover `weights_blob`:
 

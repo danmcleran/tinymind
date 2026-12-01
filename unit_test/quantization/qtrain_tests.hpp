@@ -21,7 +21,8 @@
 */
 
 // qtrain.hpp's backward passes and sparse updates against PyTorch's autograd
-// on the dequantized layers (gen_qtrain_golden.py), in double and float; the
+// on the dequantized layers and pools (gen_qtrain_golden.py), in double and
+// float; the
 // Q16.16 path against double on exactly representable values; the
 // saturation mask; the rounding; and int8 layers that learn a target through
 // their biases alone and through two weight channels. Included from
@@ -157,6 +158,73 @@ BOOST_AUTO_TEST_CASE(qtrain_depthwise_matches_autograd)
                            double>(s::kCase, 1e-12, 0);
 }
 
+BOOST_AUTO_TEST_CASE(qtrain_conv_matches_autograd)
+{
+    using namespace qtrain_golden;
+    namespace a = conv_padded;
+    typedef ::tinymind::QConv2DPerChannel<int8_t, int8_t, int32_t, int8_t, a::H, a::W, a::InChannels, a::KH, a::KW,
+                                          a::StrideH, a::StrideW, a::Filters, a::PadTop, a::PadBottom, a::PadLeft,
+                                          a::PadRight> PaddedLayer;
+    qtrain_test::runGolden<::tinymind::QBackward<PaddedLayer, double>, double>(a::kCase, 1e-12, 0);
+
+    namespace b = conv_strided;
+    typedef ::tinymind::QConv2D<int8_t, int8_t, int32_t, int8_t, b::H, b::W, b::InChannels, b::KH, b::KW, b::StrideH,
+                                b::StrideW, b::Filters, b::PadTop, b::PadBottom, b::PadLeft, b::PadRight> StridedLayer;
+    qtrain_test::runGolden<::tinymind::QBackward<StridedLayer, double>, double>(b::kCase, 1e-12, 0);
+}
+
+namespace qtrain_test
+{
+    template<typename Backward>
+    void runMaxPool(const qtrain_golden::PoolCase& golden)
+    {
+        std::vector<double> inputDeltas(golden.inputSize, 99.0);
+        Backward::inputDeltas(golden.input, golden.output, golden.outputDeltas, inputDeltas.data());
+        std::size_t mismatches = 0;
+        for (std::size_t k = 0; k < golden.inputSize; ++k)
+        {
+            mismatches += (std::fabs(inputDeltas[k] - golden.expectedInputDeltas[k]) > 1e-12) ? 1u : 0u;
+        }
+        BOOST_TEST(mismatches == 0u);
+    }
+
+    template<typename Backward>
+    void runAvgPool(const qtrain_golden::PoolCase& golden)
+    {
+        std::vector<double> inputDeltas(golden.inputSize, 99.0);
+        Backward::inputDeltas(golden.outputDeltas, inputDeltas.data());
+        std::size_t mismatches = 0;
+        for (std::size_t k = 0; k < golden.inputSize; ++k)
+        {
+            mismatches += (std::fabs(inputDeltas[k] - golden.expectedInputDeltas[k]) > 1e-12) ? 1u : 0u;
+        }
+        BOOST_TEST(mismatches == 0u);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(qtrain_pools_match_autograd)
+{
+    // The max pools' inputs hold ties, which both route to the first
+    // maximum of the window.
+    using namespace qtrain_golden;
+    namespace m = maxpool;
+    qtrain_test::runMaxPool<::tinymind::QMaxPoolBackward<double, m::H, m::W, m::Channels, m::KH, m::KW, m::StrideH,
+                                                         m::StrideW, m::PadTop, m::PadBottom, m::PadLeft,
+                                                         m::PadRight> >(m::kCase);
+    namespace mp = maxpool_padded;
+    qtrain_test::runMaxPool<::tinymind::QMaxPoolBackward<double, mp::H, mp::W, mp::Channels, mp::KH, mp::KW,
+                                                         mp::StrideH, mp::StrideW, mp::PadTop, mp::PadBottom,
+                                                         mp::PadLeft, mp::PadRight> >(mp::kCase);
+    namespace ap = avgpool_padded;
+    qtrain_test::runAvgPool<::tinymind::QAvgPoolBackward<double, ap::H, ap::W, ap::Channels, ap::KH, ap::KW,
+                                                         ap::StrideH, ap::StrideW, ap::PadTop, ap::PadBottom,
+                                                         ap::PadLeft, ap::PadRight> >(ap::kCase);
+    namespace g = global_avgpool;
+    qtrain_test::runAvgPool<::tinymind::QAvgPoolBackward<double, g::H, g::W, g::Channels, g::KH, g::KW, g::StrideH,
+                                                         g::StrideW, g::PadTop, g::PadBottom, g::PadLeft,
+                                                         g::PadRight> >(g::kCase);
+}
+
 BOOST_AUTO_TEST_CASE(qtrain_float_matches_autograd)
 {
     // In float the sums round differently, so a step near a tie may land one
@@ -285,6 +353,14 @@ BOOST_AUTO_TEST_CASE(qtrain_mask_saturated_deltas)
     {
         BOOST_TEST(deltas[k] == expected[k]);
     }
+
+    double boundDeltas[4] = {1, 2, 3, 4};
+    const int8_t reluOutput[4] = {-128, -127, 0, 127};
+    ::tinymind::qMaskClampedDeltas<int8_t, double>(reluOutput, -128, 127, 4, boundDeltas);
+    BOOST_TEST(boundDeltas[0] == 0.0);
+    BOOST_TEST(boundDeltas[1] == 2.0);
+    BOOST_TEST(boundDeltas[2] == 3.0);
+    BOOST_TEST(boundDeltas[3] == 0.0);
 
     double tensorDeltas[4] = {1, 2, 3, 4};
     const int8_t tensorOutput[4] = {-100, -99, 89, 90};

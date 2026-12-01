@@ -1236,7 +1236,8 @@ def import_tflite_model_with_code(model_path: str, weights_path: str, model_head
                                   int4_dense: bool = False, int4_conv: bool = False,
                                   nested_namespace: Optional[str] = None, streaming: bool = False,
                                   palette_bits: Optional[int] = None, palette_per_channel: bool = True,
-                                  weights_blob: bool = False):
+                                  weights_blob: bool = False, trainable: Optional[dict] = None,
+                                  train_value_type: str = "float"):
     """Parse a .tflite model and write weights.hpp and model.hpp. Returns
     (layers, GeneratedModel). int4_dense / int4_conv requantize those layers'
     weights to packed int4 as for an ONNX model (the result then no longer
@@ -1246,7 +1247,9 @@ def import_tflite_model_with_code(model_path: str, weights_path: str, model_head
     weight-clustered model), and otherwise clustered first. streaming:
     model.hpp runs the model one input frame per step() call (see the code
     generator's plan_stream). weights_blob: model.hpp keeps no trained value
-    and binds them from a weight blob (GeneratedModel.blob)."""
+    and binds them from a weight blob (GeneratedModel.blob). trainable:
+    layers to train on the device, with a generated backward() (see the code
+    generator's plan_training)."""
     layers = import_tflite_model(model_path, weights_path, namespace)
     # A 16x8 model's records carry their int16 grids; generate them as such.
     bits = 16 if layers[0].activation_bits == 16 else 8
@@ -1255,7 +1258,8 @@ def import_tflite_model_with_code(model_path: str, weights_path: str, model_head
                                      alignment=alignment, in_place=in_place, int4_dense=int4_dense,
                                      int4_conv=int4_conv, nested_namespace=nested_namespace,
                                      generator=GENERATOR, streaming=streaming, palette_bits=palette_bits,
-                                     palette_per_channel=palette_per_channel, weights_blob=weights_blob)
+                                     palette_per_channel=palette_per_channel, weights_blob=weights_blob,
+                                     trainable=trainable, train_value_type=train_value_type)
     return layers, generated
 
 
@@ -1288,8 +1292,14 @@ def main(argv=None) -> int:
                     help="write step(), which takes one input frame per call, instead of forward()")
     ap.add_argument("--nested-namespace", default=None,
                     help="put the model in NAMESPACE::NESTED (to share one weights header between two models)")
+    ap.add_argument("--train", action="append", default=None, metavar="LAYER=WHAT",
+                    help="train LAYER on the device: WHAT is bias, weights, or a comma-separated list of output "
+                         "channels (their weights and every bias); model.hpp then has a backward(). Repeatable")
+    ap.add_argument("--train-value-type", default="float", choices=("float", "double"),
+                    help="the type backward() computes deltas in (default: float)")
     args = ap.parse_args(argv)
     os.makedirs(args.out_dir, exist_ok=True)
+    trainable = cg.parse_train_args(args.train) if args.train else None
     palette_per_channel = not args.palette_per_tensor
     if args.blob_for is not None:
         layers = parse_tflite_model(args.model)
@@ -1304,7 +1314,8 @@ def main(argv=None) -> int:
         args.model, os.path.join(args.out_dir, args.weights), os.path.join(args.out_dir, args.model_header),
         args.namespace, alignment=args.alignment, int4_dense=args.int4_dense, int4_conv=args.int4_conv,
         nested_namespace=args.nested_namespace, streaming=args.streaming, palette_bits=args.palette_bits,
-        palette_per_channel=palette_per_channel, weights_blob=args.weights_blob)
+        palette_per_channel=palette_per_channel, weights_blob=args.weights_blob, trainable=trainable,
+        train_value_type=args.train_value_type)
     if gen.blob is not None:
         blob = cg.weights_blob(layers, args.palette_bits, palette_per_channel, model_version=args.model_version)
         with open(os.path.join(args.out_dir, args.blob), "wb") as f:
@@ -1313,6 +1324,9 @@ def main(argv=None) -> int:
     print(f"{len(layers)} layers: {[l.op_type for l in layers]}")
     print(f"input {gen.input_size} values, output {gen.output_size}, arena {gen.plan.arena_size} B "
           f"(unshared {gen.plan.unshared_size} B), weights {gen.weight_bytes} B")
+    if gen.train is not None:
+        print(f"trainable: backward() from layer {gen.train.logits} down to layer {gen.train.first}, "
+              f"{gen.train.delta_size} delta values of scratch")
     if gen.stream is not None:
         print(f"streaming: one {gen.input_size}-value frame per step(), window {gen.stream.frames[-1]} frames, "
               f"state {gen.stream.state_size} B, output valid from frame {gen.stream.receptive_frames}")
