@@ -320,7 +320,7 @@ namespace tinymind {
     template<typename ValueType, typename FieldType, unsigned NumBits, bool IsSigned, bool FillsWord = (NumBits == (8 * sizeof(ValueType)))>
     struct FormatWidthNormalizer
     {
-        static ValueType normalize(const ValueType value)
+        static constexpr ValueType normalize(const ValueType value)
         {
             const FieldType mask = static_cast<FieldType>((static_cast<FieldType>(1) << NumBits) - 1);
             const FieldType signBit = static_cast<FieldType>(static_cast<FieldType>(1) << (NumBits - 1));
@@ -336,7 +336,7 @@ namespace tinymind {
     template<typename ValueType, typename FieldType, unsigned NumBits>
     struct FormatWidthNormalizer<ValueType, FieldType, NumBits, false, false>
     {
-        static ValueType normalize(const ValueType value)
+        static constexpr ValueType normalize(const ValueType value)
         {
             const FieldType mask = static_cast<FieldType>((static_cast<FieldType>(1) << NumBits) - 1);
 
@@ -347,7 +347,7 @@ namespace tinymind {
     template<typename ValueType, typename FieldType, unsigned NumBits, bool IsSigned>
     struct FormatWidthNormalizer<ValueType, FieldType, NumBits, IsSigned, true>
     {
-        static ValueType normalize(const ValueType value)
+        static constexpr ValueType normalize(const ValueType value)
         {
             return value;
         }
@@ -590,7 +590,7 @@ namespace tinymind {
         // stale, and nothing reads an inactive union member.
         FullWidthValueType mValue;
 
-        static FullWidthValueType normalize(const FullWidthValueType value)
+        static constexpr FullWidthValueType normalize(const FullWidthValueType value)
         {
             return ValueNormalizer::normalize(value);
         }
@@ -662,18 +662,18 @@ namespace tinymind {
         }
 
     public:
-        QValue() : mValue(0)
+        // constexpr, so a table of QValues built from raw words (a generated
+        // model's scales) is a compile-time constant that stays in flash.
+        constexpr QValue() : mValue(0)
         {
         }
 
-        QValue(const QValue& other)
+        constexpr QValue(const QValue& other) : mValue(other.mValue)
         {
-            this->mValue = other.mValue;
         }
 
-        QValue(const FullWidthFieldType& value)
+        constexpr QValue(const FullWidthFieldType& value) : mValue(normalize(static_cast<FullWidthValueType>(value)))
         {
-            this->mValue = normalize(static_cast<FullWidthValueType>(value));
         }
 
         QValue(const FixedPartFieldType& fixedPart, const FractionalPartFieldType& fractionalPart)

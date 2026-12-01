@@ -67,6 +67,12 @@ else ifeq ($(IMG),train)
     WORK += -DTRAIN_ONLY_$(TRAIN)
     TRAIN_SUFFIX = _$(TRAIN)
   endif
+  # VALUE=q times the models generated with q12.20 deltas (no floating point).
+  VALUE ?= float
+  ifeq ($(VALUE),q)
+    WORK += -DTRAIN_FIXED
+    TRAIN_SUFFIX := _q$(TRAIN_SUFFIX)
+  endif
 else
   $(error IMG must be int8, int4, palette, blob, mnv3, 16x8, features, detect or train)
 endif
@@ -164,20 +170,23 @@ run: $(B)/$(IMG).elf
 	@! grep -Eq 'match=0' $(B)/$(IMG).txt || { echo "output hash mismatch: board differs from host"; exit 1; }
 	@cp $(B)/$(IMG).txt $(RAW)
 
-# The training image: every method in one image on the F411; on the L031 one
-# image per method, at -O2 only (at -O3 none fits its 32 KB of flash).
+# The training images, float and q12.20 deltas: every method in one image on
+# the F411; on the L031 one image per method, and the float ones at -O2 only
+# (at -O3 none fits its 32 KB of flash; the q12.20 ones do).
 TRAIN_METHODS = head bias bias_head sparse last_two
 
 all-run:
 	@for img in int8 int4 palette blob mnv3 16x8 features detect; do $(MAKE) --no-print-directory IMG=$$img DSP=$(DSP) run || exit 1; done
 ifeq ($(BOARD),l031)
 ifeq ($(LEVEL),O3)
-	@echo "IMG=train: skipped on the L031 at -O3 (no method fits its flash); run LEVEL=O2"
+	@echo "IMG=train VALUE=float: skipped on the L031 at -O3 (no method fits its flash); run LEVEL=O2"
 else
 	@for t in $(TRAIN_METHODS); do $(MAKE) --no-print-directory IMG=train TRAIN=$$t run || exit 1; done
 endif
+	@for t in $(TRAIN_METHODS); do $(MAKE) --no-print-directory IMG=train VALUE=q TRAIN=$$t run || exit 1; done
 else
 	@$(MAKE) --no-print-directory IMG=train DSP=$(DSP) run
+	@$(MAKE) --no-print-directory IMG=train VALUE=q DSP=$(DSP) run
 endif
 
 clean:

@@ -434,7 +434,6 @@ BOOST_AUTO_TEST_CASE(test_case_subtraction)
     SignedQ8_8Type Q0(1, 0);
     SignedQ8_8Type Q1(-1, 0);
     SignedQ8_8Type Q2(1, 0);
-    SignedQ8_8Type Q3;
     SignedQ1_15Type Q4(0x7F, 0xFF);
     SignedQ8_24Type Q10(-1, 0);
     SignedQ8_24Type Q11(1, 0);
@@ -451,7 +450,6 @@ BOOST_AUTO_TEST_CASE(test_case_subtraction)
     SignedQ32_32Type Q14(0, 0);
     SignedQ32_32Type Q15(-1, 0);
     SignedQ32_32Type Q16(1, 0);
-    SignedQ32_32Type Q17;
     SignedQ24_40Type Q18(0, 0);
     SignedQ24_40Type Q19(-1, 0);
     SignedQ24_40Type Q20(1, 0);
@@ -563,8 +561,6 @@ BOOST_AUTO_TEST_CASE(test_case_increment_decrement)
     SignedQ8_8Type Q1(-1, 0);
     SignedQ8_24Type Q10(-1, 0);
     SignedQ8_24Type Q11(1, 0);
-    SignedQ8_24Type Q12(0x800000);
-    SignedQ8_24Type Q13;
     UnsignedQ1_7Type uQ5(0, 0);
     SignedQ2_6Type Q21(1, 0);
 #ifdef __SIZEOF_INT128__
@@ -1685,6 +1681,26 @@ BOOST_AUTO_TEST_CASE(test_case_qvalue_operators_leave_std_vector_iterators_alone
     const bool iteratorIsQValue = tinymind::IsQValue<std::vector<QType>::iterator>::value;
     BOOST_TEST(qvalueIsQValue);
     BOOST_TEST(!iteratorIsQValue);
+}
+
+BOOST_AUTO_TEST_CASE(test_case_raw_constructor_is_constexpr)
+{
+    // A generated trainable model keeps its QValue scale tables in flash:
+    // they must be compile-time constants, which needs the raw constructor,
+    // the copy constructor and the format-width normalizer to be constexpr.
+    typedef tinymind::QValue<12, 20, true> Q12_20;
+    typedef tinymind::QValue<8, 16, true> Q8_16;   // narrower than its 32-bit word
+    typedef Q12_20::FullWidthFieldType Raw12;
+    typedef Q8_16::FullWidthFieldType Raw8;
+    static constexpr Q12_20 table[3] = {Q12_20(static_cast<Raw12>(1048576)), Q12_20(static_cast<Raw12>(-524288)),
+                                        Q12_20()};
+    static constexpr Q8_16 minusOneLsb(static_cast<Raw8>(0x00FFFFFF));
+    constexpr Q12_20 copy(table[0]);
+    BOOST_TEST(static_cast<long long>(table[0].getValue()) == 1048576LL);
+    BOOST_TEST(static_cast<long long>(table[1].getValue()) == -524288LL);
+    BOOST_TEST(static_cast<long long>(table[2].getValue()) == 0LL);
+    BOOST_TEST(static_cast<long long>(minusOneLsb.getValue()) == -1LL);
+    BOOST_TEST(static_cast<long long>(copy.getValue()) == 1048576LL);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

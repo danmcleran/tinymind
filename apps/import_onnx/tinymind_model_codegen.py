@@ -65,6 +65,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -1600,7 +1601,22 @@ def _blob_bind_line(f: BlobField, off: int) -> str:
 # Records backward() can pass deltas through, and those it can train.
 TRAIN_WEIGHT_OPS = ("Dense", "Conv", "DepthwiseConv")
 BACKWARD_OPS = TRAIN_WEIGHT_OPS + ("AveragePool", "MaxPool", "AvgPool2D", "Mean", "Relu")
-TRAIN_VALUE_TYPES = ("float", "double")
+TRAIN_VALUE_TYPES = ("float", "double", "qI.F (a signed QValue of 16 or 32 bits, e.g. q12.20)")
+
+
+def train_format(value_type: str):
+    """(fixed bits, fractional bits) of a "qI.F" train_value_type, or None for
+    float and double. Raises ValueError for anything else."""
+    if value_type in ("float", "double"):
+        return None
+    m = re.fullmatch(r"q(\d+)\.(\d+)", value_type)
+    if m is None:
+        raise ValueError(f"train_value_type must be float, double or qI.F (e.g. q12.20), not {value_type!r}")
+    fixed, frac = int(m.group(1)), int(m.group(2))
+    if fixed + frac not in (16, 32) or fixed < 2 or frac < 8:
+        raise ValueError(f"train_value_type {value_type}: a qI.F type is 16 or 32 bits wide, with at least 2 "
+                         "integer bits and 8 fractional ones (the softmax grid is 1/256)")
+    return fixed, frac
 
 
 @dataclass
@@ -1697,20 +1713,38 @@ def _train_channels(layer) -> int:
     return g["InputChannels"]
 
 
-def _train_literal(value: float, value_type: str) -> str:
-    return f"{_f32(value)!r}f" if value_type == "float" else repr(float(value))
+def _train_literal(value: float, value_type: str, what: str = "") -> str:
+    """value as a ModelTrainValue constant. For a qI.F type it is the raw word,
+    rounded to nearest; a value the format cannot hold, or (what given, a
+    scale) one it would keep to fewer than 128 steps, is refused."""
+    if value_type == "float":
+        return f"{_f32(value)!r}f"
+    fmt = train_format(value_type)
+    if fmt is None:
+        return repr(float(value))
+    fixed, frac = fmt
+    raw = int(round(value * (1 << frac)))
+    if abs(raw) >= 1 << (fixed + frac - 1):
+        raise ValueError(f"train_value_type {value_type} cannot hold {what or 'the constant'} {value!r}: "
+                         "use more integer bits")
+    if what and value != 0.0 and abs(raw) < 128:
+        raise ValueError(f"train_value_type {value_type} keeps {what} {value!r} to {abs(raw)} steps: "
+                         "use more fractional bits")
+    return f"ModelTrainValue(static_cast<ModelTrainValue::FullWidthFieldType>({raw}))"
 
 
 def _train_scales(p: list, layer, nm: str, value_type: str) -> None:
     """The QTrainScales of a weight layer on backward()'s path."""
     channels = _train_channels(layer)
     scales = list(layer.weight_scales) if layer.per_channel else [layer.weight_scales[0]] * channels
-    ws = ", ".join(_train_literal(v, value_type) for v in scales)
-    iws = ", ".join(_train_literal(1.0 / v, value_type) for v in scales)
+    input_what = layer.name + "'s input scale"
+    ws = ", ".join(_train_literal(v, value_type, f"{layer.name}'s weight scale") for v in scales)
+    iws = ", ".join(_train_literal(1.0 / v, value_type, f"{layer.name}'s inverse weight scale") for v in scales)
     p.append(f"        constexpr ModelTrainValue {nm}_train_weight_scales[{channels}] = {{{ws}}};\n")
     p.append(f"        constexpr ModelTrainValue {nm}_train_inverse_weight_scales[{channels}] = {{{iws}}};\n")
     p.append(f"        constexpr tinymind::QTrainScales<ModelTrainValue> {nm}_train_scales = {{"
-             f"{_train_literal(layer.input_scale, value_type)}, {_train_literal(1.0 / layer.input_scale, value_type)}, "
+             f"{_train_literal(layer.input_scale, value_type, input_what)}, "
+             f"{_train_literal(1.0 / layer.input_scale, value_type, 'the inverse of ' + input_what)}, "
              f"{nm}_train_weight_scales, {nm}_train_inverse_weight_scales}};\n")
 
 
@@ -1788,13 +1822,23 @@ def _emit_training(p: list, layers, sizes: dict, train: TrainPlan, value_type: s
                  "     */\n")
         p.append(f"    inline void crossEntropyDeltas(const int8_t* output, std::size_t label, ModelTrainValue* deltas)\n"
                  "    {\n"
-                 f"        for (std::size_t k = 0; k < {sizes[last]}; ++k)\n        {{\n"
-                 f"            const ModelTrainValue probability = static_cast<ModelTrainValue>(output[k] - "
-                 f"({SOFTMAX_OUTPUT_ZERO_POINT})) * {_train_literal(SOFTMAX_OUTPUT_SCALE, value_type)};\n"
-                 f"            const ModelTrainValue target = (k == label) ? {_train_literal(1.0, value_type)} : "
-                 f"{_train_literal(0.0, value_type)};\n"
-                 f"            deltas[k] = {_train_literal(beta, value_type)} * (target - probability);\n"
-                 "        }\n    }\n\n")
+                 f"        for (std::size_t k = 0; k < {sizes[last]}; ++k)\n        {{\n")
+        fmt = train_format(value_type)
+        if fmt is None:
+            p.append(f"            const ModelTrainValue probability = static_cast<ModelTrainValue>(output[k] - "
+                     f"({SOFTMAX_OUTPUT_ZERO_POINT})) * {_train_literal(SOFTMAX_OUTPUT_SCALE, value_type)};\n")
+        else:
+            # The softmax grid is 1/256: the probability's raw word is the
+            # output's offset from its zero point, shifted to the format.
+            p.append("            const ModelTrainValue probability(static_cast<ModelTrainValue::FullWidthFieldType>(\n"
+                     f"                static_cast<int32_t>(output[k] - ({SOFTMAX_OUTPUT_ZERO_POINT})) * {1 << (fmt[1] - 8)}));\n")
+        p.append(f"            const ModelTrainValue target = (k == label) ? {_train_literal(1.0, value_type)} : "
+                 f"{_train_literal(0.0, value_type)};\n")
+        if beta == 1.0:
+            p.append("            deltas[k] = target - probability;\n")
+        else:
+            p.append(f"            deltas[k] = {_train_literal(beta, value_type)} * (target - probability);\n")
+        p.append("        }\n    }\n\n")
     p.append(f"    constexpr std::size_t kModelTrainableBytes = {trained_bytes};\n\n")
 
 
@@ -1911,8 +1955,9 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
     plan_training() for the spec): their biases, and the weights of every
     channel or of listed channels, live in a ModelTrainable in RAM that
     forward() takes first, and the generated backward() takes one SGD step
-    on them from the logits' deltas, in train_value_type ("float" or
-    "double"). The tensors backward() reads stay live in the arena after
+    on them from the logits' deltas, in train_value_type: "float", "double",
+    or "qI.F" for a signed QValue of 16 or 32 bits (e.g. "q12.20"), which
+    needs no floating point on the target at all. The tensors backward() reads stay live in the arena after
     forward(), so the arena grows. Int8 activations and weights only.
     nested_namespace: put the model inside namespace::nested_namespace, so
     several generated variants can share one weights header.
@@ -1991,8 +2036,7 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
         if wide or int4_dense or int4_conv or palette_bits is not None or streaming or weights_blob or detection:
             raise ValueError("trainable covers int8 activations and weights; it excludes activation_bits=16, "
                              "int4_dense, int4_conv, palette_bits, streaming, weights_blob and detection")
-        if train_value_type not in TRAIN_VALUE_TYPES:
-            raise ValueError(f"train_value_type must be one of {TRAIN_VALUE_TYPES}, not {train_value_type!r}")
+        train_format(train_value_type)
         train = plan_training(layers, trainable)
     stream = None
     if streaming:
@@ -2084,6 +2128,8 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
     if detection:
         includes.append("qdetection.hpp")
     if train is not None:
+        if train_format(train_value_type) is not None:
+            includes.append("qformat.hpp")
         includes.append("qtrain.hpp")
 
     p: list[str] = []
@@ -2108,7 +2154,12 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
              "    // aligned to kModelArenaAlignment, overlapping neither of them.\n")
     p.append(f"    typedef {act} ModelActivationType;\n")
     if train is not None:
-        p.append(f"    typedef {train_value_type} ModelTrainValue;\n")
+        fmt = train_format(train_value_type)
+        if fmt is None:
+            p.append(f"    typedef {train_value_type} ModelTrainValue;\n")
+        else:
+            # Products round to nearest: a floor biases every small delta down.
+            p.append(f"    typedef tinymind::QValue<{fmt[0]}, {fmt[1]}, true, tinymind::RoundUpPolicy> ModelTrainValue;\n")
     p.append(f"    constexpr std::size_t kModelInputSize      = {in_size};\n")
     if detection:
         dg = layers[-1].geometry

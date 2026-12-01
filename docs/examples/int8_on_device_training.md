@@ -24,7 +24,8 @@ model on them, through the `backward()` the code generator writes for it (`train
 
 The residual trunk (two convolutions, their `Add` and the max pool) stays frozen in every method. The
 arena is 1,024 bytes in all of them, as in the inference-only model: the tensors `backward()` reads
-fit in it. Deltas are float.
+fit in it. Deltas are float, or q12.20 fixed point in the `_q` models (see below), which use no
+floating point at all.
 
 ## Protocol
 
@@ -91,25 +92,56 @@ inference; on the Cortex-M0+, which has no FPU, the float deltas run in software
 3.1 to 6.5 times an inference. Ten shots per class for 20 epochs is 2,000 steps: 13 s for `bias_head` on
 the F411. Every L031 image fits its 32 KB of flash and 8 KB of RAM at `-O2` (not at `-O3`).
 
+## Fixed-point deltas
+
+`generate.py` also writes each method with `train_value_type="q12.20"` (`model_<method>_q.hpp`,
+namespace `adapt::<method>_q`): deltas, scales and the learning rate are `QValue<12, 20>` (products
+rounded to nearest), and the target needs no floating point. The example trains every `_q` model on
+the same shots at the rate chosen for float. Accuracy at 10 shots per class, float against q12.20,
+on the shifted and the original test sets:
+
+| Scenario | `head` | `bias` | `bias_head` | `sparse` | `last_two` |
+|---|---|---|---|---|---|
+| photometric, shifted | 90.5 / 90.3 | 91.7 / 91.6 | 90.8 / 90.7 | 90.9 / 91.1 | 90.9 / 91.1 |
+| photometric, original | 93.2 / 93.2 | 94.9 / 95.0 | 93.3 / 93.5 | 93.3 / 93.7 | 92.8 / 92.9 |
+| moved, shifted | 67.1 / 68.2 | 51.9 / 52.2 | 77.8 / 76.9 | 77.2 / 78.0 | 72.0 / 71.8 |
+| moved, original | 42.2 / 40.4 | 81.6 / 81.5 | 53.1 / 53.1 | 52.3 / 52.0 | 66.8 / 67.4 |
+
+Every pair is within 1.8 points, inside the spread between draws. On the boards (`VALUE=q`), with
+every board model matching the host's:
+
+| Method | F411 -O3 backward, float / q12.20 | L031 -O2 backward, float / q12.20 |
+|---|---|---|
+| `head` | 122,029 / 99,132 | 2,560,338 / 757,503 (3.4x) |
+| `bias` | 69,762 / 53,813 | 1,655,026 / 400,755 (4.1x) |
+| `bias_head` | 194,492 / 163,382 | 4,210,603 / 1,171,650 (3.6x) |
+| `sparse` | 200,351 / 159,537 | 4,370,534 / 1,215,168 (3.6x) |
+| `last_two` | 189,544 / 145,952 | 4,105,287 / 1,167,620 (3.5x) |
+
+On the Cortex-M0+ a training step falls from 3.1 to 6.5 inferences to 1.5 to 2.5 (`bias`: 24.7 ms
+forward and 12.5 ms backward at 32 MHz), and the images fit its flash at `-O3` as well. On the
+Cortex-M4, which has an FPU, fixed point is still 16 to 23% faster.
+
 ## Build and run
 
 ```bash
 make release
-make run          # about 80 s; writes output/int8_on_device_training*.csv
+make run          # about 105 s; writes output/int8_on_device_training*.csv
 make plot         # needs matplotlib in a venv
 make regenerate   # rebuild the model headers (Python with numpy and onnx, in a venv)
 ```
 
-`generate.py` writes `weights.hpp` and one `model_<method>.hpp` per method (namespace
-`adapt::<method>`) from `../onnx_digits_int8/models/digits_int8.onnx`; the headers are committed.
+`generate.py` writes `weights.hpp` and, per method, `model_<method>.hpp` (namespace
+`adapt::<method>`, float deltas) and `model_<method>_q.hpp` (`adapt::<method>_q`, q12.20) from
+`../onnx_digits_int8/models/digits_int8.onnx`; the headers are committed.
 
 ## Output
 
 - `output/int8_on_device_training.csv`: one row per scenario, method, shots and draw (learning
-  rate, shifted and original accuracy).
+  rate, shifted and original accuracy, in float and with q12.20 deltas).
 - `output/int8_on_device_training_summary.csv`: mean and standard deviation per scenario, method and
   shots, with the no-adaptation baseline.
-- `output/int8_on_device_training_memory.csv`: each method's trained-parameter, delta and arena
-  bytes.
+- `output/int8_on_device_training_memory.csv`: each method's trained-parameter, delta (float and
+  q12.20) and arena bytes.
 
 Source: [`examples/int8_on_device_training`](https://github.com/danmcleran/tinymind/tree/master/examples/int8_on_device_training). The library side is on the [on-device fine-tuning page]({{ site.baseurl }}/training/on-device-fine-tuning).

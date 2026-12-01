@@ -41,6 +41,11 @@
 #include "../../examples/int8_on_device_training/model_bias_head.hpp"
 #include "../../examples/int8_on_device_training/model_sparse.hpp"
 #include "../../examples/int8_on_device_training/model_last_two.hpp"
+#include "../../examples/int8_on_device_training/model_head_q.hpp"
+#include "../../examples/int8_on_device_training/model_bias_q.hpp"
+#include "../../examples/int8_on_device_training/model_bias_head_q.hpp"
+#include "../../examples/int8_on_device_training/model_sparse_q.hpp"
+#include "../../examples/int8_on_device_training/model_last_two_q.hpp"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -377,17 +382,36 @@ uint32_t hashDetections(uint32_t h, const typename Post::OutputType& out)
 }
 
 // On-device training (examples/int8_on_device_training): one generated
-// trainable model per method behind one interface. A step is forward() and
+// trainable model per method behind one interface, with float deltas
+// (Train_<method>) or q12.20 ones (Train_<method>_q). A step is forward() and
 // backward(); the deltas are fixed (target class s % 10 at 0.9, the rest at
 // -0.1) so the host and the board need no softmax, and the masks still come
 // from each forward pass. Every float operation is the same on both sides
-// with -ffp-contract=off (the image and gen_tables are built with it).
-constexpr float kTrainRate = 0.01f;
+// with -ffp-contract=off (the image and gen_tables are built with it); the
+// q12.20 steps are integer arithmetic.
+template<typename V>
+struct TrainValue
+{
+    static V rate() { return static_cast<V>(0.01f); }
+    static V target() { return static_cast<V>(0.9f); }
+    static V other() { return static_cast<V>(-0.1f); }
+};
+
+// q12.20 words: 0.01, 0.9 and -0.1 rounded to nearest.
+template<template<typename, unsigned> class R, template<typename> class W>
+struct TrainValue<tinymind::QValue<12, 20, true, R, W> >
+{
+    typedef tinymind::QValue<12, 20, true, R, W> V;
+    static V rate() { return V(static_cast<typename V::FullWidthFieldType>(10486)); }
+    static V target() { return V(static_cast<typename V::FullWidthFieldType>(943718)); }
+    static V other() { return V(static_cast<typename V::FullWidthFieldType>(-104858)); }
+};
 
 #define T1_TRAIN_METHOD(NS)                                                                                     \
     struct Train_##NS                                                                                           \
     {                                                                                                           \
         typedef adapt::NS::ModelTrainable Params;                                                               \
+        typedef adapt::NS::ModelTrainValue Value;                                                               \
         static const char* name() { return "train_" #NS; }                                                      \
         static size_t deltaSize() { return adapt::NS::kModelDeltaSize; }                                        \
         static size_t trainableBytes() { return adapt::NS::kModelTrainableBytes; }                              \
@@ -397,9 +421,9 @@ constexpr float kTrainRate = 0.01f;
             adapt::NS::forward(p, in, out, arena);                                                              \
         }                                                                                                       \
         __attribute__((noinline)) static void backward(Params& p, const int8_t* in, const int8_t* out, int8_t* arena, \
-                                                       float* d)                                                \
+                                                       Value* d)                                                \
         {                                                                                                       \
-            adapt::NS::backward(p, in, out, arena, d, kTrainRate);                                              \
+            adapt::NS::backward(p, in, out, arena, d, TrainValue<Value>::rate());                               \
         }                                                                                                       \
     };
 T1_TRAIN_METHOD(head)
@@ -407,6 +431,11 @@ T1_TRAIN_METHOD(bias)
 T1_TRAIN_METHOD(bias_head)
 T1_TRAIN_METHOD(sparse)
 T1_TRAIN_METHOD(last_two)
+T1_TRAIN_METHOD(head_q)
+T1_TRAIN_METHOD(bias_q)
+T1_TRAIN_METHOD(bias_head_q)
+T1_TRAIN_METHOD(sparse_q)
+T1_TRAIN_METHOD(last_two_q)
 #undef T1_TRAIN_METHOD
 
 constexpr size_t kTrainDeltaSize = 384;   // the largest kModelDeltaSize of the methods
@@ -416,18 +445,19 @@ static_assert(adapt::head::kModelDeltaSize <= kTrainDeltaSize && adapt::bias::kM
                   adapt::last_two::kModelDeltaSize <= kTrainDeltaSize,
               "delta scratch");
 
-inline void trainDeltas(uint32_t s, float* d)
+template<typename V>
+inline void trainDeltas(uint32_t s, V* d)
 {
     for (uint32_t c = 0; c < 10; ++c)
     {
-        d[c] = (c == s % 10u) ? 0.9f : -0.1f;
+        d[c] = (c == s % 10u) ? TrainValue<V>::target() : TrainValue<V>::other();
     }
 }
 
 // One step on each of the kFrames digits, then the hash of the trained
 // model's logits on all of them.
 template<typename M>
-uint32_t hashTraining(const uint8_t (*pixels)[64], typename M::Params& params, int8_t* arena, float* d)
+uint32_t hashTraining(const uint8_t (*pixels)[64], typename M::Params& params, int8_t* arena, typename M::Value* d)
 {
     M::init(params);
     int8_t in[digits::kModelInputSize];

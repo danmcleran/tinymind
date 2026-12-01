@@ -45,6 +45,10 @@
 // with data seeds 1 to 10 for kEpochs epochs of SGD (batch 1, softmax
 // cross-entropy on the dequantized logits).
 //
+// Each run is repeated with the same model generated with q12.20 deltas
+// (train_value_type="q12.20", no floating point on the target), at the rate
+// chosen for float.
+//
 //   ./int8_on_device_training          the experiment, CSVs in output/
 
 #include <cmath>
@@ -59,6 +63,12 @@
 #include "model_bias_head.hpp"
 #include "model_sparse.hpp"
 #include "model_last_two.hpp"
+#include "model_head_q.hpp"
+#include "model_bias_q.hpp"
+#include "model_bias_head_q.hpp"
+#include "model_sparse_q.hpp"
+#include "model_last_two_q.hpp"
+#include "qbridge.hpp"
 
 namespace
 {
@@ -191,29 +201,55 @@ namespace
 
     alignas(adapt::head::kModelArenaAlignment) int8_t arena[adapt::head::kModelArenaSize];
 
-    // One method's generated model behind one interface.
-#define TINYMIND_EXAMPLE_METHOD(NS)                                                                              \
+    // One method's generated model behind one interface, with float deltas
+    // (Method_<method>) or q12.20 ones (Method_<method>_q).
+    template<typename V>
+    struct DeltaValue
+    {
+        static V from(const float v)
+        {
+            return static_cast<V>(v);
+        }
+    };
+
+    template<unsigned I, unsigned F, bool S, template<typename, unsigned> class R, template<typename> class W>
+    struct DeltaValue<tinymind::QValue<I, F, S, R, W> >
+    {
+        static tinymind::QValue<I, F, S, R, W> from(const float v)
+        {
+            return tinymind::floatToQValue<tinymind::QValue<I, F, S, R, W> >(v);
+        }
+    };
+
+#define TINYMIND_EXAMPLE_METHOD(NS, LABEL)                                                                       \
     struct Method_##NS                                                                                           \
     {                                                                                                            \
         typedef adapt::NS::ModelTrainable Params;                                                               \
-        static const char* name() { return #NS; }                                                               \
+        typedef adapt::NS::ModelTrainValue Value;                                                               \
+        static const char* name() { return LABEL; }                                                             \
         static std::size_t deltaSize() { return adapt::NS::kModelDeltaSize; }                                  \
         static std::size_t trainableBytes() { return adapt::NS::kModelTrainableBytes; }                         \
         static void init(Params& p) { adapt::NS::initTrainable(p); }                                            \
         static void forward(const Params& p, const int8_t* in, int8_t* out) { adapt::NS::forward(p, in, out, arena); } \
-        static void backward(Params& p, const int8_t* in, const int8_t* out, float* d, float rate)               \
+        static void backward(Params& p, const int8_t* in, const int8_t* out, Value* d, float rate)               \
         {                                                                                                        \
-            adapt::NS::backward(p, in, out, arena, d, rate);                                                    \
+            adapt::NS::backward(p, in, out, arena, d, DeltaValue<Value>::from(rate));                           \
         }                                                                                                        \
     };
-    TINYMIND_EXAMPLE_METHOD(head)
-    TINYMIND_EXAMPLE_METHOD(bias)
-    TINYMIND_EXAMPLE_METHOD(bias_head)
-    TINYMIND_EXAMPLE_METHOD(sparse)
-    TINYMIND_EXAMPLE_METHOD(last_two)
+    TINYMIND_EXAMPLE_METHOD(head, "head")
+    TINYMIND_EXAMPLE_METHOD(bias, "bias")
+    TINYMIND_EXAMPLE_METHOD(bias_head, "bias_head")
+    TINYMIND_EXAMPLE_METHOD(sparse, "sparse")
+    TINYMIND_EXAMPLE_METHOD(last_two, "last_two")
+    TINYMIND_EXAMPLE_METHOD(head_q, "head")
+    TINYMIND_EXAMPLE_METHOD(bias_q, "bias")
+    TINYMIND_EXAMPLE_METHOD(bias_head_q, "bias_head")
+    TINYMIND_EXAMPLE_METHOD(sparse_q, "sparse")
+    TINYMIND_EXAMPLE_METHOD(last_two_q, "last_two")
 #undef TINYMIND_EXAMPLE_METHOD
 
-    float deltas[512];
+    const std::size_t kDeltaCapacity = 512;
+    float floatDeltas[kClasses];
 
     int argmax(const int8_t* logits)
     {
@@ -302,6 +338,7 @@ namespace
         std::mt19937 rng(static_cast<uint32_t>(77 + seed));
         std::vector<std::size_t> order(shots);
         int8_t logits[kClasses];
+        static typename M::Value deltas[kDeltaCapacity];
         for (int epoch = 0; epoch < kEpochs; ++epoch)
         {
             for (std::size_t k = order.size(); k > 1; --k)
@@ -315,7 +352,11 @@ namespace
             {
                 const Digit& d = trainSet[s];
                 M::forward(params, d.shifted[scenario], logits);
-                crossEntropyDeltas(logits, d.label, deltas);
+                crossEntropyDeltas(logits, d.label, floatDeltas);
+                for (std::size_t c = 0; c < kClasses; ++c)
+                {
+                    deltas[c] = DeltaValue<typename M::Value>::from(floatDeltas[c]);
+                }
                 M::backward(params, d.shifted[scenario], logits, deltas, rate);
             }
         }
@@ -375,16 +416,18 @@ namespace
         }
     };
 
-    template<typename M>
+    // MQ, the same method with q12.20 deltas, adapts on the same shots at
+    // the rate chosen for M.
+    template<typename M, typename MQ>
     void run(std::FILE* results, std::FILE* summary, std::FILE* memory)
     {
-        if (M::deltaSize() > sizeof(deltas) / sizeof(deltas[0]))
+        if (M::deltaSize() > kDeltaCapacity)
         {
             std::fprintf(stderr, "%s: delta scratch too small\n", M::name());
             return;
         }
-        std::fprintf(memory, "%s,%zu,%zu,%zu\n", M::name(), M::trainableBytes(), M::deltaSize() * sizeof(float),
-                     static_cast<std::size_t>(adapt::head::kModelArenaSize));
+        std::fprintf(memory, "%s,%zu,%zu,%zu,%zu\n", M::name(), M::trainableBytes(), M::deltaSize() * sizeof(float),
+                     MQ::deltaSize() * sizeof(typename MQ::Value), static_cast<std::size_t>(adapt::head::kModelArenaSize));
         for (int scenario = 0; scenario < kScenarios; ++scenario)
         {
             for (int shots : kShots)
@@ -392,6 +435,8 @@ namespace
                 const float rate = chooseRate<M>(shots, scenario);
                 Stats shifted;
                 Stats original;
+                Stats fixedShifted;
+                Stats fixedOriginal;
                 for (int seed = 1; seed <= kSeeds; ++seed)
                 {
                     static typename M::Params params;
@@ -399,16 +444,25 @@ namespace
                     adapt<M>(params, pickShots(shots, seed), rate, seed, scenario);
                     const double a = accuracy<M>(params, testSet, 0, testSet.size(), scenario);
                     const double b = accuracy<M>(params, testSet, 0, testSet.size(), -1);
+                    static typename MQ::Params fixedParams;
+                    MQ::init(fixedParams);
+                    adapt<MQ>(fixedParams, pickShots(shots, seed), rate, seed, scenario);
+                    const double fa = accuracy<MQ>(fixedParams, testSet, 0, testSet.size(), scenario);
+                    const double fb = accuracy<MQ>(fixedParams, testSet, 0, testSet.size(), -1);
                     shifted.add(a);
                     original.add(b);
-                    std::fprintf(results, "%s,%s,%d,%d,%g,%.6f,%.6f\n", kScenarioNames[scenario], M::name(), shots,
-                                 seed, rate, a, b);
+                    fixedShifted.add(fa);
+                    fixedOriginal.add(fb);
+                    std::fprintf(results, "%s,%s,%d,%d,%g,%.6f,%.6f,%.6f,%.6f\n", kScenarioNames[scenario], M::name(),
+                                 shots, seed, rate, a, b, fa, fb);
                 }
-                std::fprintf(summary, "%s,%s,%d,%g,%.6f,%.6f,%.6f,%.6f\n", kScenarioNames[scenario], M::name(), shots,
-                             rate, shifted.mean(), shifted.sd(), original.mean(), original.sd());
-                std::printf("%-11s %-10s %2d shots  rate %-6g shifted %.4f +- %.4f   original %.4f +- %.4f\n",
+                std::fprintf(summary, "%s,%s,%d,%g,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f\n", kScenarioNames[scenario],
+                             M::name(), shots, rate, shifted.mean(), shifted.sd(), original.mean(), original.sd(),
+                             fixedShifted.mean(), fixedShifted.sd(), fixedOriginal.mean(), fixedOriginal.sd());
+                std::printf("%-11s %-10s %2d shots  rate %-6g shifted %.4f +- %.4f   original %.4f +- %.4f   "
+                            "q12.20: %.4f / %.4f\n",
                             kScenarioNames[scenario], M::name(), shots, rate, shifted.mean(), shifted.sd(),
-                            original.mean(), original.sd());
+                            original.mean(), original.sd(), fixedShifted.mean(), fixedOriginal.mean());
             }
         }
     }
@@ -428,9 +482,11 @@ int main()
         std::fprintf(stderr, "cannot write the CSVs\n");
         return 1;
     }
-    std::fprintf(results, "scenario,method,shots,seed,rate,shifted_accuracy,original_accuracy\n");
-    std::fprintf(summary, "scenario,method,shots,rate,shifted_mean,shifted_sd,original_mean,original_sd\n");
-    std::fprintf(memory, "method,trainable_bytes,delta_bytes,arena_bytes\n");
+    std::fprintf(results, "scenario,method,shots,seed,rate,shifted_accuracy,original_accuracy,"
+                          "fixed_shifted_accuracy,fixed_original_accuracy\n");
+    std::fprintf(summary, "scenario,method,shots,rate,shifted_mean,shifted_sd,original_mean,original_sd,"
+                          "fixed_shifted_mean,fixed_shifted_sd,fixed_original_mean,fixed_original_sd\n");
+    std::fprintf(memory, "method,trainable_bytes,delta_bytes,fixed_delta_bytes,arena_bytes\n");
 
     static Method_head::Params shipped;
     Method_head::init(shipped);
@@ -442,17 +498,17 @@ int main()
         std::printf(", %s %.4f", kScenarioNames[scenario], before);
         for (int shots : kShots)
         {
-            std::fprintf(summary, "%s,none,%d,0,%.6f,0,%.6f,0\n", kScenarioNames[scenario], shots, before,
-                         originalBefore);
+            std::fprintf(summary, "%s,none,%d,0,%.6f,0,%.6f,0,%.6f,0,%.6f,0\n", kScenarioNames[scenario], shots, before,
+                         originalBefore, before, originalBefore);
         }
     }
     std::printf("\n");
 
-    run<Method_head>(results, summary, memory);
-    run<Method_bias>(results, summary, memory);
-    run<Method_bias_head>(results, summary, memory);
-    run<Method_sparse>(results, summary, memory);
-    run<Method_last_two>(results, summary, memory);
+    run<Method_head, Method_head_q>(results, summary, memory);
+    run<Method_bias, Method_bias_q>(results, summary, memory);
+    run<Method_bias_head, Method_bias_head_q>(results, summary, memory);
+    run<Method_sparse, Method_sparse_q>(results, summary, memory);
+    run<Method_last_two, Method_last_two_q>(results, summary, memory);
 
     std::fclose(results);
     std::fclose(summary);

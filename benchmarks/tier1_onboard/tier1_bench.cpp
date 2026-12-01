@@ -343,7 +343,11 @@ void timeDetect(const char* name, const Post& post, const int8_t* boxes, const i
 alignas(adapt::head::kModelArenaAlignment) int8_t gTrainArena[adapt::head::kModelArenaSize];
 int8_t gTrainIn[digits::kModelInputSize];
 int8_t gTrainOut[digits::kModelOutputSize];
+#if defined(TRAIN_FIXED)
+t1::Train_head_q::Value gDeltas[t1::kTrainDeltaSize];
+#else
 float gDeltas[t1::kTrainDeltaSize];
+#endif
 uint32_t gForward[REPS];
 
 const char* joined(char* out, const char* a, const char* b)
@@ -415,7 +419,7 @@ void timeTrain(uint32_t expect)
     }
     report(joined(name, M::name(), "_backward"), stack, match);
     kv("trainable", static_cast<uint32_t>(M::trainableBytes()));
-    kv("deltas", static_cast<uint32_t>(M::deltaSize() * sizeof(float)));
+    kv("deltas", static_cast<uint32_t>(M::deltaSize() * sizeof(typename M::Value)));
     kv("arena", static_cast<uint32_t>(sizeof(gTrainArena)));
     board_puts("\n");
 }
@@ -467,20 +471,25 @@ int main()
 #else
 #define TRAIN_ALL 0
 #endif
+#if defined(TRAIN_FIXED)
+#define T1_TRAIN(NS, HASH) timeTrain<t1::Train_##NS##_q>(HASH##_Q)
+#else
+#define T1_TRAIN(NS, HASH) timeTrain<t1::Train_##NS>(HASH)
+#endif
 #if defined(TRAIN_ONLY_head) || TRAIN_ALL
-    timeTrain<t1::Train_head>(HASH_TRAIN_HEAD);
+    T1_TRAIN(head, HASH_TRAIN_HEAD);
 #endif
 #if defined(TRAIN_ONLY_bias) || TRAIN_ALL
-    timeTrain<t1::Train_bias>(HASH_TRAIN_BIAS);
+    T1_TRAIN(bias, HASH_TRAIN_BIAS);
 #endif
 #if defined(TRAIN_ONLY_bias_head) || TRAIN_ALL
-    timeTrain<t1::Train_bias_head>(HASH_TRAIN_BIAS_HEAD);
+    T1_TRAIN(bias_head, HASH_TRAIN_BIAS_HEAD);
 #endif
 #if defined(TRAIN_ONLY_sparse) || TRAIN_ALL
-    timeTrain<t1::Train_sparse>(HASH_TRAIN_SPARSE);
+    T1_TRAIN(sparse, HASH_TRAIN_SPARSE);
 #endif
 #if defined(TRAIN_ONLY_last_two) || TRAIN_ALL
-    timeTrain<t1::Train_last_two>(HASH_TRAIN_LAST_TWO);
+    T1_TRAIN(last_two, HASH_TRAIN_LAST_TWO);
 #endif
 #elif defined(WORK_DETECT)
     timeDetect("detect_fast_192x3", kDetFast, kDetSmallBoxEncodings, kDetSmallClassScores, t1::kDetSets, oneFast,
