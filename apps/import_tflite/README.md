@@ -145,7 +145,8 @@ apps/import_tflite/
 | `ADD` (same shapes) | `QAdd` |
 | `ADD` with a constant (scalar or channel vector) or a broadcast `[1, 1, 1, C]` operand | `QAddBroadcast` |
 | `MUL`: element-wise, by a constant scalar (Keras' `hard_sigmoid`), or by a `[1, 1, 1, C]` channel vector (a squeeze-excite gate) | `QMulBroadcast` |
-| `CONCATENATION` along the channel axis (inputs on the output's grid, as TFLM requires) | one `QConcatSlice` per input |
+| `CONCATENATION` along the channel axis, or along an axis with only 1s before it (SSD's `[1, anchors, 4]` heads joined along the anchors); inputs on the output's grid, as TFLM requires | one `QConcatSlice` per input |
+| `TFLite_Detection_PostProcess` (custom; the model's last operator, after a `DEQUANTIZE` of each int8 head) | `QDetectionPostProcess`: box decoding and fast or regular non-maximum suppression into a `ModelDetections` (see below) |
 | `HARD_SWISH` | a 256-entry table of TFLM's int16 fixed-point results |
 | `GELU` (exact or `approximate`) | a 256-entry table from `buildQGeluLUT`'s Python mirror: the table TensorFlow Lite's int8 GELU kernel builds. TFLM has no GELU kernel, so these models are checked against TensorFlow Lite's reference kernels |
 | `MAX_POOL_2D`, `AVERAGE_POOL_2D` (`VALID` or `SAME`) | `QMaxPool2D`, `QAvgPool2D` / `QGlobalAvgPool2D`; a padded window covers its input taps only, and an average divides by their count, as TFLM's do |
@@ -169,6 +170,39 @@ and convolves only one of the blocks, so most of its outputs are wrong.
 tinymind folds the three operators into one dilated convolution and matches
 TensorFlow Lite's reference kernels bit for bit.
 
+## Detection models
+
+An SSD-style detector converted to int8 ends in TensorFlow Lite's
+`TFLite_Detection_PostProcess` custom operator: its two int8 heads (box
+encodings `[1, anchors, 4]` and class scores `[1, anchors, classes]`) are
+dequantized, decoded against constant float anchors and suppressed, and the
+model writes four float outputs. The importer reads the operator's flexbuffer
+options (`tflite_flatbuffer.read_flexbuffer_map`, numpy-free), drops the two
+`DEQUANTIZE`s, and ends the records with a `DetectionPostProcess` record; the
+code generator runs it as `cpp/qdetection.hpp`'s `QDetectionPostProcess` on
+the int8 heads, which computes TFLite Micro's detections bit for bit:
+
+```cpp
+alignas(model::kModelArenaAlignment) static int8_t arena[model::kModelArenaSize];
+model::ModelDetections detections;          // tinymind::QDetections<kModelMaxDetections>
+model::forward(input, detections, arena);
+for (std::size_t k = 0; k < detections.count; ++k)
+{
+    // detections.boxes[k] (ymin, xmin, ymax, xmax), classes[k], scores[k]
+}
+```
+
+The anchors and the `0.5 * exp(h / h_scale)` tables are constants in
+`model.hpp`, and the post-processing step's working memory (25 bytes per
+anchor) is planned into the arena, where it reuses the trunk's dead
+activations. The importer refuses `max_classes_per_detection` above 1 in the
+fast form (TFLite Micro writes the second class at the wrong output offset),
+an IoU threshold outside (0, 1], non-constant or non-float anchors, and an
+anchor that some int8 encoding could decode to an empty box (TFLite Micro
+fails the operator on one; the importer proves on the host that none can, so
+the generated code does not check). A detection model excludes
+`activation_bits=16`, `streaming` and `weights_blob`.
+
 ## 16x8 models
 
 A model converted with TFLite's 16x8 scheme
@@ -188,7 +222,7 @@ such, and `model.hpp` runs it on int16 activations, bit-exact with TFLM:
 
 The weights header holds the int64 (or int32) biases, and `model.hpp` takes
 `int16_t` input, output and arena. A 16x8 model's other operators are refused
-by name (`MUL`, `CONCATENATION`, `HARD_SWISH`, `GELU`, `TRANSPOSE_CONV`, a broadcast
+by name (`MUL`, `CONCATENATION`, `HARD_SWISH`, `GELU`, `TRANSPOSE_CONV`, `TFLite_Detection_PostProcess`, a broadcast
 or constant `ADD`, a dilated or grouped convolution, a depth multiplier above
 1), as are a model that mixes int8 and int16 activations and the code
 generator's int8-only options (`int4_dense`, `int4_conv`, `palette_bits`,
@@ -201,8 +235,9 @@ clamps and biases are the converter's.
 Anything else raises `ValueError` naming the operator and the reason; a layer
 is never skipped. Refused: uint8
 tensors, a weight zero point other than 0, an `ADD` or `MUL` broadcast other than a scalar or a last-axis vector, a softmax that is not the model's output, a
-`QUANTIZE` between two layers, models with more than one subgraph, input or
-output, and every operator not in the table.
+`QUANTIZE` between two layers, models with more than one subgraph or input,
+or more than one output (but for a detection model's four), and every
+operator not in the table.
 
 `int4_dense` / `int4_conv` (`--int4-dense`, `--int4-conv`) requantize those
 layers' weights to packed int4 as for an ONNX model; the result then no
@@ -272,6 +307,19 @@ make test PY=.venv/bin/python
     zero points fails it). `HARD_SWISH`'s table equals TFLM's output for every
     input at seven input ranges, which take both of its shift branches
     (rounding where TFLM truncates fails it).
+  * Detection: two SSD-style detectors (a two-head Keras model with the
+    `TFLite_Detection_PostProcess` operator, `DEQUANTIZE`s and float anchors
+    grafted on): one feature map with a background column and fast NMS (288
+    anchors), and two feature maps joined along the anchor axis with no
+    background column, regular NMS, a per-class limit and unequal y / x and
+    h / w scales (360 anchors). For 24 inputs each, every count, box, class
+    and score from `forward()` and from `forwardLayer()` over every layer
+    equals TFLite Micro's; the counts run from 15 to 100. Moving the score
+    threshold by one step, building the w table from h_scale, swapping
+    y_scale and x_scale, placing the scratch over a head or reversing the
+    concatenation fails it. `max_classes_per_detection` 2, an IoU threshold
+    of 0 and a zero-height anchor are refused. `read_flexbuffer_map` equals
+    the flatbuffers package's decoder on 300 random maps.
   * GELU: an exact GELU after a convolution and a tanh-approximate one after
     a dense layer, bit-exact with TensorFlow Lite's reference kernels in the
     `constexpr` and weight-blob builds (TFLM refuses the model: it has no

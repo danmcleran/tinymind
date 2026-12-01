@@ -111,7 +111,7 @@ LUT_OPS = ("Sigmoid", "Tanh", "HardSwish", "HardSigmoid", "Gelu")
 
 
 def plan_memory(layers, sizes: dict, alignment: int = 4, in_place: bool = True,
-                skip: frozenset = frozenset()) -> MemoryPlan:
+                skip: frozenset = frozenset(), last_scratch: int = 0) -> MemoryPlan:
     """Give every intermediate output an offset into one arena.
 
     A layer's output is live from the layer that writes it to the last layer
@@ -120,7 +120,9 @@ def plan_memory(layers, sizes: dict, alignment: int = 4, in_place: bool = True,
     output takes over the input's buffer, which IN_PLACE_OPS lists). The last
     record writes the caller's output buffer and is not planned, and neither
     are the records in skip (a streaming model keeps their outputs in its
-    state, see plan_stream).
+    state, see plan_stream). last_scratch, when not 0, plans that many bytes
+    of scratch for the last record, live during it only (a detection
+    post-processing step's working memory, which may reuse dead activations).
 
     Placement is TFLite Micro's greedy-by-size: the largest buffer first,
     each at the lowest aligned offset that overlaps no buffer it is live
@@ -155,6 +157,11 @@ def plan_memory(layers, sizes: dict, alignment: int = 4, in_place: bool = True,
             target.last = last_use[i]
         target.layers.append(i)
         owner[i] = target
+    if last_scratch:
+        target = PlannedBuffer(size=_align(last_scratch, alignment), first=n - 1, last=n - 1)
+        target.layers.append(n - 1)
+        buffers.append(target)
+        owner[n - 1] = target
 
     placed: list[PlannedBuffer] = []
     for buf in sorted(buffers, key=lambda b: (-b.size, b.first)):
@@ -170,7 +177,8 @@ def plan_memory(layers, sizes: dict, alignment: int = 4, in_place: bool = True,
 
     arena = max((b.offset + b.size for b in buffers), default=0)
     lower = max((sum(b.size for b in buffers if b.first <= t <= b.last) for t in range(n)), default=0)
-    unshared = sum(_align(sizes[i], alignment) for i in range(n - 1) if i not in skip)
+    unshared = (sum(_align(sizes[i], alignment) for i in range(n - 1) if i not in skip)
+                + (_align(last_scratch, alignment) if last_scratch else 0))
     offsets = {i: owner[i].offset for i in owner}
     return MemoryPlan(buffers=buffers, offsets=offsets, arena_size=arena,
                       unshared_size=unshared, lower_bound=lower, alignment=alignment)
@@ -432,7 +440,72 @@ def output_size(layer, sizes: dict) -> int:
         return g["Pixels"] * g["OutputChannels"]
     if layer.op_type == "ConvTranspose":
         return g["OutputHeight"] * g["OutputWidth"] * g["NumFilters"]
+    if layer.op_type == "DetectionPostProcess":
+        return 0        # writes the caller's QDetections, not an activation
     return sizes[layer.sources[0]]
+
+
+def detection_half_size_table(box_scale: float, box_zp: int, size_scale: float) -> list:
+    """Mirror qdetection.hpp::buildQDetectionHalfSizeTable: entry k is
+    0.5 * exp(dequantized(k - 128) / size_scale), the int8 value dequantized
+    in float, the quotient and exp in double (as TFLite Micro decodes)."""
+    import numpy as np
+    f = np.float32
+    return [0.5 * math.exp(float(f(f(box_scale) * f(k - 128 - box_zp))) / float(f(size_scale))) for k in range(256)]
+
+
+def detection_score_threshold(score_scale: float, score_zp: int, threshold: float) -> int:
+    """Mirror qDetectionScoreThreshold: the smallest int8 score whose
+    dequantized value is at least threshold, or 128."""
+    import numpy as np
+    f = np.float32
+    for v in range(-128, 128):
+        if f(f(score_scale) * f(v - score_zp)) >= f(threshold):
+            return v
+    return 128
+
+
+def detection_invalid_anchor(layer) -> Optional[int]:
+    """Mirror qDetectionBoxesAlwaysValid: the first anchor some int8
+    encoding may decode to an empty or non-finite box (which makes TFLite
+    Micro fail the operator), or None when none can."""
+    import numpy as np
+    f = np.float32
+    g = layer.geometry
+    anchors = np.asarray(g["Anchors"], np.float32).reshape(-1, 4)
+    tables = (detection_half_size_table(layer.input_scale, layer.input_zp, g["HScale"]),
+              detection_half_size_table(layer.input_scale, layer.input_zp, g["WScale"]))
+    scales = (g["YScale"], g["XScale"])
+    for i, a in enumerate(anchors):
+        for axis in range(2):
+            size, center = float(a[2 + axis]), float(a[axis])
+            narrowest = f(tables[axis][0] * size)
+            widest = f(tables[axis][255] * size)
+            largest = f(0.0)
+            for v in (-128, 127):
+                e = f(f(layer.input_scale) * f(v - layer.input_zp))
+                c = f(float(e) / float(f(scales[axis])) * size + center)
+                largest = max(largest, abs(c))
+            with np.errstate(over="ignore", invalid="ignore"):
+                spacing = np.spacing(largest)
+                ok = (narrowest > 0 and narrowest >= spacing and np.isfinite(widest)
+                      and np.isfinite(f(largest + widest)))
+            if not ok:
+                return i
+    return None
+
+
+def detection_scratch_bytes(layer) -> int:
+    """sizeof(QDetectionPostProcess<...>::Scratch), member by member."""
+    g = layer.geometry
+    n = g["NumBoxes"]
+    per_class = min(g["DetectionsPerClass"], n)
+    acc = g["MaxDetections"] + per_class
+    off = 0
+    for size, align in ((16 * n, 4), (n, 1), (2 * n, 2), (2 * n, 2), (n, 1), (n, 1), (2 * n, 2), (512, 2),
+                        (acc, 1), (4 * acc, 4)):
+        off = (off + align - 1) // align * align + size
+    return (off + 3) // 4 * 4
 
 
 def input_size(layer) -> Optional[int]:
@@ -443,6 +516,36 @@ def input_size(layer) -> Optional[int]:
         return g["InputHeight"] * g["InputWidth"] * g["InputChannels"]
     return None
 
+
+
+def _emit_detection(p: list, body: list, layer, nm: str, box: str, scores: str, offset: int, scratch: int) -> None:
+    """A DetectionPostProcess record: QDetectionPostProcess with the anchors
+    and half-size tables as constants, its Scratch placed in the arena."""
+    g = layer.geometry
+    hh = detection_half_size_table(layer.input_scale, layer.input_zp, g["HScale"])
+    ww = detection_half_size_table(layer.input_scale, layer.input_zp, g["WScale"])
+    threshold = detection_score_threshold(layer.input_b_scale, layer.input_b_zp, g["ScoreThreshold"])
+    anchors = [_f32(v) for v in g["Anchors"]]
+    p.append(f"        typedef tinymind::QDetectionPostProcess<{g['NumBoxes']}, {g['NumClassesWithBackground']}, "
+             f"{g['NumClasses']}, {g['MaxDetections']}, {'true' if g['RegularNms'] else 'false'}, "
+             f"{g['DetectionsPerClass']}, {g['BoxStride']}> {nm}_type;\n")
+    p.append(f"        static_assert(sizeof({nm}_type::Scratch) <= {scratch}, \"{nm}: planned scratch\");\n")
+    p.append(f"        // Anchors (y, x, h, w) and 0.5 * exp(h / h_scale), 0.5 * exp(w / w_scale) per int8 encoding.\n")
+    p.append(f"        constexpr float {nm}_anchors[{len(anchors)}] = {{\n            "
+             + _rows(anchors, 4, lambda v: f"{v!r}f") + "\n        };\n")
+    p.append(f"        constexpr double {nm}_half_h[256] = {{\n            " + _rows(hh, 4, repr) + "\n        };\n")
+    w_table = f"{nm}_half_h"
+    if ww != hh:
+        p.append(f"        constexpr double {nm}_half_w[256] = {{\n            " + _rows(ww, 4, repr) + "\n        };\n")
+        w_table = f"{nm}_half_w"
+    p.append(f"        constexpr {nm}_type {nm}_layer = {{{{{_f32(layer.input_scale)!r}f, {layer.input_zp}, "
+             f"{_f32(g['YScale'])!r}f, {_f32(g['XScale'])!r}f, {nm}_half_h, {w_table}, {nm}_anchors, "
+             f"{_f32(layer.input_b_scale)!r}f, {layer.input_b_zp}, {threshold}, {_f32(g['IouThreshold'])!r}f}}}};\n")
+    body.append(f"        {{\n"
+                f"            model_detail::{nm}_type::Scratch* scratch =\n"
+                f"                ::new (static_cast<void*>(arena + {offset})) model_detail::{nm}_type::Scratch;\n"
+                f"            model_detail::{nm}_layer.forward({box}, {scores}, output, *scratch);\n"
+                f"        }}\n")
 
 
 def _concat_slices(layer, nm: str) -> list:
@@ -1561,6 +1664,16 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
     for i, layer in enumerate(layers):
         if any(j >= i for j in layer.sources):
             raise ValueError(f"{layer.name}: reads a layer that runs after it")
+    detection = layers[-1].op_type == "DetectionPostProcess"
+    if any(l.op_type == "DetectionPostProcess" for l in layers[:-1]):
+        raise ValueError("a detection post-processing step must be the model's last layer")
+    if detection:
+        if wide or streaming or weights_blob:
+            raise ValueError("a detection post-processing step takes int8 heads and writes the caller's "
+                             "QDetections; it excludes activation_bits=16, streaming and weights_blob")
+        if alignment % 4 != 0:
+            raise ValueError("a detection post-processing step keeps floats in the arena; the alignment must be "
+                             "a multiple of 4")
     stream = None
     if streaming:
         if wide or int4_dense or int4_conv or palette_bits is not None:
@@ -1591,8 +1704,10 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
             raise ValueError(f"{layer.name}: a Relu whose output grid differs from its input's "
                              "needs a rescale no record carries")
 
+    det_scratch = detection_scratch_bytes(layers[-1]) if detection else 0
     plan = plan_memory(layers, {j: v * elem for j, v in sizes.items()}, alignment=alignment, in_place=in_place,
-                       skip=frozenset(stream.history) if stream is not None else frozenset())
+                       skip=frozenset(stream.history) if stream is not None else frozenset(),
+                       last_scratch=det_scratch)
     check_plan(plan)
 
     last = len(layers) - 1
@@ -1640,10 +1755,13 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
         includes.append("qconvtranspose2d.hpp")
     if weights_blob:
         includes.append("qweightblob.hpp")
+    if detection:
+        includes.append("qdetection.hpp")
 
     p: list[str] = []
     p.append(ti.copyright_block(f"{generator} (model code generation)"))
-    p.append("\n#pragma once\n\n#include <cstddef>\n#include <cstdint>\n\n")
+    p.append("\n#pragma once\n\n#include <cstddef>\n#include <cstdint>\n"
+             + ("#include <new>\n" if detection else "") + "\n")
     for hdr in includes:
         p.append(f'#include "{hdr}"\n')
     if weights_blob:
@@ -1662,7 +1780,18 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
              "    // aligned to kModelArenaAlignment, overlapping neither of them.\n")
     p.append(f"    typedef {act} ModelActivationType;\n")
     p.append(f"    constexpr std::size_t kModelInputSize      = {in_size};\n")
-    p.append(f"    constexpr std::size_t kModelOutputSize     = {sizes[last]};\n")
+    if detection:
+        dg = layers[-1].geometry
+        p.append("    // The model ends in detection post-processing (TFLite_Detection_PostProcess):\n"
+                 "    // forward() fills a ModelDetections, at most kModelMaxDetections boxes\n"
+                 "    // (ymin, xmin, ymax, xmax), classes and scores in score order, count valid.\n")
+        p.append(f"    typedef tinymind::QDetections<{dg['MaxDetections']}> ModelDetections;\n")
+        p.append(f"    constexpr std::size_t kModelMaxDetections  = {dg['MaxDetections']};\n")
+        p.append(f"    constexpr std::size_t kModelNumClasses     = {dg['NumClasses']};\n")
+        p.append(f"    constexpr std::size_t kModelNumAnchors     = {dg['NumBoxes']};\n")
+        p.append(f"    constexpr std::size_t kModelOutputSize     = {dg['MaxDetections']};\n")
+    else:
+        p.append(f"    constexpr std::size_t kModelOutputSize     = {sizes[last]};\n")
     p.append(f"    constexpr std::size_t kModelArenaSize      = {plan.arena_size};\n")
     p.append(f"    constexpr std::size_t kModelArenaAlignment = {alignment};\n")
     if weights_blob:
@@ -1671,8 +1800,11 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
     else:
         p.append(f"    constexpr float   kModelInputScale      = {_f32(in_scale)!r}f;\n")
         p.append(f"    constexpr int32_t kModelInputZeroPoint  = {in_zp};\n")
-        p.append(f"    constexpr float   kModelOutputScale     = {_f32(out_scale)!r}f;\n")
-        p.append(f"    constexpr int32_t kModelOutputZeroPoint = {out_zp};\n\n")
+        if detection:
+            p.append("\n")
+        else:
+            p.append(f"    constexpr float   kModelOutputScale     = {_f32(out_scale)!r}f;\n")
+            p.append(f"    constexpr int32_t kModelOutputZeroPoint = {out_zp};\n\n")
 
     p.append(f"    // Memory plan: {len(plan.buffers)} arena buffers in {plan.arena_size} bytes "
              f"(unshared: {plan.unshared_size}; busiest layer: {plan.lower_bound}).\n")
@@ -2041,6 +2173,9 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
             body.append(f"        for (std::size_t j = 0; j < {n}; ++j)\n        {{\n"
                         f"            {dst}[j] = tinymind::qrelu<int8_t>({src}[j], {layer.output_zp});\n"
                         f"        }}\n")
+        elif layer.op_type == "DetectionPostProcess":
+            _emit_detection(p, body, layer, nm, ptr(layer.sources[0], i), ptr(layer.sources[1], i),
+                            plan.offsets[i], det_scratch)
         else:
             raise ValueError(f"{layer.name}: no code generation for {layer.op_type}")
 
@@ -2088,12 +2223,16 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
     starts.append(len(body))
     chunks = ["".join(body[starts[i]:starts[i + 1]]) for i in range(len(layers))]
     outs = [ptr(i) for i in range(len(layers))]
+    if detection:
+        outs[last] = f"static_cast<const {act}*>(nullptr)"     # the detections are no activation
+    out_param = "ModelDetections& output" if detection else f"{act}* output"
     p.append("    // A forward() / step() hook: before(layer) runs before layer `layer` (an\n"
              "    // index into kModelLayerNames), after(layer, out, size) after it, with its\n"
              "    // output (size values on the grid kModelLayerOutputScale[layer] /\n"
              "    // kModelLayerOutputZeroPoint[layer]), valid until a later layer reuses its\n"
              "    // bytes. Use it to time layers or to trace activations. ModelNoHook does\n"
-             "    // nothing and compiles away.\n")
+             "    // nothing and compiles away."
+             + (" The detection step, the last layer, reports nullptr and 0.\n" if detection else "\n"))
     p.append("    struct ModelNoHook\n    {\n"
              "        void before(std::size_t) {}\n"
              f"        void after(std::size_t, const {act}*, std::size_t) {{}}\n"
@@ -2119,12 +2258,12 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
         pp = "const ModelParams& params, " if weights_blob else ""
         pa = "params, " if weights_blob else ""
         p.append(f"    template<typename Hook>\n"
-                 f"    inline void forward({pp}const {act}* input, {act}* output, {act}* arena, Hook& hook)\n    {{\n")
+                 f"    inline void forward({pp}const {act}* input, {out_param}, {act}* arena, Hook& hook)\n    {{\n")
         if unused_arena:
             p.append("        (void)arena;\n")
         p.append(hooked())
         p.append("    }\n\n")
-        p.append(f"    inline void forward({pp}const {act}* input, {act}* output, {act}* arena)\n    {{\n"
+        p.append(f"    inline void forward({pp}const {act}* input, {out_param}, {act}* arena)\n    {{\n"
                  "        ModelNoHook hook;\n"
                  f"        forward({pa}input, output, arena, hook);\n"
                  "    }\n\n")
@@ -2136,7 +2275,7 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
                  "     * layer kModelInputLastReader has run. A layer index out of range does\n"
                  "     * nothing.\n"
                  "     */\n")
-        p.append(f"    inline void forwardLayer(std::size_t layer, {pp}const {act}* input, {act}* output, "
+        p.append(f"    inline void forwardLayer(std::size_t layer, {pp}const {act}* input, {out_param}, "
                  f"{act}* arena)\n"
                  "    {\n        (void)input;\n        (void)output;\n        (void)arena;\n"
                  + ("        (void)params;\n" if weights_blob else "")
@@ -2196,7 +2335,8 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
 
     with open(path, "w") as f:
         f.write("".join(p))
-    return GeneratedModel(plan=plan, sizes=sizes, input_size=in_size, output_size=sizes[last],
+    return GeneratedModel(plan=plan, sizes=sizes, input_size=in_size,
+                          output_size=layers[-1].geometry["MaxDetections"] if detection else sizes[last],
                           weight_bytes=weight_bytes,
                           int4_layers=[int4_records[i] for i in sorted(int4_records)],
                           palette_layers=palette_records, stream=stream, blob=blob)

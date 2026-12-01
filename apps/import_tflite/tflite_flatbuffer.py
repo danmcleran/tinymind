@@ -234,7 +234,7 @@ class Operator:
     op: str                        # builtin name ("CONV_2D"), or "CUSTOM:<code>"
     inputs: list
     outputs: list
-    options: dict = field(default_factory=dict)
+    options: dict = field(default_factory=dict)  # builtin options, or a custom op's flexbuffer map
 
 
 @dataclass
@@ -246,6 +246,74 @@ class TfliteModel:
     outputs: list
     subgraph_count: int
     description: str = ""
+
+
+# FlexBuffer value types (flexbuffers.h) a custom operator's options use.
+_FBT_NULL, _FBT_INT, _FBT_UINT, _FBT_FLOAT, _FBT_KEY = 0, 1, 2, 3, 4
+_FBT_INDIRECT_INT, _FBT_INDIRECT_UINT, _FBT_INDIRECT_FLOAT, _FBT_MAP, _FBT_BOOL = 6, 7, 8, 9, 26
+
+
+def read_flexbuffer_map(data: bytes) -> dict:
+    """Decode a FlexBuffer whose root is a map of scalars (int, uint, float,
+    bool, null), as TFLite writes a custom operator's options; numpy-free.
+    Raises ValueError for anything else."""
+    buf = bytes(data)
+    if len(buf) < 3:
+        raise ValueError("flexbuffer too short")
+    root_width = buf[-1]
+    packed = buf[-2]
+    root_pos = len(buf) - 2 - root_width
+    if packed >> 2 != _FBT_MAP:
+        raise ValueError(f"flexbuffer root is type {packed >> 2}, not a map")
+
+    def uint(pos, width):
+        return int.from_bytes(buf[pos:pos + width], "little", signed=False)
+
+    def sint(pos, width):
+        return int.from_bytes(buf[pos:pos + width], "little", signed=True)
+
+    def flt(pos, width):
+        if width == 4:
+            return struct.unpack_from("<f", buf, pos)[0]
+        if width == 8:
+            return struct.unpack_from("<d", buf, pos)[0]
+        raise ValueError(f"flexbuffer float of width {width}")
+
+    def scalar(pos, width, ftype, packed_type):
+        if ftype == _FBT_NULL:
+            return None
+        if ftype == _FBT_INT:
+            return sint(pos, width)
+        if ftype == _FBT_UINT:
+            return uint(pos, width)
+        if ftype == _FBT_FLOAT:
+            return flt(pos, width)
+        if ftype == _FBT_BOOL:
+            return uint(pos, width) != 0
+        if ftype in (_FBT_INDIRECT_INT, _FBT_INDIRECT_UINT, _FBT_INDIRECT_FLOAT):
+            target = pos - uint(pos, width)
+            child = 1 << (packed_type & 3)
+            if ftype == _FBT_INDIRECT_INT:
+                return sint(target, child)
+            if ftype == _FBT_INDIRECT_UINT:
+                return uint(target, child)
+            return flt(target, child)
+        raise ValueError(f"flexbuffer value of type {ftype} is not a scalar")
+
+    m = root_pos - uint(root_pos, root_width)      # the map's values
+    w = 1 << (packed & 3)                          # the width of its elements
+    size = uint(m - w, w)
+    keys_width = uint(m - 2 * w, w)
+    keys = (m - 3 * w) - uint(m - 3 * w, w)
+    out = {}
+    for i in range(size):
+        kpos = keys + i * keys_width
+        kstart = kpos - uint(kpos, keys_width)
+        kend = buf.index(b"\0", kstart)
+        key = buf[kstart:kend].decode("utf-8")
+        ptype = buf[m + size * w + i]
+        out[key] = scalar(m + i * w, w, ptype >> 2, ptype)
+    return out
 
 
 def _builtin_name(code: int) -> str:
@@ -327,6 +395,12 @@ def read_tflite(data) -> TfliteModel:
         if spec is not None:
             for fid, key, fmt, default in spec:
                 opts[key] = default if table is None else table.scalar(fid, fmt, default)
+        if name.startswith("CUSTOM:"):
+            start, n = o._vector(5)
+            if start is not None and n:
+                if o.scalar(6, "b", 0) != 0:
+                    raise ValueError(f"operator {k} ({name}): custom options are not a flexbuffer")
+                opts = read_flexbuffer_map(buf[start:start + n])
         operators.append(Operator(index=k, op=name, inputs=[int(v) for v in o.numbers(1, np.int32)],
                                   outputs=[int(v) for v in o.numbers(2, np.int32)], options=opts))
 

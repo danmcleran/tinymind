@@ -260,6 +260,8 @@ post.forward(boxHead, scoreHead, detections, scratch);
 - **Validity.** TFLite Micro fails the operator if any decoded box is empty. `qDetectionBoxesAlwaysValid` checks on the host that no int8 encoding can produce one for any anchor, so `forward()` does not repeat the check.
 - **Limits.** One class per detection in the fast form (`max_classes_per_detection` 1, what SSD exports use): TFLite Micro's kernel writes a second class per detection at the wrong output offset.
 
+The TFLite importer maps the `TFLite_Detection_PostProcess` operator at the end of an int8 detector onto this layer: the generated `forward(input, detections, arena)` fills a `ModelDetections`, with the anchors and tables as constants and the scratch planned into the arena, where it reuses the trunk's dead activations (see the [importer README](https://github.com/danmcleran/tinymind/tree/master/apps/import_tflite#detection-models)).
+
 The unit tests compare every count, box, class and score with TFLite Micro's on 40 input sets over ten configurations: both forms, with and without a background column, a box stride of 6, a per-class limit, coarse score grids with many ties, identical boxes at an IoU threshold of 1, and scores on the threshold. Swapping the tie order, suppressing at an IoU equal to the threshold, moving the threshold by one step, taking the last of equal classes or decoding in float each fails them.
 
 ## A Minimal int8 Pipeline

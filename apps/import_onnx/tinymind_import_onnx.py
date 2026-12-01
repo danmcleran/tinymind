@@ -1280,7 +1280,12 @@ def emit_weights_header(path: str,
                 else:
                     parts.append(_fmt_float_array(f"k{nm}_{key}", [float(v) for v in value]))
                 continue
-            parts.append(f"    constexpr std::size_t k{nm}_{key} = {value};\n")
+            if isinstance(value, bool):
+                parts.append(f"    constexpr bool k{nm}_{key} = {'true' if value else 'false'};\n")
+            elif isinstance(value, float):
+                parts.append(f"    constexpr float k{nm}_{key} = {value!r}f;\n")
+            else:
+                parts.append(f"    constexpr std::size_t k{nm}_{key} = {value};\n")
         if (layer.act_min, layer.act_max) != (-128, 127):
             parts.append(f"    constexpr int32_t k{nm}_ActivationMin = {layer.act_min};\n")
             parts.append(f"    constexpr int32_t k{nm}_ActivationMax = {layer.act_max};\n")
