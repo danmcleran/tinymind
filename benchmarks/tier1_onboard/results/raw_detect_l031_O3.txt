@@ -1,0 +1,9 @@
+img=detect board=l031 level=O3 dsp=0 compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
+size   31452	      4	   7096	  38552	   9698	build/l031/O3/detect.elf
+# begin bench
+work=detect_fast_192x3 med=616184 min=438234 max=703680 stack=384 match=1 
+detections=40 scratch=6632 
+work=detect_regular_192x3 med=700163 min=573467 max=746633 stack=408 match=1 
+detections=40 scratch=6180 
+stack_baseline=144 static_ram=7096 
+# end bench

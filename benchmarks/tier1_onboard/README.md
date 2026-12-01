@@ -11,7 +11,12 @@ Cycles per call, measured on two Cortex-M boards, for what #295 to #300 added:
   MFCCs (`QMfcc<32, 13>`), the configuration of `examples/vibration_anomaly`;
 * anomaly scores over 32 int8 features: `QKMeansAnomaly<32, 8>` (weighted, with a model the host trained with
   `QKMeansAnomalyTrainer`), `QDiagGaussianAnomaly<32, 4>`, and one on-device learning step,
-  `QKMeansAnomalyTrainer<32, 8>::learn`.
+  `QKMeansAnomalyTrainer<32, 8>::learn`;
+* detection post-processing, `QDetectionPostProcess` (`IMG=detect`): a small detector's heads, 8 x 8 cells
+  x 3 anchors (192) with 3 classes and a background column, in the fast and the regular form (10
+  detections, score threshold 0.5, IoU 0.6), and on the F411 SSD MobileNet v1's shape, 1,917 anchors over
+  six feature maps with 90 classes and a background column, with the TF Object Detection API's export
+  settings (fast form, 10 detections, score threshold 1e-8, so every anchor is a candidate, IoU 0.6).
 
 ## Boards and method
 
@@ -22,7 +27,7 @@ Cycles per call, measured on two Cortex-M boards, for what #295 to #300 added:
   board code extends SysTick to a 32-bit cycle counter.
 * arm-none-eabi-gcc 13.2.1, `-std=c++14`, at `-O2` and `-O3`. The board support and the ST-LINK selection are
   shared with [`../framework_comparison_f411`](../framework_comparison_f411).
-* One workload group per image (`IMG=int8 | int4 | palette | blob | mnv3 | 16x8 | features`), so that each fits the L031K6's flash (all but `mnv3`, which needs more than its 32 KB).
+* One workload group per image (`IMG=int8 | int4 | palette | blob | mnv3 | 16x8 | features | detect`), so that each fits the L031K6's flash (all but `mnv3`, which needs more than its 32 KB; the L031's `detect` image leaves out SSD MobileNet's shape).
   On the F411 the model images also time each layer on its own (`LAYERS=1`, too big for the L031K6): the
   seven layer objects of the generated model, called in `forward()`'s order, each in its own `noinline`
   function, with the final output checked against `forward()`'s.
@@ -118,6 +123,35 @@ and 24,844 cycles, with and without `DSP=1` alike.
 | k-means learning step, 32 x 8 | 5,461 | 5,622 | 30,700 (0.96) | 31,093 |
 
 These use no int8 x int8 dot product, so `DSP=1` leaves them unchanged (the DSP figures are identical).
+
+### Detection post-processing (`IMG=detect`)
+
+The heads are synthetic int8 frames shaped like an SSD's: a confident background column, low class
+scores, and a few objects whose runs of 13 neighbouring anchors score one class high, so that
+suppression has work to do; 4 inputs for the small detector, 2 for SSD MobileNet's shape (174 KB of
+scores each, read from flash: the F411's 128 KB of RAM cannot hold one). Every input yields the full
+10 detections. Timings depend on the input: the minimum is up to 32% below the median for the small
+detector, and every call is within 0.7% of the median for SSD MobileNet's shape.
+
+| | F411 -O3 | F411 -O2 | L031 -O3 | L031 -O2 | Scratch |
+|---|---:|---:|---:|---:|---:|
+| 192 anchors x 3 classes, fast | 75,411 (0.75) | 77,260 | 616,184 (19.3) | 649,158 | 6,632 B |
+| 192 anchors x 3 classes, regular | 88,855 (0.89) | 88,018 | 700,163 (21.9) | 727,128 | 6,180 B |
+| 1,917 anchors x 90 classes, fast | 3,663,992 (36.6) | 3,742,139 | | | 56,656 B |
+
+The first version (#331) took 154,049, 153,876 and 7,139,792 cycles on the F411 at -O3, and 1,419,295
+and 1,229,162 on the L031. Three changes, which leave every output as it was (the golden tests against
+TFLite Micro still pass, and the board hashes did not change), took those times down:
+
+* decoding read `y / y_scale` from a 256-entry table instead of dividing in double (a decode is now four
+  double multiplies and two double adds; on a Cortex-M4 double arithmetic is software);
+* each box's area is computed once, and a pair of boxes that do not overlap skips the division;
+* the best of 90 class scores is kept in four running maxima (SSD MobileNet's shape: 4.12M to 3.66M).
+
+Before them, on SSD MobileNet's shape, decoding all 1,917 boxes took 2.96M cycles and the best-class scan
+over 172,530 scores 1.41M. The scratch includes the regular form's accumulator, 5 bytes per slot; the stack
+above the harness is 200 bytes on the F411 and 240 to 264 bytes on the L031. The L031 -O3 image is 31,452
+bytes of flash.
 
 ### Stack
 

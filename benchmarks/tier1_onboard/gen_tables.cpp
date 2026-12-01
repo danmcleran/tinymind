@@ -32,6 +32,7 @@
 // The MobileNetV3 example's reference: TFLM's outputs for every test digit.
 #include "../../examples/tflite_mobilenet_v3_int8/reference.hpp"
 
+#include <cmath>
 #include <cstdio>
 #include <vector>
 
@@ -47,6 +48,70 @@ void array(FILE* f, const char* type, const char* name, const T* v, size_t n)
         std::fprintf(f, "%s%lld", i ? "," : "", static_cast<long long>(v[i]));
     }
     std::fprintf(f, "};\n");
+}
+
+void floats(FILE* f, const char* name, const float* v, size_t n)
+{
+    std::fprintf(f, "static const float %s[%zu] = {", name, n);
+    for (size_t i = 0; i < n; ++i)
+    {
+        std::fprintf(f, "%s%.9gf", i ? "," : "", static_cast<double>(v[i]));
+    }
+    std::fprintf(f, "};\n");
+}
+
+void doubles(FILE* f, const char* name, const double* v, size_t n)
+{
+    std::fprintf(f, "static const double %s[%zu] = {", name, n);
+    for (size_t i = 0; i < n; ++i)
+    {
+        std::fprintf(f, "%s%.17g", i ? "," : "", v[i]);
+    }
+    std::fprintf(f, "};\n");
+}
+
+// Center-size anchors (y, x, h, w), `perCell` per cell of each square map, in
+// the order an SSD head lays them out: the first a small square, then the
+// map's scale at aspect ratios 1, 2, 1/2, 3 and 1/3.
+std::vector<float> anchors(const size_t* sides, const size_t* perCell, size_t maps)
+{
+    static const float kRatios[6] = {1.0f, 1.0f, 2.0f, 0.5f, 3.0f, 1.0f / 3.0f};
+    std::vector<float> out;
+    for (size_t m = 0; m < maps; ++m)
+    {
+        const float scale = (maps > 1) ? 0.2f + 0.75f * static_cast<float>(m) / static_cast<float>(maps - 1) : 0.3f;
+        for (size_t r = 0; r < sides[m]; ++r)
+        {
+            for (size_t c = 0; c < sides[m]; ++c)
+            {
+                for (size_t a = 0; a < perCell[m]; ++a)
+                {
+                    const float s = (a == 0) ? 0.5f * scale : scale;
+                    const float root = std::sqrt(kRatios[a]);
+                    out.push_back((static_cast<float>(r) + 0.5f) / static_cast<float>(sides[m]));
+                    out.push_back((static_cast<float>(c) + 0.5f) / static_cast<float>(sides[m]));
+                    out.push_back(s / root);
+                    out.push_back(s * root);
+                }
+            }
+        }
+    }
+    return out;
+}
+
+template<typename Post>
+uint32_t hashDetect(const Post& post, const int8_t* boxes, const int8_t* scores, size_t sets)
+{
+    static typename Post::Scratch scratch;
+    typename Post::OutputType out;
+    uint32_t h = 0x811C9DC5u;
+    for (size_t s = 0; s < sets; ++s)
+    {
+        post.forward(boxes + s * Post::NumBoxes * 4, scores + s * Post::NumBoxes * Post::NumClassesWithBackground,
+                     out, scratch);
+        h = t1::hashDetections<Post>(h, out);
+    }
+    return h;
 }
 
 } // namespace
@@ -181,6 +246,56 @@ int main(int argc, char* argv[])
     }
     const uint32_t hLearn = t1::hashTrainer(trainer);
 
+    // Detection post-processing: anchors, the half-size table, the inputs and
+    // the hashes of the detections (t1::DetFast, DetRegular, DetSsd).
+    static const size_t kSmallSides[1] = {8};
+    static const size_t kSmallPerCell[1] = {3};
+    static const size_t kSsdSides[6] = {19, 10, 5, 3, 2, 1};
+    static const size_t kSsdPerCell[6] = {3, 6, 6, 6, 6, 6};
+    const std::vector<float> smallAnchors = anchors(kSmallSides, kSmallPerCell, 1);
+    const std::vector<float> ssdAnchors = anchors(kSsdSides, kSsdPerCell, 6);
+    if (smallAnchors.size() != t1::kDetSmallBoxes * 4 || ssdAnchors.size() != t1::kDetSsdBoxes * 4)
+    {
+        std::fprintf(stderr, "anchor count\n");
+        return 1;
+    }
+    std::vector<double> halfSize(256);
+    std::vector<double> center(256);
+    tinymind::buildQDetectionHalfSizeTable(t1::kDetBoxScale, t1::kDetBoxZeroPoint, 5.0f, halfSize.data());
+    tinymind::buildQDetectionCenterTable(t1::kDetBoxScale, t1::kDetBoxZeroPoint, 10.0f, center.data());
+    const int32_t smallQ = tinymind::qDetectionScoreThreshold(t1::kDetScoreScale, t1::kDetScoreZeroPoint,
+                                                              t1::kDetSmallScoreThreshold);
+    const int32_t ssdQ = tinymind::qDetectionScoreThreshold(t1::kDetScoreScale, t1::kDetScoreZeroPoint,
+                                                            t1::kDetSsdScoreThreshold);
+    std::vector<int8_t> smallBoxes(t1::kDetSets * t1::kDetSmallBoxes * 4);
+    std::vector<int8_t> smallScores(t1::kDetSets * t1::kDetSmallBoxes * t1::kDetSmallScores);
+    for (size_t s = 0; s < t1::kDetSets; ++s)
+    {
+        t1::makeDetectionInput(&smallBoxes[s * t1::kDetSmallBoxes * 4],
+                               &smallScores[s * t1::kDetSmallBoxes * t1::kDetSmallScores], t1::kDetSmallBoxes,
+                               t1::kDetSmallScores, 4, 11u + static_cast<uint32_t>(s));
+    }
+    std::vector<int8_t> ssdBoxes(t1::kDetSsdSets * t1::kDetSsdBoxes * 4);
+    std::vector<int8_t> ssdScores(t1::kDetSsdSets * t1::kDetSsdBoxes * t1::kDetSsdScores);
+    for (size_t s = 0; s < t1::kDetSsdSets; ++s)
+    {
+        t1::makeDetectionInput(&ssdBoxes[s * t1::kDetSsdBoxes * 4], &ssdScores[s * t1::kDetSsdBoxes * t1::kDetSsdScores],
+                               t1::kDetSsdBoxes, t1::kDetSsdScores, 8, 21u + static_cast<uint32_t>(s));
+    }
+    const t1::DetFast detFast = t1::makeDetPost<t1::DetFast>(smallAnchors.data(), center.data(), halfSize.data(),
+                                                             smallQ);
+    const t1::DetRegular detRegular = t1::makeDetPost<t1::DetRegular>(smallAnchors.data(), center.data(),
+                                                                      halfSize.data(), smallQ);
+    const t1::DetSsd detSsd = t1::makeDetPost<t1::DetSsd>(ssdAnchors.data(), center.data(), halfSize.data(), ssdQ);
+    if (!tinymind::qDetectionBoxesAlwaysValid(detFast) || !tinymind::qDetectionBoxesAlwaysValid(detSsd))
+    {
+        std::fprintf(stderr, "an anchor can decode to an empty box\n");
+        return 1;
+    }
+    const uint32_t hDetFast = hashDetect(detFast, smallBoxes.data(), smallScores.data(), t1::kDetSets);
+    const uint32_t hDetRegular = hashDetect(detRegular, smallBoxes.data(), smallScores.data(), t1::kDetSets);
+    const uint32_t hDetSsd = hashDetect(detSsd, ssdBoxes.data(), ssdScores.data(), t1::kDetSsdSets);
+
     FILE* f = std::fopen(argv[2], "w");
     if (f == nullptr)
     {
@@ -213,6 +328,17 @@ int main(int argc, char* argv[])
     array(f, "int8_t", "kGaussMeans", gMeans.data(), gMeans.size());
     array(f, "uint32_t", "kGaussPrecision", gPrecision.data(), gPrecision.size());
     array(f, "int32_t", "kGaussBias", gBias.data(), gBias.size());
+    floats(f, "kDetSmallAnchors", smallAnchors.data(), smallAnchors.size());
+    floats(f, "kDetSsdAnchors", ssdAnchors.data(), ssdAnchors.size());
+    doubles(f, "kDetHalfSize", halfSize.data(), halfSize.size());
+    doubles(f, "kDetCenter", center.data(), center.size());
+    array(f, "int8_t", "kDetSmallBoxEncodings", smallBoxes.data(), smallBoxes.size());
+    array(f, "int8_t", "kDetSmallClassScores", smallScores.data(), smallScores.size());
+    array(f, "int8_t", "kDetSsdBoxEncodings", ssdBoxes.data(), ssdBoxes.size());
+    array(f, "int8_t", "kDetSsdClassScores", ssdScores.data(), ssdScores.size());
+    std::fprintf(f, "#define DET_SMALL_THRESHOLD_Q %d\n#define DET_SSD_THRESHOLD_Q %d\n", smallQ, ssdQ);
+    std::fprintf(f, "#define HASH_DET_FAST 0x%08Xu\n#define HASH_DET_REGULAR 0x%08Xu\n#define HASH_DET_SSD 0x%08Xu\n",
+                 hDetFast, hDetRegular, hDetSsd);
     std::fprintf(f, "#define HASH_PALETTE 0x%08Xu\n", hPalette);
     // The MobileNetV3 image's expected hash: TFLM's own outputs for the same
     // kFrames test digits, so a match on the board is a match with TFLM.
@@ -228,6 +354,8 @@ int main(int argc, char* argv[])
                  hInt8, hInt4, h16x8, hf[0], hf[1], hf[2], hf[3], hLearn);
     std::fclose(f);
     std::printf("palette %08X\n", hPalette);
+    std::printf("detect fast %08X regular %08X ssd %08X (score thresholds %d, %d)\n", hDetFast, hDetRegular, hDetSsd,
+                smallQ, ssdQ);
     std::printf("int8 %08X int4 %08X 16x8 %08X mel %08X mfcc %08X kmeans %08X gaussian %08X learn %08X\n",
                 hInt8, hInt4, h16x8, hf[0], hf[1], hf[2], hf[3], hLearn);
     return 0;

@@ -36,6 +36,9 @@
 //   WORK_FEATURES  a 256-sample log-mel frame (32 bands) and its 13 MFCCs,
 //                  k-means and Gaussian anomaly scores (32 features), and one
 //                  k-means learning step
+//   WORK_DETECT    detection post-processing (QDetectionPostProcess): 192
+//                  anchors, 3 classes, fast and regular NMS; with DETECT_SSD
+//                  (F411) also SSD MobileNet v1's 1,917 anchors x 90 classes
 //
 // Prints one key=value line per workload over the ST-LINK virtual COM port.
 #include "board.hpp"
@@ -47,8 +50,8 @@
 #endif
 
 #if !defined(WORK_INT8) && !defined(WORK_INT4) && !defined(WORK_PALETTE) && !defined(WORK_BLOB) && \
-    !defined(WORK_MNV3) && !defined(WORK_16X8) && !defined(WORK_FEATURES)
-#error "define one of WORK_INT8, WORK_INT4, WORK_PALETTE, WORK_BLOB, WORK_MNV3, WORK_16X8, WORK_FEATURES"
+    !defined(WORK_MNV3) && !defined(WORK_16X8) && !defined(WORK_FEATURES) && !defined(WORK_DETECT)
+#error "define one of WORK_INT8, WORK_INT4, WORK_PALETTE, WORK_BLOB, WORK_MNV3, WORK_16X8, WORK_FEATURES, WORK_DETECT"
 #endif
 
 #if defined(WORK_MNV3)
@@ -269,6 +272,69 @@ bool timeLayers()
 }
 #endif
 
+#if defined(WORK_DETECT)
+// One scratch area for every post-processing step, the largest's size.
+#if defined(DETECT_SSD)
+constexpr size_t kDetScratch = sizeof(t1::DetSsd::Scratch);
+#else
+constexpr size_t kDetScratch = sizeof(t1::DetRegular::Scratch) > sizeof(t1::DetFast::Scratch)
+                                   ? sizeof(t1::DetRegular::Scratch) : sizeof(t1::DetFast::Scratch);
+#endif
+alignas(8) uint8_t gDetScratch[kDetScratch];
+static_assert(sizeof(t1::DetFast::Scratch) <= kDetScratch && sizeof(t1::DetRegular::Scratch) <= kDetScratch,
+              "scratch");
+const t1::DetFast kDetFast =
+    t1::makeDetPost<t1::DetFast>(kDetSmallAnchors, kDetCenter, kDetHalfSize, DET_SMALL_THRESHOLD_Q);
+const t1::DetRegular kDetRegular =
+    t1::makeDetPost<t1::DetRegular>(kDetSmallAnchors, kDetCenter, kDetHalfSize, DET_SMALL_THRESHOLD_Q);
+t1::DetFast::OutputType gDetOut;   // every form reports at most 10 detections
+
+template<typename Post>
+__attribute__((noinline)) void runDetect(const Post& post, const int8_t* boxes, const int8_t* scores)
+{
+    typename Post::Scratch* scratch = reinterpret_cast<typename Post::Scratch*>(gDetScratch);
+    post.forward(boxes, scores, gDetOut, *scratch);
+}
+
+void oneFast() { runDetect(kDetFast, kDetSmallBoxEncodings, kDetSmallClassScores); }
+void oneRegular() { runDetect(kDetRegular, kDetSmallBoxEncodings, kDetSmallClassScores); }
+#if defined(DETECT_SSD)
+const t1::DetSsd kDetSsd = t1::makeDetPost<t1::DetSsd>(kDetSsdAnchors, kDetCenter, kDetHalfSize, DET_SSD_THRESHOLD_Q);
+static_assert(sizeof(t1::DetSsd::Scratch) >= sizeof(t1::DetRegular::Scratch), "scratch");
+void oneSsd() { runDetect(kDetSsd, kDetSsdBoxEncodings, kDetSsdClassScores); }
+#endif
+
+// Time `post` over REPS calls cycling through `sets` inputs, then hash its
+// detections for every input as the host does and report.
+template<typename Post>
+void timeDetect(const char* name, const Post& post, const int8_t* boxes, const int8_t* scores, size_t sets,
+                void (*one)(), uint32_t expect)
+{
+    const size_t boxStride = Post::NumBoxes * 4;
+    const size_t scoreStride = Post::NumBoxes * Post::NumClassesWithBackground;
+    uint32_t h = 0x811C9DC5u;
+    uint32_t total = 0;
+    for (size_t s = 0; s < sets; ++s)
+    {
+        runDetect(post, boxes + s * boxStride, scores + s * scoreStride);
+        h = t1::hashDetections<Post>(h, gDetOut);
+        total += static_cast<uint32_t>(gDetOut.count);
+    }
+    runDetect(post, boxes, scores);
+    for (int r = 0; r < REPS; ++r)
+    {
+        const size_t s = static_cast<size_t>(r) % sets;
+        const uint32_t a = board_cycles();
+        runDetect(post, boxes + s * boxStride, scores + s * scoreStride);
+        gT[r] = board_cycles() - a;
+    }
+    report(name, stackOf(one), h == expect);
+    kv("detections", total);
+    kv("scratch", static_cast<uint32_t>(sizeof(typename Post::Scratch)));
+    board_puts("\n");
+}
+#endif
+
 #if defined(WORK_FEATURES)
 tinymind::QMelWorkspace<t1::kMelN> gWs;
 int16_t gFrame[t1::kMelN];
@@ -285,7 +351,7 @@ void oneMel() { t1::runMel(kMel, gFrame, gLogMel, gWs); }
 void oneMfcc() { t1::runMfcc(kMfcc, gLogMel, gCoeffs); }
 void oneKMeans() { gSink = t1::runKMeans(kKMeans, gFeat[0]); }
 void oneGauss() { gSink = t1::runGaussian(kGauss, gFeat[0]); }
-#else
+#elif !defined(WORK_DETECT)
 void oneModel() { runOne(0); }
 #endif
 
@@ -308,7 +374,16 @@ int main()
 
     // Each workload: one untimed call (warms the flash accelerator and
     // branch state), then REPS timed calls cycling through the inputs.
-#if !defined(WORK_FEATURES)
+#if defined(WORK_DETECT)
+    timeDetect("detect_fast_192x3", kDetFast, kDetSmallBoxEncodings, kDetSmallClassScores, t1::kDetSets, oneFast,
+               HASH_DET_FAST);
+    timeDetect("detect_regular_192x3", kDetRegular, kDetSmallBoxEncodings, kDetSmallClassScores, t1::kDetSets,
+               oneRegular, HASH_DET_REGULAR);
+#if defined(DETECT_SSD)
+    timeDetect("detect_ssd_1917x90", kDetSsd, kDetSsdBoxEncodings, kDetSsdClassScores, t1::kDetSsdSets, oneSsd,
+               HASH_DET_SSD);
+#endif
+#elif !defined(WORK_FEATURES)
     for (uint32_t s = 0; s < t1::kFrames; ++s)
     {
 #if defined(WORK_16X8)

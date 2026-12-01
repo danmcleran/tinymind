@@ -454,6 +454,15 @@ def detection_half_size_table(box_scale: float, box_zp: int, size_scale: float) 
     return [0.5 * math.exp(float(f(f(box_scale) * f(k - 128 - box_zp))) / float(f(size_scale))) for k in range(256)]
 
 
+def detection_center_table(box_scale: float, box_zp: int, center_scale: float) -> list:
+    """Mirror qdetection.hpp::buildQDetectionCenterTable: entry k is
+    dequantized(k - 128) / center_scale, the int8 value dequantized in float
+    and the quotient taken in double (as TFLite Micro decodes)."""
+    import numpy as np
+    f = np.float32
+    return [float(f(f(box_scale) * f(k - 128 - box_zp))) / float(f(center_scale)) for k in range(256)]
+
+
 def detection_score_threshold(score_scale: float, score_zp: int, threshold: float) -> int:
     """Mirror qDetectionScoreThreshold: the smallest int8 score whose
     dequantized value is at least threshold, or 128."""
@@ -475,16 +484,16 @@ def detection_invalid_anchor(layer) -> Optional[int]:
     anchors = np.asarray(g["Anchors"], np.float32).reshape(-1, 4)
     tables = (detection_half_size_table(layer.input_scale, layer.input_zp, g["HScale"]),
               detection_half_size_table(layer.input_scale, layer.input_zp, g["WScale"]))
-    scales = (g["YScale"], g["XScale"])
+    centers = (detection_center_table(layer.input_scale, layer.input_zp, g["YScale"]),
+               detection_center_table(layer.input_scale, layer.input_zp, g["XScale"]))
     for i, a in enumerate(anchors):
         for axis in range(2):
             size, center = float(a[2 + axis]), float(a[axis])
             narrowest = f(tables[axis][0] * size)
             widest = f(tables[axis][255] * size)
             largest = f(0.0)
-            for v in (-128, 127):
-                e = f(f(layer.input_scale) * f(v - layer.input_zp))
-                c = f(float(e) / float(f(scales[axis])) * size + center)
+            for k in (0, 255):
+                c = f(centers[axis][k] * size + center)
                 largest = max(largest, abs(c))
             with np.errstate(over="ignore", invalid="ignore"):
                 spacing = np.spacing(largest)
@@ -502,7 +511,7 @@ def detection_scratch_bytes(layer) -> int:
     per_class = min(g["DetectionsPerClass"], n)
     acc = g["MaxDetections"] + per_class
     off = 0
-    for size, align in ((16 * n, 4), (n, 1), (2 * n, 2), (2 * n, 2), (n, 1), (n, 1), (2 * n, 2), (512, 2),
+    for size, align in ((16 * n, 4), (4 * n, 4), (n, 1), (2 * n, 2), (2 * n, 2), (n, 1), (n, 1), (2 * n, 2), (512, 2),
                         (acc, 1), (4 * acc, 4)):
         off = (off + align - 1) // align * align + size
     return (off + 3) // 4 * 4
@@ -524,23 +533,30 @@ def _emit_detection(p: list, body: list, layer, nm: str, box: str, scores: str, 
     g = layer.geometry
     hh = detection_half_size_table(layer.input_scale, layer.input_zp, g["HScale"])
     ww = detection_half_size_table(layer.input_scale, layer.input_zp, g["WScale"])
+    yy = detection_center_table(layer.input_scale, layer.input_zp, g["YScale"])
+    xx = detection_center_table(layer.input_scale, layer.input_zp, g["XScale"])
     threshold = detection_score_threshold(layer.input_b_scale, layer.input_b_zp, g["ScoreThreshold"])
     anchors = [_f32(v) for v in g["Anchors"]]
     p.append(f"        typedef tinymind::QDetectionPostProcess<{g['NumBoxes']}, {g['NumClassesWithBackground']}, "
              f"{g['NumClasses']}, {g['MaxDetections']}, {'true' if g['RegularNms'] else 'false'}, "
              f"{g['DetectionsPerClass']}, {g['BoxStride']}> {nm}_type;\n")
     p.append(f"        static_assert(sizeof({nm}_type::Scratch) <= {scratch}, \"{nm}: planned scratch\");\n")
-    p.append(f"        // Anchors (y, x, h, w) and 0.5 * exp(h / h_scale), 0.5 * exp(w / w_scale) per int8 encoding.\n")
+    p.append("        // Anchors (y, x, h, w), and per int8 box encoding y / y_scale, x / x_scale,\n"
+             "        // 0.5 * exp(h / h_scale) and 0.5 * exp(w / w_scale) (a table shared when equal).\n")
     p.append(f"        constexpr float {nm}_anchors[{len(anchors)}] = {{\n            "
              + _rows(anchors, 4, lambda v: f"{v!r}f") + "\n        };\n")
-    p.append(f"        constexpr double {nm}_half_h[256] = {{\n            " + _rows(hh, 4, repr) + "\n        };\n")
-    w_table = f"{nm}_half_h"
-    if ww != hh:
-        p.append(f"        constexpr double {nm}_half_w[256] = {{\n            " + _rows(ww, 4, repr) + "\n        };\n")
-        w_table = f"{nm}_half_w"
-    p.append(f"        constexpr {nm}_type {nm}_layer = {{{{{_f32(layer.input_scale)!r}f, {layer.input_zp}, "
-             f"{_f32(g['YScale'])!r}f, {_f32(g['XScale'])!r}f, {nm}_half_h, {w_table}, {nm}_anchors, "
-             f"{_f32(layer.input_b_scale)!r}f, {layer.input_b_zp}, {threshold}, {_f32(g['IouThreshold'])!r}f}}}};\n")
+    names = {}
+    for key, table in (("center_y", yy), ("center_x", xx), ("half_h", hh), ("half_w", ww)):
+        same = next((n for n, t in names.items() if t == table), None)
+        if same is None:
+            p.append(f"        constexpr double {nm}_{key}[256] = {{\n            " + _rows(table, 4, repr)
+                     + "\n        };\n")
+            names[f"{nm}_{key}"] = table
+    lookup = {k: next(n for n, t in names.items() if t == table)
+              for k, table in (("y", yy), ("x", xx), ("h", hh), ("w", ww))}
+    p.append(f"        constexpr {nm}_type {nm}_layer = {{{{{lookup['y']}, {lookup['x']}, {lookup['h']}, {lookup['w']}, "
+             f"{nm}_anchors, {_f32(layer.input_b_scale)!r}f, {layer.input_b_zp}, {threshold}, "
+             f"{_f32(g['IouThreshold'])!r}f}}}};\n")
     body.append(f"        {{\n"
                 f"            model_detail::{nm}_type::Scratch* scratch =\n"
                 f"                ::new (static_cast<void*>(arena + {offset})) model_detail::{nm}_type::Scratch;\n"

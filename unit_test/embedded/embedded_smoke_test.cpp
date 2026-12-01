@@ -870,16 +870,19 @@ bool exerciseQuantPipeline()
     pal_layer.forward(i4_x, pal_out);
 
     // Detection post-processing: two anchors far apart, one class plus
-    // background, fast NMS. The half-size table is constant (0.5 * exp(0)),
-    // as no <cmath> is available here; both boxes survive.
+    // background, fast NMS. The tables are those of encoding 0 everywhere
+    // (center offset 0, half size 0.5 * exp(0)), as no <cmath> is available
+    // here; both boxes survive.
     static double det_half[256];
+    static double det_center[256];
     for (std::size_t k = 0; k < 256u; ++k)
     {
         det_half[k] = 0.5;
+        det_center[k] = 0.0;
     }
     static const float det_anchors[8] = {0.25f, 0.25f, 0.2f, 0.2f, 0.75f, 0.75f, 0.2f, 0.2f};
     typedef tinymind::QDetectionPostProcess<2, 2, 1, 2, false> DetPost;
-    const DetPost det_post = {{0.05f, 0, 10.0f, 10.0f, det_half, det_half, det_anchors, 1.0f / 256.0f, -128, -51,
+    const DetPost det_post = {{det_center, det_center, det_half, det_half, det_anchors, 1.0f / 256.0f, -128, -51,
                                0.5f}};
     static const int8_t det_boxes[8] = {0, 0, 0, 0, 0, 0, 0, 0};
     static const int8_t det_scores[4] = {-128, 100, -128, 90};
