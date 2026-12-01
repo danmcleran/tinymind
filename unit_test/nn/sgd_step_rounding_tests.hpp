@@ -501,6 +501,36 @@ BOOST_AUTO_TEST_CASE(test_case_sub_lsb_step_dense_head)
     checkLayer<DenseHeadPolicy>(2);
 }
 
+BOOST_AUTO_TEST_CASE(test_case_sub_lsb_step_int8_qtrain)
+{
+    // qtrain.hpp takes the step learningRate x gradient in its ValueType and
+    // then writes it in the int8 weight's and the int32 bias's own units. In
+    // Q24.8 with s_x = 1 and s_w = 1/256 one unit of either is one Q24.8 LSB,
+    // so each must move by the step rounded to nearest: the table of
+    // checkLayer. (Q8.8 cannot hold the factor 256.)
+    typedef tinymind::QValue<24, 8, true> Q24;
+    typedef Q24::FullWidthFieldType Raw24;
+    typedef tinymind::QPointwiseBackward<Q24, 1, 1, 1> Backward;
+    const Q24 weightScale(static_cast<Raw24>(1));
+    const Q24 inverseWeightScale(256, 0);
+    const tinymind::QTrainScales<Q24> scales = {Q24(1, 0), Q24(1, 0), &weightScale, &inverseWeightScale};
+    const Q24 learningRate(0, 64);
+    const int8_t input[1] = {1};
+    // {gradient in LSBs, expected move}: a floor fails -1 and +3, toward
+    // zero fails +-3 and +-6.
+    const int cases[10][2] = {{-1, 0}, {1, 0}, {-2, -1}, {2, 1}, {-3, -1}, {3, 1}, {-4, -1}, {4, 1}, {-6, -2}, {6, 2}};
+    for (size_t k = 0; k < 10; ++k)
+    {
+        const Q24 delta[1] = {Q24(static_cast<Raw24>(cases[k][0]))};
+        int8_t weight[1] = {0};
+        int32_t bias[1] = {0};
+        Backward::updateWeights(&weight[0], &input[0], 0, scales, &delta[0], learningRate, nullptr, 0);
+        Backward::updateBiases(&bias[0], scales, &delta[0], learningRate);
+        BOOST_TEST(weight[0] == cases[k][1]);
+        BOOST_TEST(bias[0] == cases[k][1]);
+    }
+}
+
 BOOST_AUTO_TEST_CASE(test_case_step_rounding_self_attention)
 {
     using namespace sgd_step_rounding_tests;

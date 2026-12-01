@@ -93,6 +93,32 @@ For the gas example's network in Q16.16:
 
 An inference-only model plus a head adapts in 28% of the RAM that training the whole network takes. With an int8 backbone whose weights stay in flash, the head is most of the RAM that adaptation needs.
 
+## Beyond the head: training the int8 layers
+
+A head adapts what the backbone's embedding already separates. When the input itself shifts, the int8 layers under the head can train too, in their deployed form: [`qtrain.hpp`](https://github.com/danmcleran/tinymind/blob/master/cpp/qtrain.hpp) gives the backward pass and the SGD step for `QDense`, `QPointwiseConv2D`, `QPointwiseConv2DPerChannel` (what the importers emit for a dense layer) and `QDepthwiseConv2D`, with int8 weights and activations and int32 biases left as they are.
+
+```cpp
+#include "qtrain.hpp"
+
+typedef tinymind::QBackward<LayerType, float> Backward;    // or double, or a QValue
+// Built on the host from the model's scales: s_x, 1 / s_x, s_w[c], 1 / s_w[c].
+const tinymind::QTrainScales<float> scales = {sx, 1.0f / sx, weightScales, inverseWeightScales};
+
+// deltas = -dL/d(output), in real units, from the head's backward() or the next layer.
+tinymind::qMaskSaturatedDeltas(layerOutput, requantizers, pixels, channels, deltas);
+Backward::inputDeltas(weights, scales, deltas, inputDeltas);          // before the weights change
+Backward::updateBiases(biases, scales, deltas, learningRate);
+Backward::updateWeights(weights, layerInput, inputZeroPoint, scales, deltas, learningRate,
+                        selectedChannels, selectedCount);             // nullptr: every channel
+```
+
+- **The real gradient, written in integer units.** The layer is treated as its dequantized self, so a delta is the one float training would see. A step is taken in real units, then written into the parameter's own units: `b_q += round(lr x sum(delta) / (s_x s_w))` and `W_q += round(lr x sum(delta x x) / s_w)`. In the integer parameter's units this is the step of Quantization-Aware Scaling (Lin et al., "On-Device Training Under 256KB Memory", 2022), which scales the integer gradients by `s_w^-2` and `(s_w s_x)^-2` so that SGD on the int8 graph behaves like SGD in float.
+- **Sparse updates.** What trains is the caller's choice: biases alone (they need no stored input activation), or the weights of selected layers or selected output channels. Backpropagating to a layer needs the int8 outputs of the layers above it, for the mask.
+- **Clamps.** A requantized output is a clamp of the accumulator, and a fused ReLU or ReLU6 is the same clamp. `qMaskSaturatedDeltas` zeroes the delta of every output on its clamp, which is ReLU's derivative for a fused ReLU and the straight-through estimator with a saturation mask otherwise.
+- **Rounding.** The learning-rate product rounds to nearest (`multiplyRoundNearest`), and so does the integer step, so a weight step under half an LSB is lost. Weights saturate to [-127, 127], biases to int32.
+
+`unit_test/quantization` checks the input deltas and the updated weights and biases against PyTorch's autograd on the dequantized layers (`gen_qtrain_golden.py`: dense, pointwise over 9 pixels, depthwise padded and strided, saturation), in double, float and Q16.16, and trains an int8 layer to a target through its biases alone and through two of its weight channels.
+
 ## What the application still owns
 
 - **Saving the adapted head.** Writing it to flash, how often, and the wear that causes are the application's decisions; the heads only expose their parameters.
