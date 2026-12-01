@@ -1294,7 +1294,7 @@ def generate_model(layers: Sequence[Layer],
     memory plan, forward(input, output, arena)). codegen passes through to
     the ONNX generator's emit_model_header: alignment, in_place,
     int4_dense, int4_conv, nested_namespace, activation_bits, palette_bits,
-    palette_per_channel, weights_blob.
+    palette_per_channel, weights_blob, trainable, train_value_type.
 
     Weights are symmetric int8 per tensor and activations asymmetric int8,
     as import_pytorch_model quantizes them. Returns (records,

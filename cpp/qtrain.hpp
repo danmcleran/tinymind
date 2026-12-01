@@ -30,9 +30,11 @@
 #include "include/tinymind_rounding.hpp"
 #include "include/tinymind_traits.hpp"
 #include "qaffine.hpp"
+#include "qconv2d.hpp"
 #include "qdense.hpp"
 #include "qdepthwiseconv2d.hpp"
 #include "qpointwiseconv2d.hpp"
+#include "qpool2d.hpp"
 
 /*
  * On-device training of a frozen int8 network: backward passes and sparse
@@ -78,9 +80,13 @@
  * (they use the old weights), then update the biases and weights.
  *
  * The layers covered are QDense, QPointwiseConv2D and
- * QPointwiseConv2DPerChannel (QPointwiseBackward: dense is one pixel), and
- * QDepthwiseConv2D with int8 weights (QDepthwiseBackward); QBackward<Layer,
- * ValueType> picks the right one from a layer type. Activations and weights
+ * QPointwiseConv2DPerChannel (QPointwiseBackward: dense is one pixel),
+ * QConv2D and QConv2DPerChannel (QConv2DBackward), and QDepthwiseConv2D with
+ * int8 weights (QDepthwiseBackward); QBackward<Layer, ValueType> picks the
+ * right one from a layer type. The pools have no parameters and only pass
+ * deltas down: QMaxPoolBackward (to the window's first input equal to the
+ * max) and QAvgPoolBackward (shared equally among the window's input taps,
+ * which covers QGlobalAvgPool2D as a pool over the whole plane). Activations and weights
  * are int8, accumulators int32. Arrays are NHWC (pixel-major, channel
  * fastest), as in the forward layers. No heap, no <cmath>.
  */
@@ -231,6 +237,24 @@ namespace tinymind {
         for (std::size_t k = 0; k < count; ++k)
         {
             if ((output[k] == requantizer.qmin) || (output[k] == requantizer.qmax))
+            {
+                deltas[k] = detail::QTrainValue<ValueType>::zero();
+            }
+        }
+    }
+
+    /**
+     * The same with the clamp given as bounds: an output equal to qmin or
+     * qmax takes no delta. A fused activation's clamp is the same for every
+     * channel of a layer, and a standalone ReLU's is (zero point, 127).
+     */
+    template<typename OutputType, typename ValueType>
+    void qMaskClampedDeltas(const OutputType* output, const OutputType qmin, const OutputType qmax,
+                            const std::size_t count, ValueType* deltas)
+    {
+        for (std::size_t k = 0; k < count; ++k)
+        {
+            if ((output[k] == qmin) || (output[k] == qmax))
             {
                 deltas[k] = detail::QTrainValue<ValueType>::zero();
             }
@@ -476,6 +500,256 @@ namespace tinymind {
     };
 
     /**
+     * A convolution with the forward layer's geometry. weights is OHWI,
+     * [Filters][KH][KW][InChannels]; the input is [H][W][InChannels] and the
+     * output [OutputHeight][OutputWidth][Filters].
+     */
+    template<typename ValueType, std::size_t H, std::size_t W, std::size_t InChannels, std::size_t KH,
+             std::size_t KW, std::size_t StrideH, std::size_t StrideW, std::size_t Filters, std::size_t PadTop,
+             std::size_t PadBottom, std::size_t PadLeft, std::size_t PadRight>
+    struct QConv2DBackward
+    {
+        static_assert(StrideH > 0 && StrideW > 0, "Strides must be > 0.");
+        static_assert(H + PadTop + PadBottom >= KH && W + PadLeft + PadRight >= KW, "Kernel larger than padded input.");
+
+        static constexpr std::size_t OutputHeight = (H + PadTop + PadBottom - KH) / StrideH + 1;
+        static constexpr std::size_t OutputWidth = (W + PadLeft + PadRight - KW) / StrideW + 1;
+
+        /**
+         * inputDeltas[ih][iw][i] = sum over the outputs whose window covers
+         * it and every filter f of outputDeltas[oh][ow][f] * s_w[f] *
+         * W_q[f][kh][kw][i]. inputDeltas is overwritten.
+         */
+        static void inputDeltas(const int8_t* weights, const QTrainScales<ValueType>& scales,
+                                const ValueType* outputDeltas, ValueType* inputDeltas)
+        {
+            const ValueType zero = detail::QTrainValue<ValueType>::zero();
+            for (std::size_t k = 0; k < H * W * InChannels; ++k)
+            {
+                inputDeltas[k] = zero;
+            }
+
+            for (std::size_t oh = 0; oh < OutputHeight; ++oh)
+            {
+                for (std::size_t ow = 0; ow < OutputWidth; ++ow)
+                {
+                    for (std::size_t f = 0; f < Filters; ++f)
+                    {
+                        const ValueType delta = outputDeltas[(oh * OutputWidth + ow) * Filters + f];
+                        if (delta == zero)
+                        {
+                            continue;
+                        }
+
+                        const ValueType scaled = delta * scales.weightScales[f];
+                        for (std::size_t kh = 0; kh < KH; ++kh)
+                        {
+                            const std::size_t row = oh * StrideH + kh;
+                            if ((row < PadTop) || (row - PadTop >= H))
+                            {
+                                continue;
+                            }
+
+                            for (std::size_t kw = 0; kw < KW; ++kw)
+                            {
+                                const std::size_t column = ow * StrideW + kw;
+                                if ((column < PadLeft) || (column - PadLeft >= W))
+                                {
+                                    continue;
+                                }
+
+                                const int8_t* const taps = weights + ((f * KH + kh) * KW + kw) * InChannels;
+                                ValueType* const in = inputDeltas + ((row - PadTop) * W + (column - PadLeft)) * InChannels;
+                                for (std::size_t i = 0; i < InChannels; ++i)
+                                {
+                                    in[i] += scaled * static_cast<int>(taps[i]);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        /**
+         * One SGD step on every bias: the gradient of b[f] is the sum of the
+         * filter's deltas over the output plane.
+         */
+        static void updateBiases(int32_t* biases, const QTrainScales<ValueType>& scales,
+                                 const ValueType* outputDeltas, const ValueType& learningRate)
+        {
+            for (std::size_t f = 0; f < Filters; ++f)
+            {
+                ValueType sum = detail::QTrainValue<ValueType>::zero();
+                for (std::size_t p = 0; p < OutputHeight * OutputWidth; ++p)
+                {
+                    sum += outputDeltas[p * Filters + f];
+                }
+
+                const ValueType step = multiplyRoundNearest(learningRate, sum);
+                detail::qTrainStepBias(biases[f], step, scales.inverseInputScale, scales.inverseWeightScales[f]);
+            }
+        }
+
+        /**
+         * One SGD step on the weights of the listed filters, or of every
+         * filter when channels is nullptr. input is the layer's int8 input
+         * from the forward pass; a padded tap sees x = 0.
+         */
+        static void updateWeights(int8_t* weights, const int8_t* input, const int8_t inputZeroPoint,
+                                  const QTrainScales<ValueType>& scales, const ValueType* outputDeltas,
+                                  const ValueType& learningRate, const uint16_t* channels, const std::size_t channelCount)
+        {
+            const ValueType zero = detail::QTrainValue<ValueType>::zero();
+            const std::size_t count = (channels != nullptr) ? channelCount : Filters;
+            for (std::size_t k = 0; k < count; ++k)
+            {
+                const std::size_t f = (channels != nullptr) ? static_cast<std::size_t>(channels[k]) : k;
+                const ValueType factor = scales.inputScale * scales.inverseWeightScales[f];
+                for (std::size_t kh = 0; kh < KH; ++kh)
+                {
+                    for (std::size_t kw = 0; kw < KW; ++kw)
+                    {
+                        int8_t* const taps = weights + ((f * KH + kh) * KW + kw) * InChannels;
+                        for (std::size_t i = 0; i < InChannels; ++i)
+                        {
+                            ValueType sum = zero;
+                            for (std::size_t oh = 0; oh < OutputHeight; ++oh)
+                            {
+                                const std::size_t row = oh * StrideH + kh;
+                                if ((row < PadTop) || (row - PadTop >= H))
+                                {
+                                    continue;
+                                }
+
+                                for (std::size_t ow = 0; ow < OutputWidth; ++ow)
+                                {
+                                    const std::size_t column = ow * StrideW + kw;
+                                    if ((column < PadLeft) || (column - PadLeft >= W))
+                                    {
+                                        continue;
+                                    }
+
+                                    const ValueType delta = outputDeltas[(oh * OutputWidth + ow) * Filters + f];
+                                    const int x = static_cast<int>(
+                                        input[((row - PadTop) * W + (column - PadLeft)) * InChannels + i])
+                                        - static_cast<int>(inputZeroPoint);
+                                    sum += delta * x;
+                                }
+                            }
+
+                            const ValueType step = multiplyRoundNearest(learningRate, sum);
+                            detail::qTrainStepWeight(taps[i], step, factor);
+                        }
+                    }
+                }
+            }
+        }
+    };
+
+    /**
+     * Max pooling passes each output's delta to the first input of its
+     * window (row by row) whose value equals the output, the input the
+     * max came from. The pool keeps its input's grid, so the delta is
+     * unchanged. input and output are the forward pass's int8 tensors.
+     */
+    template<typename ValueType, std::size_t H, std::size_t W, std::size_t Channels, std::size_t KH, std::size_t KW,
+             std::size_t StrideH, std::size_t StrideW, std::size_t PadTop, std::size_t PadBottom,
+             std::size_t PadLeft, std::size_t PadRight>
+    struct QMaxPoolBackward
+    {
+        static constexpr std::size_t OutputHeight = (H + PadTop + PadBottom - KH) / StrideH + 1;
+        static constexpr std::size_t OutputWidth = (W + PadLeft + PadRight - KW) / StrideW + 1;
+
+        static void inputDeltas(const int8_t* input, const int8_t* output, const ValueType* outputDeltas,
+                                ValueType* inputDeltas)
+        {
+            for (std::size_t k = 0; k < H * W * Channels; ++k)
+            {
+                inputDeltas[k] = detail::QTrainValue<ValueType>::zero();
+            }
+
+            for (std::size_t oh = 0; oh < OutputHeight; ++oh)
+            {
+                std::size_t ih0 = 0;
+                std::size_t ih1 = 0;
+                detail::poolWindow(oh, StrideH, PadTop, KH, H, ih0, ih1);
+                for (std::size_t ow = 0; ow < OutputWidth; ++ow)
+                {
+                    std::size_t iw0 = 0;
+                    std::size_t iw1 = 0;
+                    detail::poolWindow(ow, StrideW, PadLeft, KW, W, iw0, iw1);
+                    for (std::size_t c = 0; c < Channels; ++c)
+                    {
+                        const std::size_t o = (oh * OutputWidth + ow) * Channels + c;
+                        bool found = false;
+                        for (std::size_t ih = ih0; (ih < ih1) && !found; ++ih)
+                        {
+                            for (std::size_t iw = iw0; (iw < iw1) && !found; ++iw)
+                            {
+                                const std::size_t i = (ih * W + iw) * Channels + c;
+                                if (input[i] == output[o])
+                                {
+                                    inputDeltas[i] += outputDeltas[o];
+                                    found = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    };
+
+    /**
+     * Average pooling shares each output's delta equally among its window's
+     * input taps (padded taps are no taps, as in QAvgPool2D). The pool keeps
+     * its input's grid, and so does an average with its own output grid in
+     * real terms, so the delta is divided by the tap count and nothing else.
+     */
+    template<typename ValueType, std::size_t H, std::size_t W, std::size_t Channels, std::size_t KH, std::size_t KW,
+             std::size_t StrideH, std::size_t StrideW, std::size_t PadTop, std::size_t PadBottom,
+             std::size_t PadLeft, std::size_t PadRight>
+    struct QAvgPoolBackward
+    {
+        static constexpr std::size_t OutputHeight = (H + PadTop + PadBottom - KH) / StrideH + 1;
+        static constexpr std::size_t OutputWidth = (W + PadLeft + PadRight - KW) / StrideW + 1;
+
+        static void inputDeltas(const ValueType* outputDeltas, ValueType* inputDeltas)
+        {
+            for (std::size_t k = 0; k < H * W * Channels; ++k)
+            {
+                inputDeltas[k] = detail::QTrainValue<ValueType>::zero();
+            }
+
+            for (std::size_t oh = 0; oh < OutputHeight; ++oh)
+            {
+                std::size_t ih0 = 0;
+                std::size_t ih1 = 0;
+                detail::poolWindow(oh, StrideH, PadTop, KH, H, ih0, ih1);
+                for (std::size_t ow = 0; ow < OutputWidth; ++ow)
+                {
+                    std::size_t iw0 = 0;
+                    std::size_t iw1 = 0;
+                    detail::poolWindow(ow, StrideW, PadLeft, KW, W, iw0, iw1);
+                    const int taps = static_cast<int>((ih1 - ih0) * (iw1 - iw0));
+                    for (std::size_t c = 0; c < Channels; ++c)
+                    {
+                        const ValueType share = outputDeltas[(oh * OutputWidth + ow) * Channels + c] / taps;
+                        for (std::size_t ih = ih0; ih < ih1; ++ih)
+                        {
+                            for (std::size_t iw = iw0; iw < iw1; ++iw)
+                            {
+                                inputDeltas[(ih * W + iw) * Channels + c] += share;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    };
+
+    /**
      * The backward pass for a forward layer type: QBackward<Layer, ValueType>
      * is the QPointwiseBackward or QDepthwiseBackward with its geometry.
      */
@@ -500,6 +774,28 @@ namespace tinymind {
     struct QBackward<QPointwiseConv2DPerChannel<int8_t, int8_t, int32_t, OutputType, H, W, InChannels, NumFilters>,
                      ValueType>
         : QPointwiseBackward<ValueType, H * W, InChannels, NumFilters>
+    {
+    };
+
+    template<typename OutputType, std::size_t H, std::size_t W, std::size_t InChannels, std::size_t KH,
+             std::size_t KW, std::size_t StrideH, std::size_t StrideW, std::size_t Filters, std::size_t PadTop,
+             std::size_t PadBottom, std::size_t PadLeft, std::size_t PadRight, typename ValueType>
+    struct QBackward<QConv2D<int8_t, int8_t, int32_t, OutputType, H, W, InChannels, KH, KW, StrideH, StrideW, Filters,
+                             PadTop, PadBottom, PadLeft, PadRight>,
+                     ValueType>
+        : QConv2DBackward<ValueType, H, W, InChannels, KH, KW, StrideH, StrideW, Filters, PadTop, PadBottom, PadLeft,
+                          PadRight>
+    {
+    };
+
+    template<typename OutputType, std::size_t H, std::size_t W, std::size_t InChannels, std::size_t KH,
+             std::size_t KW, std::size_t StrideH, std::size_t StrideW, std::size_t Filters, std::size_t PadTop,
+             std::size_t PadBottom, std::size_t PadLeft, std::size_t PadRight, typename ValueType>
+    struct QBackward<QConv2DPerChannel<int8_t, int8_t, int32_t, OutputType, H, W, InChannels, KH, KW, StrideH, StrideW,
+                                       Filters, PadTop, PadBottom, PadLeft, PadRight>,
+                     ValueType>
+        : QConv2DBackward<ValueType, H, W, InChannels, KH, KW, StrideH, StrideW, Filters, PadTop, PadBottom, PadLeft,
+                          PadRight>
     {
     };
 

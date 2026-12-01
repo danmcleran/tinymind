@@ -929,6 +929,23 @@ bool exerciseQuantPipeline()
     TrainDepthwise::updateBiases(tr_b, tr_scales, tr_dw_delta, TrainQ(0, 6554));
     TrainDepthwise::updateWeights(tr_dw_w, tr_dw_x, -128, tr_scales, tr_dw_delta, TrainQ(0, 6554), nullptr, 0);
 
+    // A padded 3x3 convolution (2 filters over 2 channels), then the deltas
+    // of its 3x3 output through a max pool and an average pool.
+    typedef tinymind::QConv2DBackward<TrainQ, 3, 3, 2, 3, 3, 1, 1, 2, 1, 1, 1, 1> TrainConv;
+    int8_t tr_cv_w[36] = {0};
+    for (std::size_t k = 0; k < 36u; ++k)
+    {
+        tr_cv_w[k] = static_cast<int8_t>(k * 5);
+    }
+    TrainConv::inputDeltas(tr_cv_w, tr_scales, tr_dw_delta, tr_dw_in);
+    TrainConv::updateBiases(tr_b, tr_scales, tr_dw_delta, TrainQ(0, 6554));
+    TrainConv::updateWeights(tr_cv_w, tr_dw_x, -128, tr_scales, tr_dw_delta, TrainQ(0, 6554), tr_channel, 1);
+    TrainQ tr_pool_in[18];
+    tinymind::QMaxPoolBackward<TrainQ, 3, 3, 2, 2, 2, 1, 1, 0, 0, 0, 0>::inputDeltas(tr_dw_x, tr_dw_x, tr_dw_delta,
+                                                                                   tr_pool_in);
+    tinymind::QAvgPoolBackward<TrainQ, 3, 3, 2, 3, 3, 1, 1, 0, 0, 0, 0>::inputDeltas(tr_dw_delta, tr_pool_in);
+    tinymind::qMaskClampedDeltas<int8_t, TrainQ>(tr_dw_x, -128, 127, 18, tr_dw_delta);
+
     // Weight blob: a header over a 12-byte payload (one requantizer), checked
     // and decoded freestanding.
     uint8_t wb[tinymind::kWeightBlobHeaderSize + 12] = {0};

@@ -46,6 +46,17 @@ alignas(mymodel::kModelArenaAlignment) int8_t arena[mymodel::kModelArenaSize];
 mymodel::forward(input, output, arena);   // int8 NHWC in, int8 out
 ```
 
+`--train LAYER=WHAT` (repeatable; `WHAT` is `bias`, `weights` or a list of
+output channels such as `0,2`) generates a trainable model, with
+`--train-value-type float|double` for the deltas; from Python, pass
+`trainable={...}`. The model then has `initTrainable()`, a `ModelTrainable`
+that `forward()` takes first, `crossEntropyDeltas()` for a softmax output and
+`backward()`, which takes one SGD step on the trained layers' int8 weights
+and int32 biases (see the ONNX importer's README for the rules). On the
+committed digits model, training the last convolution's biases and two of
+its channels and the dense layer keeps 1,416 bytes of parameters in RAM and
+2 KB of float delta scratch, and the arena stays 1,536 bytes.
+
 A model with a float input and output (QUANTIZE first, DEQUANTIZE last) is
 imported from the int8 tensors behind them: quantize the input with
 `kModelInputScale` / `kModelInputZeroPoint` and read the output on
@@ -275,6 +286,11 @@ make test PY=.venv/bin/python
     randomized first, because the converter drops an untrained layer's zero
     bias. A hand-narrowed clamp checks that the fused-activation clamp is
     emitted.
+  * `--train` on the committed digits model generates a trainable model
+    that compiles with `-Werror` and, after 30 float steps toward one
+    class on one input, raises that class's output from -128 to 127; bad
+    `--train` items are refused. (The exact comparison with PyTorch's
+    autograd runs in `apps/import_onnx`, which parses the same model.)
   * When the MLPerf Tiny reference models are present (`make mlperf-models`
     in `benchmarks/framework_comparison_f411`, or a directory in
     `TINYMIND_MLPERF_TFLITE_DIR`), the keyword-spotting DS-CNN and ResNet-8

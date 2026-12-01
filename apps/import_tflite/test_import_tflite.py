@@ -1622,6 +1622,76 @@ class Detection(unittest.TestCase):
             tt.parse_tflite_model(graft_detection(base, flat, **detection_options(3)))
 
 
+TRAIN_CLI_DRIVER = r"""
+#include <cstdint>
+#include <cstdio>
+#include "model.hpp"
+
+int main()
+{
+    namespace m = digits;
+    static int8_t input[m::kModelInputSize];
+    static int8_t output[m::kModelOutputSize];
+    alignas(m::kModelArenaAlignment) static int8_t arena[m::kModelArenaSize];
+    static m::ModelTrainable params;
+    static m::ModelTrainValue deltas[m::kModelDeltaSize];
+    for (std::size_t i = 0; i < m::kModelInputSize; ++i)
+    {
+        input[i] = static_cast<int8_t>(static_cast<int>((i * 37u) % 256u) - 128);
+    }
+    m::initTrainable(params);
+    m::forward(params, input, output, arena);
+    const int before = output[3];
+    for (int step = 0; step < 30; ++step)
+    {
+        m::forward(params, input, output, arena);
+        m::crossEntropyDeltas(output, 3, deltas);
+        m::backward(params, input, output, arena, deltas, 0.05f);
+    }
+    m::forward(params, input, output, arena);
+    std::printf("%d %d\n", before, static_cast<int>(output[3]));
+    return 0;
+}
+"""
+
+
+@unittest.skipIf(GXX is None, "needs g++")
+class Training(unittest.TestCase):
+    """--train on the command line: the committed digits model with its last
+    convolution's biases and two of its channels and the dense layer trained
+    in float; 30 steps toward one class must raise that class's probability.
+    (The exact comparison with PyTorch's autograd is in apps/import_onnx,
+    which parses this same model.)"""
+
+    def test_command_line(self):
+        model = os.path.join(REPO, "examples", "tflite_digits_int8", "models", "digits_int8.tflite")
+        layers = tt.parse_tflite_model(model)
+        conv, dense = layers[-4].name, layers[-2].name
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(tt.main([model, "--namespace", "digits", "--out-dir", d,
+                                      "--train", f"{conv}=0,2", "--train", f"{dense}=weights"]), 0)
+            with open(os.path.join(d, "model.hpp")) as f:
+                text = f.read()
+            self.assertIn("inline void backward(", text)
+            self.assertIn("typedef float ModelTrainValue;", text)
+            src = os.path.join(d, "train.cpp")
+            with open(src, "w") as f:
+                f.write(TRAIN_CLI_DRIVER)
+            exe = os.path.join(d, "train")
+            subprocess.run([GXX, "-std=c++14", "-O1", "-Wall", "-Wextra", "-Werror", "-Wpedantic",
+                            "-DTINYMIND_ENABLE_QUANTIZATION=1", "-DTINYMIND_ENABLE_FLOAT=1",
+                            "-I", d, "-I", os.path.join(REPO, "cpp"), "-I", os.path.join(REPO, "cpp", "include"),
+                            src, "-o", exe], check=True)
+            before, after = (int(v) for v in subprocess.run([exe], capture_output=True, text=True,
+                                                             check=True).stdout.split())
+            print(f"\n  --train on digits_int8.tflite: class 3 output {before} -> {after} after 30 float steps")
+            self.assertGreater(after, before + 50)
+            with self.assertRaisesRegex(ValueError, "LAYER=WHAT"):
+                tt.main([model, "--namespace", "digits", "--out-dir", d, "--train", conv])
+            with self.assertRaisesRegex(ValueError, "list of channels"):
+                tt.main([model, "--namespace", "digits", "--out-dir", d, "--train", f"{conv}=all"])
+
+
 @unittest.skipUnless(HAVE_STACK, "needs tensorflow and tflite-micro")
 class Refusals(unittest.TestCase):
     """What the importer cannot run exactly is refused, never skipped."""
