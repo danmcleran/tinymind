@@ -99,6 +99,7 @@
 #include "qfft1d.hpp"
 #include "qmel.hpp"
 #include "qanomaly.hpp"
+#include "qdetection.hpp"
 #include "qint4.hpp"
 #include "qpalette.hpp"
 #include "qweightblob.hpp"
@@ -868,6 +869,24 @@ bool exerciseQuantPipeline()
     int8_t pal_out[2] = {0, 0};
     pal_layer.forward(i4_x, pal_out);
 
+    // Detection post-processing: two anchors far apart, one class plus
+    // background, fast NMS. The half-size table is constant (0.5 * exp(0)),
+    // as no <cmath> is available here; both boxes survive.
+    static double det_half[256];
+    for (std::size_t k = 0; k < 256u; ++k)
+    {
+        det_half[k] = 0.5;
+    }
+    static const float det_anchors[8] = {0.25f, 0.25f, 0.2f, 0.2f, 0.75f, 0.75f, 0.2f, 0.2f};
+    typedef tinymind::QDetectionPostProcess<2, 2, 1, 2, false> DetPost;
+    const DetPost det_post = {{0.05f, 0, 10.0f, 10.0f, det_half, det_half, det_anchors, 1.0f / 256.0f, -128, -51,
+                               0.5f}};
+    static const int8_t det_boxes[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+    static const int8_t det_scores[4] = {-128, 100, -128, 90};
+    static DetPost::Scratch det_scratch;
+    DetPost::OutputType det_out;
+    det_post.forward(det_boxes, det_scores, det_out, det_scratch);
+
     // Weight blob: a header over a 12-byte payload (one requantizer), checked
     // and decoded freestanding.
     uint8_t wb[tinymind::kWeightBlobHeaderSize + 12] = {0};
@@ -1149,6 +1168,7 @@ bool exerciseQuantPipeline()
         && valueIsLive(km_score) && valueIsLive(dg_score)
         && valueIsLive(i4_out[0])
         && valueIsLive(pal_out[0])
+        && det_out.count == 2u && det_out.classes[0] == 0 && det_out.boxes[1].ymin > 0.5f
         && wb_ok && wb_requantizer.shift == 2
         && valueIsLive(cat_out[9])
         && valueIsLive(gc_out[31])

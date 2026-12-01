@@ -239,6 +239,29 @@ Anything but `Ok` leaves the params unusable, so a device keeps the previous `Mo
 
 On [`onnx_digits_int8`]({{ site.baseurl }}/examples/onnx_digits_int8) the blob is 4,316 bytes, `ModelParams` takes 892 bytes of RAM on Arm, and the code bound to it is 4,484 bytes on a Cortex-M0+ at `-Os`. Bound to the blob of the QAT-trained model (the same architecture, other weights), the code computes exactly what that model's own `constexpr` build computes. Binding takes 72k cycles on a Cortex-M4 (0.7 ms at 100 MHz) and 109k on a Cortex-M0+ (3.4 ms at 32 MHz), mostly the CRC. The bound model is slower than the `constexpr` one because the compiler can no longer fold the parameters: 0.5% on a Cortex-M4 with scalar kernels, 6.7% with the Arm DSP backend and 8.3% on a Cortex-M0+ at `-O3`. `weights_blob` covers int8 activations with int8 or palettized weights; it excludes `activation_bits=16`, int4 weights and streaming.
 
+## Detection Post-Processing
+
+An SSD-style detector ends in two int8 heads, box encodings (y, x, h, w relative to an anchor) and class scores, and TensorFlow Lite runs its `TFLite_Detection_PostProcess` custom operator on them: decode each box against its anchor, then non-maximum suppression. TFLite Micro's kernel takes float inputs, so an int8 model dequantizes both heads first and the kernel works in float. [`qdetection.hpp`](https://github.com/danmcleran/tinymind/blob/master/cpp/qdetection.hpp) reads the int8 heads and produces TFLite Micro's outputs exactly:
+
+```cpp
+typedef tinymind::QDetectionPostProcess<NumAnchors, NumClasses + 1, NumClasses,
+                                        10, /*RegularNms*/ false> Post;
+static double halfSize[256];   // host: buildQDetectionHalfSizeTable(boxScale, boxZp, 5.0f, halfSize)
+const Post post = {{boxScale, boxZp, 10.0f, 10.0f, halfSize, halfSize, anchors,
+                    scoreScale, scoreZp, scoreThresholdQ, 0.6f}};
+static Post::Scratch scratch;   // 25 bytes per anchor
+Post::OutputType detections;    // boxes, classes, scores, count
+post.forward(boxHead, scoreHead, detections, scratch);
+```
+
+- **Decoding** follows TFLite Micro's arithmetic: `ycenter = y / y_scale * anchor_h + anchor_y` in double, rounded to float, and `half_h = 0.5 * exp(h / h_scale) * anchor_h`, with `0.5 * exp(...)` read from a 256-entry table indexed by the int8 encoding. The table is built on the host, so the target needs no `<cmath>`. A box is decoded the first time suppression or the output needs it.
+- **Scores stay int8.** Dequantizing is strictly increasing, so thresholding, sorting and suppression compare int8 values. `qDetectionScoreThreshold` turns the float threshold into the smallest int8 score kept, ties in int8 are ties in float, and the sort is a stable counting sort over the 256 values, which keeps TFLite Micro's tie order (anchor order). Only reported scores are dequantized.
+- **Fast and regular NMS.** The fast form suppresses over each anchor's best class (the first of equal ones); the regular form suppresses each class on its own (at most `DetectionsPerClass`) and keeps the `MaxDetections` best, ties in the order they were found.
+- **Validity.** TFLite Micro fails the operator if any decoded box is empty. `qDetectionBoxesAlwaysValid` checks on the host that no int8 encoding can produce one for any anchor, so `forward()` does not repeat the check.
+- **Limits.** One class per detection in the fast form (`max_classes_per_detection` 1, what SSD exports use): TFLite Micro's kernel writes a second class per detection at the wrong output offset.
+
+The unit tests compare every count, box, class and score with TFLite Micro's on 40 input sets over ten configurations: both forms, with and without a background column, a box stride of 6, a per-class limit, coarse score grids with many ties, identical boxes at an IoU threshold of 1, and scores on the threshold. Swapping the tie order, suppressing at an IoU equal to the threshold, moving the threshold by one step, taking the last of equal classes or decoding in float each fails them.
+
 ## A Minimal int8 Pipeline
 
 ```cpp
@@ -389,7 +412,7 @@ The int8 path is intentionally minimal:
 
 ### Tests
 
-- [`unit_test/quantization/`](https://github.com/danmcleran/tinymind/tree/master/unit_test/quantization) — Boost.Test suite. Covers `Requantizer` round-trip; per-tensor and per-channel calibration; `QConv2D` / `QConv2DPerChannel` / `QDepthwiseConv2D` / `QPointwiseConv2D` / `QPool2D` / `QDense` float parity; sigmoid / tanh LUT builders; the GELU LUT builder against TensorFlow Lite's tables (`gen_qgelu_golden.py`); `foldBatchNorm` parity vs unfused conv→BN; `QBatchNorm2D` / `QLayerNorm1D` / `QSoftmax1D` parity; `QLSTMCell` / `QLSTMCell` int16-state drift / `QGRUCell` / `QCfCCell`; Q1.15 twiddle / `QFFT1D` magnitude + round-trip / `QAttention1D` / `QAttentionSoftmax1D` / `QMultiHeadLinearAttention1D`; SIMD dispatch parity, INT8 extreme-value patterns, `activeBackendName()`; `PercentileObserver` + `KLDivergenceObserver` + `crossLayerEqualize*`.
+- [`unit_test/quantization/`](https://github.com/danmcleran/tinymind/tree/master/unit_test/quantization) — Boost.Test suite. Covers `Requantizer` round-trip; per-tensor and per-channel calibration; `QConv2D` / `QConv2DPerChannel` / `QDepthwiseConv2D` / `QPointwiseConv2D` / `QPool2D` / `QDense` float parity; sigmoid / tanh LUT builders; the GELU LUT builder against TensorFlow Lite's tables (`gen_qgelu_golden.py`); `QDetectionPostProcess` against TFLite Micro's `TFLite_Detection_PostProcess` (`gen_qdetection_golden.py`); `foldBatchNorm` parity vs unfused conv→BN; `QBatchNorm2D` / `QLayerNorm1D` / `QSoftmax1D` parity; `QLSTMCell` / `QLSTMCell` int16-state drift / `QGRUCell` / `QCfCCell`; Q1.15 twiddle / `QFFT1D` magnitude + round-trip / `QAttention1D` / `QAttentionSoftmax1D` / `QMultiHeadLinearAttention1D`; SIMD dispatch parity, INT8 extreme-value patterns, `activeBackendName()`; `PercentileObserver` + `KLDivergenceObserver` + `crossLayerEqualize*`.
 - [`unit_test/embedded/`](https://github.com/danmcleran/tinymind/tree/master/unit_test/embedded) — Eight-corner cross-build matrix: `freestanding`, `no_stdlib`, `no_fpu`, `hosted`, `quant_freestanding`, `fp16_freestanding`, `int16_accum_freestanding`, `simd_disabled`. Plus a `simd_prereq_regressions` make target locking the static_assert prerequisite chain via compile-failure checks.
 - [`unit_test/integration/`](https://github.com/danmcleran/tinymind/tree/master/unit_test/integration) — Golden-byte suite. One fixture per exemplar shells out to `make golden` and asserts the int8 byte stream matches a baked-in expected string. Catches silent regressions in the inference path regardless of which SIMD backend dispatch resolves to.
 
