@@ -681,6 +681,36 @@ class ArithmeticMirrors(unittest.TestCase):
 class FlatbufferReader(unittest.TestCase):
     """tflite_flatbuffer returns what TensorFlow's schema reader returns."""
 
+    def test_flexbuffer_maps(self):
+        """read_flexbuffer_map equals the flatbuffers package's decoder on
+        random maps of ints, floats and bools of every width."""
+        from flatbuffers import flexbuffers
+        rng = np.random.default_rng(1)
+        for _ in range(300):
+            d = {}
+            for i in range(int(rng.integers(1, 12))):
+                key = f"key_{i}_" + "x" * int(rng.integers(0, 20))
+                kind = int(rng.integers(0, 4))
+                if kind == 0:
+                    d[key] = int(rng.integers(-2 ** 40, 2 ** 40)) if rng.integers(2) else int(rng.integers(-100, 100))
+                elif kind == 1:
+                    d[key] = float(rng.standard_normal() * 10.0 ** int(rng.integers(-5, 5)))
+                elif kind == 2:
+                    d[key] = bool(rng.integers(2))
+                else:
+                    d[key] = float(np.float32(rng.uniform(0, 1)))
+            fbb = flexbuffers.Builder()
+            with fbb.Map():
+                for key, v in d.items():
+                    if isinstance(v, bool):
+                        fbb.Bool(key, v)
+                    elif isinstance(v, int):
+                        fbb.Int(key, v)
+                    else:
+                        fbb.Float(key, v)
+            raw = bytes(fbb.Finish())
+            self.assertEqual(fb.read_flexbuffer_map(raw), flexbuffers.Loads(raw))
+
     def check(self, blob):
         mine = fb.read_tflite(blob)
         ref = schema.ModelT.InitFromObj(schema.Model.GetRootAsModel(blob, 0))
@@ -1313,6 +1343,283 @@ class SixteenByEight(unittest.TestCase):
             layers = tt.import_tflite_model(path, os.path.join(d, "w.hpp"), "m")
             with self.assertRaisesRegex(ValueError, "activation_bits=16"):
                 tt.cg.emit_model_header(os.path.join(d, "m.hpp"), "m", layers, "w.hpp")
+
+
+DETECTION_DRIVER = r"""
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include "@HEADER@"
+
+namespace
+{
+    uint32_t bitsOf(float v)
+    {
+        uint32_t b;
+        std::memcpy(&b, &v, sizeof(b));
+        return b;
+    }
+
+    bool same(const @NS@::ModelDetections& a, const @NS@::ModelDetections& b)
+    {
+        return a.count == b.count && std::memcmp(a.boxes, b.boxes, sizeof(a.boxes)) == 0 &&
+               std::memcmp(a.classes, b.classes, sizeof(a.classes)) == 0 &&
+               std::memcmp(a.scores, b.scores, sizeof(a.scores)) == 0;
+    }
+}
+
+// One input per line; prints the count, then each detection's box (four
+// float bit patterns), class and score bits. forwardLayer() over every layer
+// must give the same detections.
+int main()
+{
+    alignas(@NS@::kModelArenaAlignment) static int8_t arena[@NS@::kModelArenaSize + 1];
+    static int8_t input[@NS@::kModelInputSize];
+    for (;;)
+    {
+        for (std::size_t i = 0; i < @NS@::kModelInputSize; ++i)
+        {
+            int v;
+            if (std::scanf("%d", &v) != 1)
+            {
+                return 0;
+            }
+            input[i] = static_cast<int8_t>(v);
+        }
+        @NS@::ModelDetections out;
+        @NS@::ModelDetections layered;
+        @NS@::forward(input, out, arena);
+        for (std::size_t layer = 0; layer < @NS@::kModelLayerCount; ++layer)
+        {
+            @NS@::forwardLayer(layer, input, layered, arena);
+        }
+        if (!same(out, layered))
+        {
+            return 4;
+        }
+        std::printf("%u", static_cast<unsigned>(out.count));
+        for (std::size_t k = 0; k < out.count; ++k)
+        {
+            std::printf(" %u %u %u %u %d %u", bitsOf(out.boxes[k].ymin), bitsOf(out.boxes[k].xmin),
+                        bitsOf(out.boxes[k].ymax), bitsOf(out.boxes[k].xmax), static_cast<int>(out.classes[k]),
+                        bitsOf(out.scores[k]));
+        }
+        std::printf("\n");
+    }
+}
+"""
+
+
+def ssd_like(maps=1, classes=3, background=True, per_cell=2, logit_scale=0.1):
+    """A two-head detector: a trunk, then per feature map a box head (per_cell
+    anchors x 4 encodings per cell) and a class head, reshaped to [1, anchors,
+    ...] and joined along the anchors, the class scores through a sigmoid.
+    logit_scale (a MUL by a constant) keeps the random class logits from
+    saturating every score."""
+    L = tf.keras.layers
+    cb = classes + (1 if background else 0)
+    x = L.Input((12, 12, 3))
+    y = L.Conv2D(8, 3, padding="same", activation="relu")(x)
+    boxes, scores, sizes = [], [], []
+    for k in range(maps):
+        if k:
+            y = L.MaxPooling2D(2)(y)
+        f = L.Conv2D(8, 3, padding="same", activation="relu")(y)
+        boxes.append(L.Reshape((-1, 4))(L.Conv2D(per_cell * 4, 1)(f)))
+        scores.append(L.Reshape((-1, cb))(L.Conv2D(per_cell * cb, 1)(f)))
+        sizes.append(12 // (2 ** k))
+    if maps > 1:
+        b, c = L.Concatenate(axis=1)(boxes), L.Concatenate(axis=1)(scores)
+    else:
+        b, c = boxes[0], scores[0]
+    return tf.keras.Model(x, [b, L.Activation("sigmoid")(L.Rescaling(logit_scale)(c))]), sizes
+
+
+def grid_anchors(sizes, per_cell):
+    """Center-size anchors (y, x, h, w), per_cell per cell of each map in
+    NHWC order, as the heads lay them out."""
+    out = []
+    for side in sizes:
+        for r in range(side):
+            for c in range(side):
+                for a in range(per_cell):
+                    s = (1.5 + a) / side
+                    out.append(((r + 0.5) / side, (c + 0.5) / side, s, s * (1.0 + 0.5 * a)))
+    return np.array(out, np.float32)
+
+
+def graft_detection(blob, anchors, **options):
+    """Append TFLite_Detection_PostProcess to a converted two-head model: a
+    DEQUANTIZE per int8 head, a constant float anchor tensor and the custom
+    operator with its flexbuffer options, writing the model's four outputs."""
+    import flatbuffers
+    from flatbuffers import flexbuffers
+    m = schema.ModelT.InitFromObj(schema.Model.GetRootAsModel(blob, 0))
+    sg = m.subgraphs[0]
+    # The class head is the one the sigmoid (LOGISTIC) writes; boxes first.
+    logistic = [k for k, oc in enumerate(m.operatorCodes)
+                if max(oc.builtinCode, oc.deprecatedBuiltinCode) == schema.BuiltinOperator.LOGISTIC]
+    scored = {op.outputs[0] for op in sg.operators if op.opcodeIndex in logistic}
+    heads = sorted(sg.outputs, key=lambda t: t in scored)
+    assert len(heads) == 2 and heads[1] in scored and heads[0] not in scored
+    n = int(sg.tensors[heads[0]].shape[1])
+    max_det = options["max_detections"]
+
+    def buf(data=None):
+        b = schema.BufferT()
+        if data is not None:
+            b.data = list(np.frombuffer(data, np.uint8))
+        m.buffers.append(b)
+        return len(m.buffers) - 1
+
+    def tensor(name, shape, ttype, data=None):
+        t = schema.TensorT()
+        t.name, t.shape, t.type, t.buffer = name.encode(), list(shape), ttype, buf(data)
+        sg.tensors.append(t)
+        return len(sg.tensors) - 1
+
+    def opcode(builtin, custom=None):
+        for k, oc in enumerate(m.operatorCodes):
+            if max(oc.builtinCode, oc.deprecatedBuiltinCode) == builtin and (custom is None or
+                                                                            oc.customCode == custom.encode()):
+                return k
+        oc = schema.OperatorCodeT()
+        oc.builtinCode = builtin
+        oc.deprecatedBuiltinCode = min(builtin, 127)
+        oc.version = 1
+        if custom is not None:
+            oc.customCode = custom.encode()
+        m.operatorCodes.append(oc)
+        return len(m.operatorCodes) - 1
+
+    floats = []
+    for t in heads:
+        f = tensor(sg.tensors[t].name.decode() + "_float", sg.tensors[t].shape, schema.TensorType.FLOAT32)
+        op = schema.OperatorT()
+        op.opcodeIndex, op.inputs, op.outputs = opcode(schema.BuiltinOperator.DEQUANTIZE), [t], [f]
+        sg.operators.append(op)
+        floats.append(f)
+    a = tensor("anchors", (n, 4), schema.TensorType.FLOAT32, np.asarray(anchors, np.float32).tobytes())
+    outs = [tensor("detection_boxes", (1, max_det, 4), schema.TensorType.FLOAT32),
+            tensor("detection_classes", (1, max_det), schema.TensorType.FLOAT32),
+            tensor("detection_scores", (1, max_det), schema.TensorType.FLOAT32),
+            tensor("num_detections", (1,), schema.TensorType.FLOAT32)]
+    fbb = flexbuffers.Builder()
+    with fbb.Map():
+        for k, v in options.items():
+            if isinstance(v, bool):
+                fbb.Bool(k, v)
+            elif isinstance(v, int):
+                fbb.Int(k, v)
+            else:
+                fbb.Float(k, v)
+    op = schema.OperatorT()
+    op.opcodeIndex = opcode(schema.BuiltinOperator.CUSTOM, "TFLite_Detection_PostProcess")
+    op.inputs, op.outputs = floats + [a], outs
+    op.customOptions = list(fbb.Finish())
+    op.customOptionsFormat = schema.CustomOptionsFormat.FLEXBUFFERS
+    sg.operators.append(op)
+    sg.outputs = outs
+    b = flatbuffers.Builder(1024)
+    b.Finish(m.Pack(b), file_identifier=b"TFL3")
+    return bytes(b.Output())
+
+
+def detection_options(classes, max_det=10, regular=False, per_class=100, score=0.3, iou=0.5,
+                      max_classes=1, scales=(10.0, 10.0, 5.0, 5.0)):
+    return dict(max_detections=max_det, max_classes_per_detection=max_classes, detections_per_class=per_class,
+                use_regular_nms=regular, nms_score_threshold=float(score), nms_iou_threshold=float(iou),
+                num_classes=classes, y_scale=scales[0], x_scale=scales[1], h_scale=scales[2], w_scale=scales[3])
+
+
+def tflm_detections(blob, qs):
+    it = tflm_runtime.Interpreter.from_bytes(blob, arena_size=1 << 22)
+    shape = fb.read_tflite(blob).tensors[fb.read_tflite(blob).inputs[0]].shape
+    rows = []
+    for q in qs:
+        it.set_input(q.reshape(shape).astype(np.int8), 0)
+        it.invoke()
+        k = int(np.array(it.get_output(3)).reshape(-1)[0])
+        boxes = np.array(it.get_output(0), np.float32).reshape(-1, 4)[:k].view(np.uint32)
+        classes = np.array(it.get_output(1)).reshape(-1)[:k].astype(np.int64)
+        scores = np.array(it.get_output(2), np.float32).reshape(-1)[:k].view(np.uint32)
+        row = [k]
+        for j in range(k):
+            row += [int(v) for v in boxes[j]] + [int(classes[j]), int(scores[j])]
+        rows.append(row)
+    return rows
+
+
+@unittest.skipUnless(HAVE_STACK, "needs tensorflow and tflite-micro")
+@unittest.skipIf(GXX is None, "needs g++")
+class Detection(unittest.TestCase):
+    """A two-head detector ending in TFLite_Detection_PostProcess: the
+    generated model's detections equal TFLite Micro's, bit for bit."""
+
+    def run_model(self, model, sizes, per_cell, seed, n=24, **options):
+        anchors = grid_anchors(sizes, per_cell)
+        blob = graft_detection(convert(model, seed=seed), anchors, **options)
+        qs = random_inputs(blob, n, seed)
+        want = tflm_detections(blob, qs)
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "det.tflite")
+            with open(path, "wb") as f:
+                f.write(blob)
+            tag = f"det{seed}"
+            weights, header = os.path.join(d, f"{tag}_weights.hpp"), os.path.join(d, f"{tag}_model.hpp")
+            layers, gen = tt.import_tflite_model_with_code(path, weights, header, tag)
+            src = os.path.join(d, f"{tag}_driver.cpp")
+            with open(src, "w") as f:
+                f.write(DETECTION_DRIVER.replace("@HEADER@", os.path.basename(header)).replace("@NS@", tag))
+            exe = os.path.join(d, f"{tag}_driver")
+            subprocess.run([GXX, "-std=c++14", "-O1", "-Wall", "-Wextra", "-Werror", "-Wpedantic",
+                            "-DTINYMIND_ENABLE_QUANTIZATION=1", "-DTINYMIND_ENABLE_FLOAT=0",
+                            "-DTINYMIND_ENABLE_STD=0", "-I" + os.path.join(REPO, "cpp"),
+                            "-I" + os.path.join(REPO, "cpp", "include"), "-I" + os.path.join(REPO, "include"),
+                            "-I" + d, src, "-o", exe], check=True)
+            stdin = "".join(" ".join(str(int(v)) for v in q.reshape(-1)) + "\n" for q in qs)
+            out = subprocess.run([exe], input=stdin, capture_output=True, text=True, check=True).stdout
+        got = [[int(v) for v in row.split()] for row in out.strip().split("\n")]
+        self.assertEqual(len(got), len(want))
+        for k, (g, w) in enumerate(zip(got, want)):
+            self.assertEqual(g, w, f"input {k}")
+        counts = [w[0] for w in want]
+        self.assertGreater(min(max(counts), 1), 0, "no detections; the comparison is empty")
+        self.assertLess(min(counts), options["max_detections"], "every input fills the output; the score "
+                        "threshold and suppression decide nothing")
+        return layers, gen, counts
+
+    def test_fast_nms_one_map(self):
+        model, sizes = ssd_like(maps=1, classes=3, background=True)
+        layers, gen, counts = self.run_model(model, sizes, 2, 41, **detection_options(3, max_det=100, score=0.8,
+                                                                                      iou=0.3))
+        self.assertEqual(layers[-1].op_type, "DetectionPostProcess")
+        self.assertEqual(layers[-1].geometry["NumBoxes"], 288)
+        print(f"\n  fast NMS, 288 anchors: detections per input {counts}; arena {gen.plan.arena_size} bytes")
+
+    def test_regular_nms_two_maps(self):
+        """Two feature maps joined along the anchor axis (CONCATENATION along
+        axis 1), no background column, regular NMS with a per-class limit."""
+        model, sizes = ssd_like(maps=2, classes=2, background=False)
+        layers, gen, counts = self.run_model(model, sizes, 2, 42, **detection_options(
+            2, max_det=100, regular=True, per_class=40, score=0.8, iou=0.3, scales=(8.0, 10.0, 4.0, 5.0)))
+        self.assertIn("Concat", [l.op_type for l in layers])
+        self.assertEqual(layers[-1].geometry["NumBoxes"], 360)
+        print(f"\n  regular NMS, 360 anchors: detections per input {counts}; arena {gen.plan.arena_size} bytes")
+
+    def test_refusals(self):
+        model, sizes = ssd_like(maps=1, classes=3, background=True)
+        base = convert(model, seed=43)
+        anchors = grid_anchors(sizes, 2)
+        cases = [(dict(max_classes=2), "max_classes_per_detection 2 is not supported"),
+                 (dict(iou=0.0), "nms_iou_threshold 0.0 is outside")]
+        for kw, pattern in cases:
+            with self.assertRaisesRegex(ValueError, pattern):
+                tt.parse_tflite_model(graft_detection(base, anchors, **detection_options(3, **kw)))
+        flat = anchors.copy()
+        flat[5, 2] = 0.0                              # a zero-height anchor: an empty box, which TFLM rejects
+        with self.assertRaisesRegex(ValueError, "anchor 5 can decode to an empty"):
+            tt.parse_tflite_model(graft_detection(base, flat, **detection_options(3)))
 
 
 @unittest.skipUnless(HAVE_STACK, "needs tensorflow and tflite-micro")

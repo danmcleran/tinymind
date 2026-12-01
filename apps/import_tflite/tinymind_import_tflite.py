@@ -506,7 +506,8 @@ _SHAPE_OPS = ("SHAPE", "STRIDED_SLICE", "PACK", "CONCATENATION")
 _NAME_STEM = {"CONV_2D": "conv", "DEPTHWISE_CONV_2D": "dwconv", "FULLY_CONNECTED": "fc", "ADD": "add",
               "MAX_POOL_2D": "maxpool", "AVERAGE_POOL_2D": "avgpool", "MEAN": "mean", "SOFTMAX": "softmax",
               "LOGISTIC": "sigmoid", "TANH": "tanh", "RELU": "relu", "MUL": "mul", "CONCATENATION": "concat",
-              "HARD_SWISH": "hardswish", "TRANSPOSE_CONV": "tconv", "GELU": "gelu"}
+              "HARD_SWISH": "hardswish", "TRANSPOSE_CONV": "tconv", "GELU": "gelu",
+              "CUSTOM:TFLite_Detection_PostProcess": "detection"}
 
 
 def _same_pads(in_size: int, kernel: int, stride: int) -> tuple[int, int, int]:
@@ -515,17 +516,87 @@ def _same_pads(in_size: int, kernel: int, stride: int) -> tuple[int, int, int]:
     return total // 2, total - total // 2, out
 
 
+DETECTION_POSTPROCESS = "TFLite_Detection_PostProcess"
+
+
+def detection_record(op, name: str, label: str, T, heads: list, qparams, source):
+    """The DetectionPostProcess record of a TFLite_Detection_PostProcess
+    operator whose box encodings and class scores are the int8 tensors heads
+    (behind the DEQUANTIZEs TFLite Micro needs). Refuses what TFLite Micro's
+    kernel does not compute as QDetectionPostProcess does."""
+    o = op.options
+    box, cls = heads
+    anchors = op.inputs[2]
+    for key in ("max_detections", "max_classes_per_detection", "nms_score_threshold", "nms_iou_threshold",
+                "num_classes", "y_scale", "x_scale", "h_scale", "w_scale"):
+        if key not in o:
+            raise ValueError(f"{label}: option {key!r} is missing")
+    bshape, cshape = list(T[box].shape), list(T[cls].shape)
+    if len(bshape) != 3 or bshape[0] != 1 or bshape[2] < 4:
+        raise ValueError(f"{label}: box encodings {T[box].name!r} have shape {bshape}, not [1, anchors, >= 4]")
+    n = bshape[1]
+    num_classes = int(o["num_classes"])
+    if len(cshape) != 3 or cshape[0] != 1 or cshape[1] != n or not 0 <= cshape[2] - num_classes <= 1:
+        raise ValueError(f"{label}: class scores {T[cls].name!r} have shape {cshape}, not [1, {n}, "
+                         f"{num_classes} or {num_classes + 1}]")
+    if T[anchors].data is None or T[anchors].type != fb.FLOAT32 or list(T[anchors].shape) != [n, 4]:
+        raise ValueError(f"{label}: anchors {T[anchors].name!r} are not a constant float32 [{n}, 4] tensor")
+    max_det = int(o["max_detections"])
+    regular = bool(o.get("use_regular_nms") or False)
+    per_class = o.get("detections_per_class")
+    per_class = 100 if per_class is None else int(per_class)
+    if max_det < 1 or (regular and per_class < 1):
+        raise ValueError(f"{label}: max_detections {max_det} / detections_per_class {per_class} must be positive")
+    if not regular and int(o["max_classes_per_detection"]) != 1:
+        raise ValueError(f"{label}: max_classes_per_detection {o['max_classes_per_detection']} is not supported; "
+                         "TFLite Micro's fast form writes a second class per detection at the wrong output offset")
+    if not 0.0 < np.float32(o["nms_iou_threshold"]) <= 1.0:
+        raise ValueError(f"{label}: nms_iou_threshold {o['nms_iou_threshold']} is outside (0, 1]")
+    if n > 65535:
+        raise ValueError(f"{label}: {n} anchors; QDetectionPostProcess indexes at most 65535")
+    for k, t in enumerate(op.outputs):
+        want = [1, max_det, 4] if k == 0 else ([1, max_det] if k < 3 else [1])
+        if T[t].type != fb.FLOAT32 or list(T[t].shape) != want:
+            raise ValueError(f"{label}: output {T[t].name!r} is not float32 {want}")
+    sb, zb = qparams(box, label)
+    sc, zc = qparams(cls, label)
+    rec = ti.OnnxQuantizedLayer(
+        op_type="DetectionPostProcess", name=name, input_name=T[box].name, input_scale=sb, input_zp=zb,
+        input_b_name=T[cls].name, input_b_scale=sc, input_b_zp=zc, output_scale=1.0, output_zp=0,
+        output_name=T[op.outputs[0]].name, sources=[source(box, label), source(cls, label)],
+        geometry={"NumBoxes": n, "BoxStride": bshape[2], "NumClassesWithBackground": cshape[2],
+                  "NumClasses": num_classes, "MaxDetections": max_det, "RegularNms": regular,
+                  "DetectionsPerClass": per_class, "ScoreThreshold": float(np.float32(o["nms_score_threshold"])),
+                  "IouThreshold": float(np.float32(o["nms_iou_threshold"])),
+                  "YScale": float(np.float32(o["y_scale"])), "XScale": float(np.float32(o["x_scale"])),
+                  "HScale": float(np.float32(o["h_scale"])), "WScale": float(np.float32(o["w_scale"])),
+                  "Anchors": np.asarray(T[anchors].data, np.float32).reshape(-1).tolist()})
+    bad = cg.detection_invalid_anchor(rec)
+    if bad is not None:
+        raise ValueError(f"{label}: anchor {bad} can decode to an empty or non-finite box for some int8 encoding, "
+                         "which makes TFLite Micro fail the operator; tinymind proves on the host that no box can")
+    return rec
+
+
 def parse_tflite_model(model) -> list:
     """Parse a .tflite model (path, bytes or a decoded TfliteModel) into
     tinymind layer records (tinymind_import_onnx.OnnxQuantizedLayer)."""
     m = model if isinstance(model, fb.TfliteModel) else fb.read_tflite(model)
     if m.subgraph_count != 1:
         raise ValueError(f"the model has {m.subgraph_count} subgraphs; only single-subgraph models are supported")
-    if len(m.inputs) != 1 or len(m.outputs) != 1:
-        raise ValueError(f"the model has {len(m.inputs)} inputs and {len(m.outputs)} outputs; "
-                         "only one of each is supported")
     T = m.tensors
     ops = m.operators
+    detection = [op for op in ops if op.op == "CUSTOM:" + DETECTION_POSTPROCESS]
+    if len(detection) > 1:
+        raise ValueError(f"the model has {len(detection)} {DETECTION_POSTPROCESS} operators; at most one is supported")
+    detection = detection[0] if detection else None
+    n_out = 4 if detection is not None else 1
+    if len(m.inputs) != 1 or len(m.outputs) != n_out:
+        raise ValueError(f"the model has {len(m.inputs)} inputs and {len(m.outputs)} outputs; "
+                         "only one input and one output (four after a detection post-processing step) are "
+                         "supported")
+    if detection is not None and (ops[-1] is not detection or sorted(m.outputs) != sorted(detection.outputs)):
+        raise ValueError(f"{DETECTION_POSTPROCESS} must be the last operator and write the model's four outputs")
 
     consumers: dict[int, list] = {}
     for op in ops:
@@ -545,7 +616,20 @@ def parse_tflite_model(model) -> list:
                              "QUANTIZE")
         skip.add(users[0].index)
         model_in = users[0].outputs[0]
-    if T[model_out].type == fb.FLOAT32:
+    if detection is not None:
+        # TFLite Micro's kernel takes float heads: an int8 model dequantizes
+        # them just before it. The int8 tensors behind the DEQUANTIZEs are
+        # what the post-processing step reads.
+        model_out = None
+        det_heads = []
+        for t in detection.inputs[:2]:
+            producer = [op for op in ops if t in op.outputs]
+            if len(producer) != 1 or producer[0].op != "DEQUANTIZE" or len(consumers.get(t, [])) != 1:
+                raise ValueError(f"{DETECTION_POSTPROCESS}: input {T[t].name!r} is not the float output of a "
+                                 "DEQUANTIZE that only it reads")
+            skip.add(producer[0].index)
+            det_heads.append(producer[0].inputs[0])
+    elif T[model_out].type == fb.FLOAT32:
         producer = [op for op in ops if model_out in op.outputs]
         if len(producer) != 1 or producer[0].op != "DEQUANTIZE":
             raise ValueError("the model's output is float and is not produced by a DEQUANTIZE")
@@ -935,28 +1019,34 @@ def parse_tflite_model(model) -> list:
             y = op.outputs[0]
             shape = list(T[y].shape)
             axis = o["axis"] % len(shape)
-            if axis != len(shape) - 1:
+            # Along the last axis, one slice per input in every pixel. Along
+            # an outer axis with only 1s before it (SSD's [1, anchors, 4]
+            # heads joined along the anchors), the inputs are laid end to
+            # end, which is the same slice copy over one "pixel".
+            if axis != len(shape) - 1 and int(np.prod(shape[:axis])) != 1:
                 raise ValueError(f"{label}: concatenation along axis {o['axis']} is not supported; only the last "
-                                 "(channel) axis")
+                                 "(channel) axis, or one with only 1s before it")
             if o["fused_activation_function"] != fb.ACT_NONE:
                 raise ValueError(f"{label}: a fused activation on a concatenation is not supported")
             so, zo = qparams(y, label)
-            pixels = int(np.prod(shape[:-1]))
+            pixels = int(np.prod(shape[:axis]))
             channels, scales, zps, srcs = [], [], [], []
             for t in op.inputs:
                 if T[t].data is not None:
                     raise ValueError(f"{label}: a constant concatenation operand is not supported")
                 si, zi = qparams(t, label)
-                if list(T[t].shape[:-1]) != shape[:-1]:
-                    raise ValueError(f"{label}: input {T[t].shape} does not match the output {shape} but for channels")
-                channels.append(int(T[t].shape[-1]))
+                ts = list(T[t].shape)
+                if len(ts) != len(shape) or ts[:axis] != shape[:axis] or ts[axis + 1:] != shape[axis + 1:]:
+                    raise ValueError(f"{label}: input {T[t].shape} does not match the output {shape} but along "
+                                     f"axis {axis}")
+                channels.append(int(np.prod(ts[axis:])))
                 scales.append(si)
                 zps.append(zi)
                 srcs.append(source(t, label))
             add_record(op, ti.OnnxQuantizedLayer(
                 op_type="Concat", name=name, input_name=T[op.inputs[0]].name, input_scale=scales[0],
                 input_zp=zps[0], output_scale=so, output_zp=zo, output_name=T[y].name,
-                geometry={"Pixels": pixels, "InputChannels": channels, "OutputChannels": int(shape[-1]),
+                geometry={"Pixels": pixels, "InputChannels": channels, "OutputChannels": int(np.prod(shape[axis:])),
                           "InputScales": scales, "InputZeroPoints": zps},
                 sources=srcs))
             continue
@@ -1105,6 +1195,11 @@ def parse_tflite_model(model) -> list:
                 output_scale=s_out, output_zp=z_out, output_name=T[y].name, sources=[source(x, label)]))
             continue
 
+        if op is detection:
+            refuse_wide(label, DETECTION_POSTPROCESS)
+            add_record(op, detection_record(op, name, label, T, det_heads, qparams, source))
+            continue
+
         if op.op in ("QUANTIZE", "DEQUANTIZE"):
             raise ValueError(f"{label}: a {op.op} inside the graph (a change of grid between layers) is not "
                              "supported; only at a float input or output")
@@ -1112,7 +1207,10 @@ def parse_tflite_model(model) -> list:
 
     if not layers:
         raise ValueError("the model has no supported layers")
-    if model_out not in origin or origin[model_out] != len(layers) - 1:
+    if detection is not None:
+        if layers[-1].op_type != "DetectionPostProcess":
+            raise ValueError(f"{DETECTION_POSTPROCESS} is not the last layer")
+    elif model_out not in origin or origin[model_out] != len(layers) - 1:
         raise ValueError("the model's output is not written by its last layer")
     return layers
 
