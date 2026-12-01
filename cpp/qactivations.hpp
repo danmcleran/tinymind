@@ -52,7 +52,9 @@
  * arithmetic. Host-only builders (buildQSigmoidLUT / buildQTanhLUT) walk
  * every int8 input value, dequantize to float, apply the float reference,
  * and requantize into the destination tensor's grid; the resulting int8
- * table is embedded as a constant for the deployable build.
+ * table is embedded as a constant for the deployable build. buildQGeluLUT
+ * fills one for GELU (exact or the tanh approximation) as TensorFlow
+ * Lite's int8 GELU kernel does, so imported GELU layers match it.
  *
  * int16 activations use TFLite's 513-entry interpolated table instead of
  * one entry per input: qApplyLUT16 indexes it with the top 9 bits of the
@@ -445,6 +447,73 @@ namespace tinymind {
             const float y_q = static_cast<float>(output_zero_point) +
                               y_f / output_scale;
             lut_out[idx] = qSaturateRoundToInt8(y_q);
+        }
+    }
+
+    namespace detail {
+        /**
+         * GELU, x * Phi(x) = x / 2 * (1 + erf(x / sqrt(2))), in float, as
+         * TensorFlow Lite's GELU kernel computes it. erf is taken in double
+         * and rounded to float, which gives glibc's erff on every input the
+         * importer tests reach and does not depend on the target's float erf.
+         */
+        inline float geluErfTransform(float x)
+        {
+            const float e = static_cast<float>(std::erf(static_cast<double>(x * 0.70710678118654752f)));
+            return 0.5f * x * (1.0f + e);
+        }
+
+        /**
+         * GELU's tanh approximation, x / 2 * (1 + tanh(sqrt(2 / pi) * (x +
+         * 0.044715 x^3))), in float, as TensorFlow Lite's GELU kernel computes
+         * it with approximate set. The cubic term is stored before it is
+         * added: fused into one multiply-add (FMA contraction), x + c x^3
+         * rounds once instead of twice and some table entries move by one.
+         */
+        inline float geluTanhTransform(float x)
+        {
+            volatile float cubic = 0.044715f * x * x * x;
+            const float inner = 0.797884560802865355f * (x + cubic);
+            const float t = static_cast<float>(std::tanh(static_cast<double>(inner)));
+            return 0.5f * x * (1.0f + t);
+        }
+    } // namespace detail
+
+    /**
+     * Build a 256-entry int8 lookup table for GELU (exact, with erf, or
+     * with approximate set the tanh approximation), entry for entry the
+     * table TensorFlow Lite's int8 GELU kernel builds: each int8 input is
+     * dequantized in float, the function evaluated in float, and the result
+     * multiplied by 1 / output_scale and rounded half away from zero onto
+     * the output grid. The output range is about [-0.17, max input], so the
+     * output grid is calibrated rather than fixed.
+     *
+     * lut_out must point to a buffer of kQActivationLUTSize int8 entries,
+     * indexed as qApplyLUT indexes it (the int8 input plus 128).
+     */
+    inline void buildQGeluLUT(float input_scale, int32_t input_zero_point,
+                              float output_scale, int32_t output_zero_point,
+                              bool approximate, int8_t* lut_out)
+    {
+        const float inverse_scale = 1.0f / output_scale;
+        for (std::size_t idx = 0; idx < kQActivationLUTSize; ++idx)
+        {
+            const int32_t x_i8 = static_cast<int32_t>(idx) - 128;
+            const float x_f = input_scale *
+                              static_cast<float>(x_i8 - input_zero_point);
+            const float y_f = approximate ? detail::geluTanhTransform(x_f)
+                                          : detail::geluErfTransform(x_f);
+            float q = std::round(y_f * inverse_scale) +
+                      static_cast<float>(output_zero_point);
+            if (q < -128.0f)
+            {
+                q = -128.0f;
+            }
+            else if (q > 127.0f)
+            {
+                q = 127.0f;
+            }
+            lut_out[idx] = static_cast<int8_t>(q);
         }
     }
 

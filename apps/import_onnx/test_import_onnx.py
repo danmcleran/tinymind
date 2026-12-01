@@ -761,6 +761,25 @@ def run_graph(model_path, layers, exe, n_samples=24, seed=5):
     return np.array(ref), np.array(got)
 
 
+def ort_gelu_table(layer, approximate):
+    """ONNX Runtime's DequantizeLinear -> Gelu -> QuantizeLinear on the
+    record's grids, for every int8 input: the table the record must hold."""
+    from onnx import TensorProto, helper, numpy_helper
+    inits = [numpy_helper.from_array(np.array(layer.input_scale, np.float32), "si"),
+             numpy_helper.from_array(np.array(layer.input_zp, np.int8), "zi"),
+             numpy_helper.from_array(np.array(layer.output_scale, np.float32), "so"),
+             numpy_helper.from_array(np.array(layer.output_zp, np.int8), "zo")]
+    nodes = [helper.make_node("DequantizeLinear", ["x", "si", "zi"], ["xf"]),
+             helper.make_node("Gelu", ["xf"], ["yf"], approximate=approximate),
+             helper.make_node("QuantizeLinear", ["yf", "so", "zo"], ["y"])]
+    graph = helper.make_graph(nodes, "gelu", [helper.make_tensor_value_info("x", TensorProto.INT8, [256])],
+                              [helper.make_tensor_value_info("y", TensorProto.INT8, [256])], inits)
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 20)])
+    model.ir_version = 9
+    sess = ort.InferenceSession(model.SerializeToString(), providers=["CPUExecutionProvider"])
+    return [int(v) for v in sess.run(None, {"x": np.arange(-128, 128, dtype=np.int8)})[0]]
+
+
 @unittest.skipUnless(HAVE_STACK, "needs torch, onnx and onnxruntime")
 @unittest.skipIf(GXX is None, "needs g++")
 class GraphModels(unittest.TestCase):
@@ -936,6 +955,54 @@ class GraphModels(unittest.TestCase):
         qs = nhwc_inputs(shape, layers[0])
         np.testing.assert_array_equal(run_blob(exe_b, blob, qs), run_exes([exe], qs)[0])
         return layers
+
+    def test_gelu(self):
+        """GELU, exact and with the tanh approximation, exported as a Gelu op
+        (opset 20) in QDQ and QOperator form: each record's table equals
+        ONNX Runtime's DequantizeLinear -> Gelu -> QuantizeLinear for every
+        int8 input, and the model is within 2 LSB of ONNX Runtime. At opset
+        17 torch exports GELU as Erf or Tanh arithmetic, which is refused."""
+        class GeluNet(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.a = nn.Conv2d(2, 6, 3)
+                self.b = nn.Conv2d(6, 4, 3)
+                self.c = nn.Conv2d(4, 4, 1)
+                self.fc = nn.Linear(4 * 4 * 4, 5)
+
+            def forward(self, x):
+                # ONNX Runtime leaves an activation feeding a Flatten
+                # unquantized, so each GELU feeds a convolution.
+                y = nn.functional.gelu(self.a(x))
+                y = nn.functional.gelu(self.b(y), approximate="tanh")
+                return self.fc(torch.flatten(self.c(y), 1))
+
+        shape = (1, 2, 8, 8)
+        for fmt in ("QDQ", "QOperator"):
+            torch.manual_seed(3)
+            tag = f"gelu_{fmt}"
+            path = export_and_quantize(GeluNet(), shape, self.workdir, fmt, True, tag, opset=20)
+            layers = ti.parse_onnx_model(path)
+            gelus = [l for l in layers if l.op_type == "Gelu"]
+            self.assertEqual(len(gelus), 2, [l.op_type for l in layers])
+            for layer, approximate in zip(gelus, ("none", "tanh")):
+                self.assertEqual(list(layer.lut), ort_gelu_table(layer, approximate), (fmt, approximate))
+            exe, _ = compile_model(layers, self.workdir, tag)
+            exe_b, _, blob = compile_blob_model(layers, self.workdir, tag + "_b")
+            ref, got = run_graph(path, layers, exe)
+            last = layers[-1]
+            q_ref = np.rint(ref / last.output_scale).astype(np.int64) + last.output_zp
+            diff = np.abs(q_ref - got)
+            print(f"\n  gelu {fmt}: max |ort - tinymind| = {diff.max()} LSB, "
+                  f"{100 * float(np.mean(diff == 0)):.1f}% exact over {got.size} outputs")
+            self.assertLessEqual(int(diff.max()), 2)
+            self.assertGreater(float(np.mean(diff == 0)), 0.5)
+            self.assertGreater(len(np.unique(q_ref)), 8, "outputs must vary, or the comparison is empty")
+            qs = nhwc_inputs(shape, layers[0])
+            np.testing.assert_array_equal(run_blob(exe_b, blob, qs), run_exes([exe], qs)[0])
+        path = export_and_quantize(GeluNet(), shape, self.workdir, "QDQ", True, "gelu17", opset=17)
+        with self.assertRaisesRegex(ValueError, "unsupported ONNX op (Erf|Div|Tanh|Mul|Pow)"):
+            ti.parse_onnx_model(path)
 
     def test_dilated_and_grouped_convs(self):
         for fmt in ("QDQ", "QOperator"):
@@ -1196,6 +1263,10 @@ int main()
         for (int i = 0; i < 256; ++i) { std::printf("%d ", lut[i]); }
         tinymind::buildQTanhLUT(s_in, zp_in, s_out, zp_out, lut);
         for (int i = 0; i < 256; ++i) { std::printf("%d ", lut[i]); }
+        tinymind::buildQGeluLUT(s_in, zp_in, s_out, zp_out, false, lut);
+        for (int i = 0; i < 256; ++i) { std::printf("%d ", lut[i]); }
+        tinymind::buildQGeluLUT(s_in, zp_in, s_out, zp_out, true, lut);
+        for (int i = 0; i < 256; ++i) { std::printf("%d ", lut[i]); }
         const tinymind::QAddParams a = tinymind::buildQAddParams(s_in, s_b, s_out);
         std::printf("%d %d %d %d %d %d %d ", a.left_shift, a.input_a_multiplier, a.input_a_shift,
                     a.input_b_multiplier, a.input_b_shift, a.output_multiplier, a.output_shift);
@@ -1304,10 +1375,12 @@ class BuilderMirrors(unittest.TestCase):
             v = [int(x) for x in row.split()]
             self.assertEqual(cg.activation_lut("Sigmoid", s_in, zp_in, s_out, zp_out), v[:256], (s_in, zp_in))
             self.assertEqual(cg.activation_lut("Tanh", s_in, zp_in, s_out, zp_out), v[256:512], (s_in, zp_in))
+            self.assertEqual(ti.gelu_lut(s_in, zp_in, s_out, zp_out, False), v[512:768], (s_in, zp_in))
+            self.assertEqual(ti.gelu_lut(s_in, zp_in, s_out, zp_out, True), v[768:1024], (s_in, zp_in))
             a = cg.qadd_params(s_in, s_b, s_out)
             self.assertEqual([a["left_shift"], a["input_a_multiplier"], a["input_a_shift"], a["input_b_multiplier"],
-                              a["input_b_shift"], a["output_multiplier"], a["output_shift"]], v[512:519])
-            self.assertEqual(list(cg.softmax_params(s_in)), v[519:522])
+                              a["input_b_shift"], a["output_multiplier"], a["output_shift"]], v[1024:1031])
+            self.assertEqual(list(cg.softmax_params(s_in)), v[1031:1034])
 
 
 LUT16_SOURCE = r"""

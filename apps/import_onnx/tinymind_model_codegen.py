@@ -35,7 +35,8 @@ a second header, model.hpp, holding
     integer mean, a window sum through one Requantizer) with
     its weights, biases and requantizers bound at compile time, so the object
     sits in flash and the compiler folds its fields into the kernels;
-  * the 256-entry lookup tables for Sigmoid and Tanh records and the QAdd and
+  * the 256-entry lookup tables for Sigmoid and Tanh records (HardSigmoid,
+    HardSwish and Gelu records carry the importer's table) and the QAdd and
     softmax parameters, computed here rather than by the host-only builders in
     qcalibration.hpp / qactivations.hpp, so the generated model compiles with
     TINYMIND_ENABLE_FLOAT=0 and TINYMIND_ENABLE_STD=0;
@@ -103,10 +104,10 @@ def _align(n: int, alignment: int) -> int:
 
 # Records whose kernel reads element j before it writes element j and touches
 # no other element, so the output may overwrite an input of the same size.
-IN_PLACE_OPS = ("Relu", "Sigmoid", "Tanh", "HardSwish", "HardSigmoid", "Add", "Mul")
+IN_PLACE_OPS = ("Relu", "Sigmoid", "Tanh", "HardSwish", "HardSigmoid", "Gelu", "Add", "Mul")
 
 # Element-wise activations a 256-entry int8 table computes (layer.lut).
-LUT_OPS = ("Sigmoid", "Tanh", "HardSwish", "HardSigmoid")
+LUT_OPS = ("Sigmoid", "Tanh", "HardSwish", "HardSigmoid", "Gelu")
 
 
 def plan_memory(layers, sizes: dict, alignment: int = 4, in_place: bool = True,
@@ -1620,6 +1621,7 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
                     ("Softmax", "qsoftmax_fixedpoint.hpp"), ("Relu", "qactivations.hpp"),
                     ("Sigmoid", "qactivations.hpp"), ("Tanh", "qactivations.hpp"),
                     ("HardSwish", "qactivations.hpp"), ("HardSigmoid", "qactivations.hpp"),
+                    ("Gelu", "qactivations.hpp"),
                     ("Mul", "qmul.hpp"), ("Concat", "qconcat.hpp")):
         if op in ops and hdr not in includes:
             includes.append(hdr)

@@ -167,8 +167,8 @@ class OnnxQuantizedLayer:
                    depthwise convolution (every weight AVG_POOL_WEIGHT,
                    weight scale 1 / (AVG_POOL_WEIGHT * window area));
                    "MaxPool" and "Add" (two inputs);
-                   "Relu" / "Sigmoid" / "Tanh" / "Softmax" for
-                   activation-only records.
+                   "Relu" / "Sigmoid" / "Tanh" / "Softmax" / "HardSigmoid" /
+                   "HardSwish" / "Gelu" for activation-only records.
     name         : C++-safe layer name (from the ONNX node name).
     input_name / output_name : ONNX tensor names of the quantized input and
                    output.
@@ -704,6 +704,12 @@ def parse_onnx_model(model_path: str) -> list[OnnxQuantizedLayer]:
             alpha = a.get("alpha", 0.2 if node.op_type == "HardSigmoid" else 1.0 / 6.0)
             beta = a.get("beta", 0.5)
             lut = hard_activation_lut(node.op_type, alpha, beta, x_scale, x_zp, y_scale, y_zp)
+        elif node.op_type == "Gelu":
+            approximate = attrs(node).get("approximate", b"none")
+            approximate = approximate.decode() if isinstance(approximate, bytes) else str(approximate)
+            if approximate not in ("none", "tanh"):
+                raise ValueError(f"{label}: Gelu approximate={approximate!r} is not supported")
+            lut = gelu_lut(x_scale, x_zp, y_scale, y_zp, approximate == "tanh")
         layers.append(OnnxQuantizedLayer(op_type=node.op_type, name=label, input_name=x_q,
                                          input_scale=x_scale, input_zp=x_zp, output_name=y_name,
                                          output_scale=y_scale, output_zp=y_zp, lut=lut))
@@ -1054,7 +1060,7 @@ def parse_onnx_model(model_path: str) -> list[OnnxQuantizedLayer]:
                 if len(users) == 1 and users[0].op_type == "QLinearAdd":
                     skip_nodes.add(id(users[0]))
             continue
-        if op in ("Relu", "Sigmoid", "Tanh", "Softmax", "HardSigmoid", "HardSwish"):
+        if op in ("Relu", "Sigmoid", "Tanh", "Softmax", "HardSigmoid", "HardSwish", "Gelu"):
             parse_qdq_activation(node)
             continue
         if op == "Mul":
@@ -1096,7 +1102,7 @@ def parse_onnx_model(model_path: str) -> list[OnnxQuantizedLayer]:
         raise ValueError(f"unsupported ONNX op {op} (node {node.name or node.output[0]}); "
                          "tinymind_import_onnx maps Conv (depthwise too), Gemm, MatMul(+Add), Add, "
                          "Mul, Concat, MaxPool, AveragePool, GlobalAveragePool, Relu, Sigmoid, Tanh, Softmax, "
-                         "HardSigmoid, HardSwish, "
+                         "HardSigmoid, HardSwish, Gelu (opset 20), "
                          "Flatten, Reshape-to-2D and their QOperator forms")
     check_layer_graph(graph, inits, layers)
     return layers
@@ -1118,6 +1124,32 @@ def hard_activation_lut(kind: str, alpha: float, beta: float, in_scale: float, i
         y = g if kind == "HardSigmoid" else f(x * g)
         q = int(np.rint(f(y / f(out_scale)))) + int(out_zp)
         lut.append(max(-128, min(127, q)))
+    return lut
+
+
+def gelu_lut(in_scale: float, in_zp: int, out_scale: float, out_zp: int, approximate: bool) -> list:
+    """Mirror qactivations.hpp::buildQGeluLUT, which builds the table
+    TensorFlow Lite's int8 GELU kernel builds: GELU (erf, or the tanh
+    approximation) of every dequantized int8 input in float32, erf / tanh
+    taken in double and rounded to float32, times 1 / out_scale and rounded
+    half away from zero onto the output grid. Entry k is the output for the
+    int8 input k - 128."""
+    import numpy as np
+    f = np.float32
+    s_in, inv = f(in_scale), f(f(1.0) / f(out_scale))
+    k, c, h = f(math.sqrt(2.0 / math.pi)), f(0.044715), f(math.sqrt(0.5))
+    lut = []
+    for idx in range(256):
+        x = f(s_in * f(idx - 128 - in_zp))
+        if approximate:
+            inner = f(k * f(x + f(f(f(c * x) * x) * x)))
+            g = f(math.tanh(float(inner)))
+        else:
+            g = f(math.erf(float(f(x * h))))
+        y = f(f(f(0.5) * x) * f(f(1.0) + g))
+        r = float(f(y * inv))
+        q = float(math.floor(abs(r) + 0.5)) * (1.0 if r >= 0.0 else -1.0) + int(out_zp)
+        lut.append(int(max(-128.0, min(127.0, q))))
     return lut
 
 
