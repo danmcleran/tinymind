@@ -57,6 +57,9 @@ biases, batch 1):
     TRANSPOSE_CONV      -> QConvTranspose2D (TFLM's padding; the output shape
                            a constant or Keras' run-time shape computation)
     HARD_SWISH          -> a 256-entry table of TFLM's fixed-point results
+    GELU                -> a 256-entry table, built as TensorFlow Lite's int8
+                           GELU kernel builds it (TFLM has no GELU kernel),
+                           exact or with the tanh approximation
     MAX_POOL_2D         -> QMaxPool2D, SAME padding included (padded taps
                            are no taps)
     AVERAGE_POOL_2D     -> QAvgPool2D / QGlobalAvgPool2D; with SAME padding
@@ -503,7 +506,7 @@ _SHAPE_OPS = ("SHAPE", "STRIDED_SLICE", "PACK", "CONCATENATION")
 _NAME_STEM = {"CONV_2D": "conv", "DEPTHWISE_CONV_2D": "dwconv", "FULLY_CONNECTED": "fc", "ADD": "add",
               "MAX_POOL_2D": "maxpool", "AVERAGE_POOL_2D": "avgpool", "MEAN": "mean", "SOFTMAX": "softmax",
               "LOGISTIC": "sigmoid", "TANH": "tanh", "RELU": "relu", "MUL": "mul", "CONCATENATION": "concat",
-              "HARD_SWISH": "hardswish", "TRANSPOSE_CONV": "tconv"}
+              "HARD_SWISH": "hardswish", "TRANSPOSE_CONV": "tconv", "GELU": "gelu"}
 
 
 def _same_pads(in_size: int, kernel: int, stride: int) -> tuple[int, int, int]:
@@ -967,6 +970,17 @@ def parse_tflite_model(model) -> list:
                 op_type="HardSwish", name=name, input_name=T[x].name, input_scale=s_in, input_zp=z_in,
                 output_scale=s_out, output_zp=z_out, output_name=T[y].name, sources=[source(x, label)],
                 lut=hard_swish_lut(s_in, z_in, s_out, z_out)))
+            continue
+
+        if op.op == "GELU":
+            refuse_wide(label, "GELU")
+            x, y = op.inputs[0], op.outputs[0]
+            s_in, z_in = qparams(x, label)
+            s_out, z_out = qparams(y, label)
+            add_record(op, ti.OnnxQuantizedLayer(
+                op_type="Gelu", name=name, input_name=T[x].name, input_scale=s_in, input_zp=z_in,
+                output_scale=s_out, output_zp=z_out, output_name=T[y].name, sources=[source(x, label)],
+                lut=ti.gelu_lut(s_in, z_in, s_out, z_out, bool(o["approximate"]))))
             continue
 
         if op.op in ("MAX_POOL_2D", "AVERAGE_POOL_2D"):

@@ -147,6 +147,7 @@ apps/import_tflite/
 | `MUL`: element-wise, by a constant scalar (Keras' `hard_sigmoid`), or by a `[1, 1, 1, C]` channel vector (a squeeze-excite gate) | `QMulBroadcast` |
 | `CONCATENATION` along the channel axis (inputs on the output's grid, as TFLM requires) | one `QConcatSlice` per input |
 | `HARD_SWISH` | a 256-entry table of TFLM's int16 fixed-point results |
+| `GELU` (exact or `approximate`) | a 256-entry table from `buildQGeluLUT`'s Python mirror: the table TensorFlow Lite's int8 GELU kernel builds. TFLM has no GELU kernel, so these models are checked against TensorFlow Lite's reference kernels |
 | `MAX_POOL_2D`, `AVERAGE_POOL_2D` (`VALID` or `SAME`) | `QMaxPool2D`, `QAvgPool2D` / `QGlobalAvgPool2D`; a padded window covers its input taps only, and an average divides by their count, as TFLM's do |
 | `MEAN` over H and W (Keras' `GlobalAveragePooling2D`) | a window sum through one `Requantizer`, as TFLM computes it |
 | `SOFTMAX` (the model's output) | `QSoftmaxFixedPoint1D` |
@@ -187,7 +188,7 @@ such, and `model.hpp` runs it on int16 activations, bit-exact with TFLM:
 
 The weights header holds the int64 (or int32) biases, and `model.hpp` takes
 `int16_t` input, output and arena. A 16x8 model's other operators are refused
-by name (`MUL`, `CONCATENATION`, `HARD_SWISH`, `TRANSPOSE_CONV`, a broadcast
+by name (`MUL`, `CONCATENATION`, `HARD_SWISH`, `GELU`, `TRANSPOSE_CONV`, a broadcast
 or constant `ADD`, a dilated or grouped convolution, a depth multiplier above
 1), as are a model that mixes int8 and int16 activations and the code
 generator's int8-only options (`int4_dense`, `int4_conv`, `palette_bits`,
@@ -271,6 +272,13 @@ make test PY=.venv/bin/python
     zero points fails it). `HARD_SWISH`'s table equals TFLM's output for every
     input at seven input ranges, which take both of its shift branches
     (rounding where TFLM truncates fails it).
+  * GELU: an exact GELU after a convolution and a tanh-approximate one after
+    a dense layer, bit-exact with TensorFlow Lite's reference kernels in the
+    `constexpr` and weight-blob builds (TFLM refuses the model: it has no
+    GELU kernel). The importer's table equals TensorFlow Lite's for every
+    int8 input, in both forms, at the grids the converter calibrates for
+    seven input ranges and at 100 random scale pairs per form written into
+    the converted model.
   * A broadcast `ADD` (a map plus its own pooled `[1, 1, 1, C]` vector, the
     vector first) and an `ADD` of a constant scalar with a fused ReLU, bit-exact
     with TFLM.
@@ -296,7 +304,7 @@ make test PY=.venv/bin/python
     int16 input at a general and a power-of-two input scale each. Softmax
     rows on which TFLM and TensorFlow Lite disagree (their reciprocal tables
     differ in two entries) come out as TFLM's. The int16 depthwise
-    convolution with an int32 bias, `MUL`, `CONCATENATION`, dilated, grouped
+    convolution with an int32 bias, `MUL`, `CONCATENATION`, `GELU`, dilated, grouped
     and transposed convolutions are refused, and so are the int8-only
     generator options. Planting a full-range clamp, a wrong `MEAN` shift or
     TensorFlow Lite's softmax tables fails them.

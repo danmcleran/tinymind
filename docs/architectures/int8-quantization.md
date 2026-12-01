@@ -287,6 +287,8 @@ tinymind::buildQSigmoidLUT(input_scale, input_zp,
 int8_t y = tinymind::qApplyLUT(x, sigmoidLUT);
 ```
 
+GELU uses the same table form: `buildQGeluLUT(input_scale, input_zp, output_scale, output_zp, approximate, lut)` builds the table TensorFlow Lite's int8 GELU kernel builds, exact (erf) or with the tanh approximation, entry for entry. Both importers emit it for a GELU layer (TFLite's `GELU`, ONNX's opset-20 `Gelu`). The output range is about [-0.17, max input], so its grid comes from calibration.
+
 The LUTs themselves are pure data — drop them into flash on the MCU and the inference binary needs neither `<cmath>` nor float math.
 
 ## Calibration
@@ -346,7 +348,7 @@ Typical workflow:
 3. Call `computeAffineParamsAsymmetric` per activation tensor; `computeAffineParamsSymmetric` per weight tensor (`computePerChannelSymmetricScales` for depthwise).
 4. `quantizeBuffer` weights to int8; quantize biases as `int32` at `bias_scale = input_scale * weight_scale`.
 5. `buildRequantizer` for each layer; emit the resulting `(multiplier, shift, zero_point)` triple as a constant.
-6. (For sigmoid / tanh) `buildQSigmoidLUT` / `buildQTanhLUT` and emit the 256-byte table as a constant.
+6. (For sigmoid / tanh / GELU) `buildQSigmoidLUT` / `buildQTanhLUT` / `buildQGeluLUT` and emit the 256-byte table as a constant.
 7. The MCU binary defines `TINYMIND_ENABLE_QUANTIZATION=1, TINYMIND_ENABLE_FLOAT=0, TINYMIND_ENABLE_STD=0` and consumes the embedded constants.
 
 The `examples/pytorch_quant/xor/` tutorial walks through the full pipeline, including the bit-identical Python `lround` shim that matches the C++ `std::lround` rounding.
@@ -387,7 +389,7 @@ The int8 path is intentionally minimal:
 
 ### Tests
 
-- [`unit_test/quantization/`](https://github.com/danmcleran/tinymind/tree/master/unit_test/quantization) — Boost.Test suite. Covers `Requantizer` round-trip; per-tensor and per-channel calibration; `QConv2D` / `QConv2DPerChannel` / `QDepthwiseConv2D` / `QPointwiseConv2D` / `QPool2D` / `QDense` float parity; sigmoid / tanh LUT builders; `foldBatchNorm` parity vs unfused conv→BN; `QBatchNorm2D` / `QLayerNorm1D` / `QSoftmax1D` parity; `QLSTMCell` / `QLSTMCell` int16-state drift / `QGRUCell` / `QCfCCell`; Q1.15 twiddle / `QFFT1D` magnitude + round-trip / `QAttention1D` / `QAttentionSoftmax1D` / `QMultiHeadLinearAttention1D`; SIMD dispatch parity, INT8 extreme-value patterns, `activeBackendName()`; `PercentileObserver` + `KLDivergenceObserver` + `crossLayerEqualize*`.
+- [`unit_test/quantization/`](https://github.com/danmcleran/tinymind/tree/master/unit_test/quantization) — Boost.Test suite. Covers `Requantizer` round-trip; per-tensor and per-channel calibration; `QConv2D` / `QConv2DPerChannel` / `QDepthwiseConv2D` / `QPointwiseConv2D` / `QPool2D` / `QDense` float parity; sigmoid / tanh LUT builders; the GELU LUT builder against TensorFlow Lite's tables (`gen_qgelu_golden.py`); `foldBatchNorm` parity vs unfused conv→BN; `QBatchNorm2D` / `QLayerNorm1D` / `QSoftmax1D` parity; `QLSTMCell` / `QLSTMCell` int16-state drift / `QGRUCell` / `QCfCCell`; Q1.15 twiddle / `QFFT1D` magnitude + round-trip / `QAttention1D` / `QAttentionSoftmax1D` / `QMultiHeadLinearAttention1D`; SIMD dispatch parity, INT8 extreme-value patterns, `activeBackendName()`; `PercentileObserver` + `KLDivergenceObserver` + `crossLayerEqualize*`.
 - [`unit_test/embedded/`](https://github.com/danmcleran/tinymind/tree/master/unit_test/embedded) — Eight-corner cross-build matrix: `freestanding`, `no_stdlib`, `no_fpu`, `hosted`, `quant_freestanding`, `fp16_freestanding`, `int16_accum_freestanding`, `simd_disabled`. Plus a `simd_prereq_regressions` make target locking the static_assert prerequisite chain via compile-failure checks.
 - [`unit_test/integration/`](https://github.com/danmcleran/tinymind/tree/master/unit_test/integration) — Golden-byte suite. One fixture per exemplar shells out to `make golden` and asserts the int8 byte stream matches a baked-in expected string. Catches silent regressions in the inference path regardless of which SIMD backend dispatch resolves to.
 

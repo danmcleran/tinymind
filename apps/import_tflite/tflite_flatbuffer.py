@@ -123,6 +123,7 @@ _OPTION_FIELDS = {
     "FULLY_CONNECTED": [(0, "fused_activation_function", "b", 0), (1, "weights_format", "b", 0),
                         (2, "keep_num_dims", "?", False), (3, "asymmetric_quantize_inputs", "?", False)],
     "SOFTMAX": [(0, "beta", "f", 0.0)],
+    "GELU": [(0, "approximate", "?", False)],
     "ADD": [(0, "fused_activation_function", "b", 0), (1, "pot_scale_int16", "?", True)],
     "MEAN": [(0, "keep_dims", "?", False)],
     "MUL": [(0, "fused_activation_function", "b", 0)],

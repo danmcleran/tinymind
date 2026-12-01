@@ -772,6 +772,44 @@ class ExhaustiveOps(unittest.TestCase):
             exponents.add(np.sign(tt.quantize_multiplier_tflite(hires / float(np.float32(3.0 / 32768.0)))[1]))
         self.assertTrue({-1, 1} <= exponents, exponents)
 
+    def test_gelu_table(self):
+        """GELU, exact and approximate, for every int8 input against
+        TensorFlow Lite's reference kernel (TFLM has no GELU kernel): at the
+        grids the converter calibrates for seven input ranges, and at 100
+        random scale pairs per form patched into the converted model."""
+        import struct
+        q = np.arange(-128, 128, dtype=np.int8)
+        rng = np.random.default_rng(41)
+        for approximate in (False, True):
+            def gelu(x):
+                return tf.keras.layers.Lambda(lambda t: tf.nn.gelu(t, approximate=approximate))(x)
+            for k, spread in enumerate((0.05, 0.3, 1.0, 2.5, 6.0, 15.0, 60.0)):
+                blob = self.single_op(gelu, (256,), spread, 40 + k)
+                ops = fb.read_tflite(blob).operators
+                self.assertEqual([o.op for o in ops], ["GELU"])
+                self.assertEqual(ops[0].options["approximate"], approximate)
+                layers = tt.parse_tflite_model(blob)
+                want = tflite_reference_int8_outputs(blob, [q]).reshape(-1).tolist()
+                self.assertEqual(layers[0].lut, want, (approximate, spread))
+            # The same model with other scales written into its quantization
+            # parameters: each scale's float32 bytes occur once in the file.
+            blob = bytearray(blob)
+            m = fb.read_tflite(bytes(blob))
+            offsets = []
+            for idx in (m.inputs[0], m.outputs[0]):
+                pattern = struct.pack("<f", m.tensors[idx].scales[0])
+                self.assertEqual(blob.count(pattern), 1)
+                offsets.append(blob.index(pattern))
+            for _ in range(100):
+                s_in = np.float32(10 ** rng.uniform(-3.5, 0))
+                s_out = np.float32(s_in * np.float32(10 ** rng.uniform(-0.6, 0.4)))
+                blob[offsets[0]:offsets[0] + 4] = struct.pack("<f", float(s_in))
+                blob[offsets[1]:offsets[1] + 4] = struct.pack("<f", float(s_out))
+                layers = tt.parse_tflite_model(bytes(blob))
+                self.assertEqual(np.float32(layers[0].input_scale), s_in)
+                want = tflite_reference_int8_outputs(bytes(blob), [q]).reshape(-1).tolist()
+                self.assertEqual(layers[0].lut, want, (approximate, float(s_in), float(s_out)))
+
     def test_mean(self):
         for k, shape in enumerate(((4, 4, 3), (3, 5, 2), (6, 6, 4), (1, 7, 5), (16, 16, 2), (5, 5, 3))):
             for spread in (0.2, 3.0):
@@ -895,6 +933,34 @@ class EndToEnd(unittest.TestCase):
                         "a broadcast ADD")
         self.assertTrue(any(l.weight is not None and l.geometry.get("BroadcastSize") == 1 for l in adds),
                         "an ADD of a constant scalar")
+
+    def test_gelu(self):
+        """GELU after a convolution (exact) and a dense layer (the tanh
+        approximation), against TensorFlow Lite's reference kernels: TFLM
+        has no GELU kernel and refuses the model."""
+        L = tf.keras.layers
+        x = L.Input((6, 6, 3))
+        y = L.Conv2D(8, 3)(x)
+        y = L.Lambda(lambda t: tf.nn.gelu(t, approximate=False))(y)
+        y = L.Dense(12)(L.Flatten()(y))
+        y = L.Lambda(lambda t: tf.nn.gelu(t, approximate=True))(y)
+        model = tf.keras.Model(x, L.Dense(5)(y))
+        blob = convert(model, seed=17)
+        gelus = [o for o in fb.read_tflite(blob).operators if o.op == "GELU"]
+        self.assertEqual([o.options["approximate"] for o in gelus], [False, True])
+        with self.assertRaises(RuntimeError):
+            tflm_runtime.Interpreter.from_bytes(blob)
+        qs = random_inputs(blob, 32, 17)
+        want = tflite_reference_int8_outputs(blob, qs)
+        with tempfile.TemporaryDirectory() as d:
+            exe, layers, _ = build_model(blob, d, "gelu")
+            got = run_exe(exe, qs)
+            exe_b, _, _ = build_model(blob, d, "gelublob", weights_blob=True)
+            got_b = run_exe(exe_b, qs)
+        self.assertEqual([l.op_type for l in layers if l.op_type == "Gelu"], ["Gelu", "Gelu"])
+        np.testing.assert_array_equal(got, want)
+        np.testing.assert_array_equal(got_b, want)
+        self.assertGreater(len(np.unique(want)), 2)
 
     def test_dilated_and_grouped_convolutions(self):
         """Dilated, grouped and depth-multiplier convolutions, against
@@ -1229,6 +1295,7 @@ class SixteenByEight(unittest.TestCase):
             (tf.keras.Model(x, L.Conv2D(4, 3, dilation_rate=2)(x)), "dilated or grouped"),
             (tf.keras.Model(x, L.Conv2D(4, 3, groups=2)(x)), "dilated or grouped"),
             (tf.keras.Model(x, L.Conv2DTranspose(4, 3, strides=2)(x)), "TRANSPOSE_CONV is not supported in a 16x8"),
+            (tf.keras.Model(x, L.Activation("gelu")(L.Conv2D(4, 1)(x))), "GELU is not supported in a 16x8"),
         ]
         for model, pattern in cases:
             with self.assertRaisesRegex(ValueError, pattern):

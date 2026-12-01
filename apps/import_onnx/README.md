@@ -38,6 +38,7 @@ apps/import_onnx/
 | `Mul` / `QLinearMul`: element-wise, by a constant, or by a `[1, C, 1, 1]` channel vector (a squeeze-excite gate) | a `Mul` record for `QMulBroadcast` |
 | `Concat` / `QLinearConcat` along the channel axis (axis 1) of 4D maps | a `Concat` record: one `QConcatSlice` per input, or `QConcatSliceRequantized` for an input on another grid |
 | `HardSigmoid`, `HardSwish` (between a DequantizeLinear and a QuantizeLinear, as ONNX Runtime quantizes them) | a 256-entry table of the float formula ONNX Runtime evaluates, rounded half to even |
+| `Gelu` (opset 20; `approximate` `none` or `tanh`; between a DequantizeLinear and a QuantizeLinear) | a 256-entry table from `gelu_lut`, the mirror of `buildQGeluLUT`: the table TensorFlow Lite's int8 GELU kernel builds, which equals ONNX Runtime's DequantizeLinear -> Gelu -> QuantizeLinear for every input in the tests. Below opset 20 torch exports GELU as `Erf` or `Tanh` arithmetic, which is refused |
 | `Gemm` / `QGemm`, `MatMul` / `QLinearMatMul` | `QDense`, or (per-channel) `QConv2DPerChannel<..., 1, 1, NumInputs, 1, 1, 1, 1, NumOutputs>`, a dense layer with one requantizer per output |
 | `MatMul` + bias `Add` / `QLinearMatMul` + `QLinearAdd` | folded into one dense layer with that bias |
 | `Relu` / `Sigmoid` / `Tanh` / `Softmax` / `QLinearSigmoid` / `QLinearSoftmax` (last axis) | activation records with the input and output `(scale, zero_point)` the graph uses; build the int8 LUTs (`buildQSigmoidLUT`, ...) or the softmax (`buildQSoftmaxFixedPointParams`) from them |
@@ -128,7 +129,8 @@ my_model::forward(input, output, arena);   // int8 NHWC in, int8 out
     fields into the kernels;
   * the Sigmoid and Tanh lookup tables and the `QAdd` and softmax parameters,
     computed in Python by mirrors of `buildQSigmoidLUT`, `buildQTanhLUT`,
-    `buildQAddParams` and `buildQSoftmaxFixedPointParams`. The tests check
+    `buildQAddParams` and `buildQSoftmaxFixedPointParams` (and the importer's
+    `gelu_lut` mirrors `buildQGeluLUT`, both forms). The tests check
     each mirror against the C++ builder over 300 random scale pairs, and the
     generated model builds with `TINYMIND_ENABLE_FLOAT=0` and
     `TINYMIND_ENABLE_STD=0`;
@@ -363,6 +365,13 @@ by a constant and a three-way `Concat`) matches ONNX Runtime to within 1 LSB
 QOperator form at opset 13, where hard-swish exports as `x * HardSigmoid(x)`,
 and in QDQ form at opset 14 with a `HardSwish` op; its weight-blob build
 equals its `constexpr` build. A `HardSigmoid` `beta` off by 0.1 fails it.
+
+A model with an exact GELU after one convolution and a tanh-approximate one
+after the next, exported at opset 20 (a `Gelu` op), matches ONNX Runtime to
+within 1 LSB (93% exactly) in QDQ and QOperator form, and each GELU record's
+table equals ONNX Runtime's DequantizeLinear -> Gelu -> QuantizeLinear for
+every int8 input on that record's grids; its weight-blob build equals its
+`constexpr` build. The same model exported at opset 17 is refused.
 
 A model with a dilated convolution, a grouped one (4 groups), a depthwise one
 with depth multiplier 2 and a dilated depthwise one (dilations 2 and 3)
