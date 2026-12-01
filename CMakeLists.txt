@@ -57,7 +57,7 @@ endif()
 cmake_minimum_required(VERSION 3.14)
 
 project(tinymind
-        VERSION 21.0.0
+        VERSION 22.0.0
         DESCRIPTION "Header-only C++ neural network and Q-learning library for embedded systems"
         HOMEPAGE_URL "https://danmcleran.github.io/tinymind/"
         LANGUAGES CXX)
