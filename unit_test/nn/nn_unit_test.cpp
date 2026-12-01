@@ -69,6 +69,7 @@ TINYMIND_DISABLE_WARNING_POP
 #include "nnproperties.hpp"
 #include "xavier.hpp"
 #include "densehead.hpp"
+#include "qtrain.hpp"
 #include "prototypehead.hpp"
 
 #include <iostream>

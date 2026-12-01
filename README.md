@@ -52,7 +52,7 @@ Inspired by Andrei Alexandrescu's policy-based design from [Modern C++ Design](h
 - **L2 weight decay** (ridge regularization) via `L2WeightDecay` policy to prevent weight overflow and reduce overfitting
 - **Learning rate scheduling** with `StepDecaySchedule` (multiply by decay factor every N steps) and `FixedLearningRatePolicy` (default)
 - **Early stopping** via `EarlyStopping<ValueType, Patience>` to detect convergence and save compute cycles
-- **Head-only fine-tuning** via `DenseHead` (a trainable dense layer with softmax cross-entropy or squared error) and `PrototypeHead` (a gradient-free nearest-class-mean classifier): a frozen model's embedding feeds a head that adapts on the device from a few labelled samples, in under 800 bytes for a 32-value embedding and 6 classes in Q16.16 (see the [on-device fine-tuning guide](https://danmcleran.github.io/tinymind/training/on-device-fine-tuning))
+- **Head-only fine-tuning** via `DenseHead` (a trainable dense layer with softmax cross-entropy or squared error) and `PrototypeHead` (a gradient-free nearest-class-mean classifier): a frozen model's embedding feeds a head that adapts on the device from a few labelled samples, in under 800 bytes for a 32-value embedding and 6 classes in Q16.16 (see the [on-device fine-tuning guide](https://danmcleran.github.io/tinymind/training/on-device-fine-tuning)). Below the head, `cpp/qtrain.hpp` trains the int8 layers themselves (dense, pointwise, depthwise) in their deployed form: backward passes and SGD steps on the int8 weights and int32 biases, taken in real units and written back in integer units (the Quantization-Aware Scaling step of MIT's "On-Device Training Under 256KB Memory"), for bias-only or sparse updates; checked against PyTorch's autograd
 - **Teacher forcing / scheduled sampling** via `ScheduledSampling` for recurrent training -- linearly decays from ground truth to model predictions
 - **Recurrent training** truncates backpropagation through time to one step: each step's gradient treats h_{t-1} (and an LSTM's c_{t-1}) as inputs, so longer dependencies are carried by the recurrent state rather than by gradients flowing back through earlier steps
 - All policies are optional template parameters with null/no-op defaults for full backward compatibility
@@ -1111,6 +1111,7 @@ tinymind/
     qmel.hpp                    # QLogMelSpectrogram + QMfcc: fixed-point log-mel / MFCC front end on QRFFT1D
     qanomaly.hpp                # QKMeansAnomaly (+ on-device trainer), QDiagGaussianAnomaly: int8 anomaly scores
     qdetection.hpp              # QDetectionPostProcess: SSD box decoding + non-maximum suppression, TFLite Micro's results
+    qtrain.hpp                  # QBackward: backward passes + bias-only / sparse SGD updates of int8 dense, pointwise, depthwise layers
     qint4.hpp                   # QDenseInt4 / QConv2DInt4 / QDepthwiseConv2DInt4 over packed int4 weights; pack / unpack / per-channel quantize
     qpalette.hpp                # QDensePalettized / QConv2DPalettized / QDepthwiseConv2DPalettized: N-bit indices into int8 tables (TFLM LUT layout)
     qweightblob.hpp             # weight blob header check, CRC-32 and field decoders for weights_blob models (OTA updates)

@@ -50,6 +50,7 @@
 #include "qpool2d.hpp"
 #include "qdepthwiseconv2d.hpp"
 #include "qpointwiseconv2d.hpp"
+#include "qtrain.hpp"
 #include "qbridge.hpp"
 #include "qadd.hpp"
 #include "qmul.hpp"
@@ -9012,5 +9013,6 @@ BOOST_AUTO_TEST_CASE(qstatic_gbdt_policies_match_qgbdt)
 #include "qint16_micro_tests.hpp"
 #include "qgelu_tests.hpp"
 #include "qdetection_tests.hpp"
+#include "qtrain_tests.hpp"
 
 BOOST_AUTO_TEST_SUITE_END()

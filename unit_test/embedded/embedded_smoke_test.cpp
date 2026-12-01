@@ -100,6 +100,7 @@
 #include "qmel.hpp"
 #include "qanomaly.hpp"
 #include "qdetection.hpp"
+#include "qtrain.hpp"
 #include "qint4.hpp"
 #include "qpalette.hpp"
 #include "qweightblob.hpp"
@@ -889,6 +890,44 @@ bool exerciseQuantPipeline()
     static DetPost::Scratch det_scratch;
     DetPost::OutputType det_out;
     det_post.forward(det_boxes, det_scores, det_out, det_scratch);
+
+    // On-device training in Q16.16: mask a 1x1 layer's saturated outputs,
+    // backpropagate to its input, and step its biases and one weight
+    // channel; then the same for a padded 3x3 depthwise layer.
+    typedef tinymind::QValue<16, 16, true> TrainQ;
+    typedef TrainQ::FullWidthFieldType TrainRaw;
+    const TrainQ tr_ws[2] = {TrainQ(static_cast<TrainRaw>(655)), TrainQ(static_cast<TrainRaw>(1311))};
+    const TrainQ tr_iws[2] = {TrainQ(100, 0), TrainQ(50, 0)};
+    const tinymind::QTrainScales<TrainQ> tr_scales = {TrainQ(0, 3277), TrainQ(20, 0), tr_ws, tr_iws};
+    static const tinymind::Requantizer<int32_t, int8_t> tr_rq[2] = {{1073741824, 0, -128, -128, 127},
+                                                                    {1073741824, 0, -128, -128, 127}};
+    int8_t tr_w[6] = {10, -20, 30, -40, 50, -60};
+    int32_t tr_b[2] = {100, -100};
+    const int8_t tr_x[3] = {-128, 0, 77};
+    const int8_t tr_y[2] = {-128, 40};
+    TrainQ tr_delta[2] = {TrainQ(0, 16384), TrainQ(-1, 32768)};
+    TrainQ tr_in[3];
+    const uint16_t tr_channel[1] = {1};
+    typedef tinymind::QPointwiseBackward<TrainQ, 1, 3, 2> TrainDense;
+    tinymind::qMaskSaturatedDeltas(tr_y, tr_rq, 1, 2, tr_delta);
+    TrainDense::inputDeltas(tr_w, tr_scales, tr_delta, tr_in);
+    TrainDense::updateBiases(tr_b, tr_scales, tr_delta, TrainQ(0, 6554));
+    TrainDense::updateWeights(tr_w, tr_x, -128, tr_scales, tr_delta, TrainQ(0, 6554), tr_channel, 1);
+
+    typedef tinymind::QDepthwiseBackward<TrainQ, 3, 3, 2, 3, 3, 1, 1, 1, 1, 1, 1> TrainDepthwise;
+    int8_t tr_dw_w[18] = {0};
+    int8_t tr_dw_x[18] = {0};
+    TrainQ tr_dw_delta[18];
+    TrainQ tr_dw_in[18];
+    for (std::size_t k = 0; k < 18u; ++k)
+    {
+        tr_dw_w[k] = static_cast<int8_t>(k * 7);
+        tr_dw_x[k] = static_cast<int8_t>(k * 13);
+        tr_dw_delta[k] = TrainQ(static_cast<TrainRaw>(k * 1000));
+    }
+    TrainDepthwise::inputDeltas(tr_dw_w, tr_scales, tr_dw_delta, tr_dw_in);
+    TrainDepthwise::updateBiases(tr_b, tr_scales, tr_dw_delta, TrainQ(0, 6554));
+    TrainDepthwise::updateWeights(tr_dw_w, tr_dw_x, -128, tr_scales, tr_dw_delta, TrainQ(0, 6554), nullptr, 0);
 
     // Weight blob: a header over a 12-byte payload (one requantizer), checked
     // and decoded freestanding.
