@@ -1600,7 +1600,7 @@ def _blob_bind_line(f: BlobField, off: int) -> str:
 
 # Records backward() can pass deltas through, and those it can train.
 TRAIN_WEIGHT_OPS = ("Dense", "Conv", "DepthwiseConv")
-BACKWARD_OPS = TRAIN_WEIGHT_OPS + ("AveragePool", "MaxPool", "AvgPool2D", "Mean", "Relu")
+BACKWARD_OPS = TRAIN_WEIGHT_OPS + ("AveragePool", "MaxPool", "AvgPool2D", "Mean", "Relu", "Add")
 TRAIN_VALUE_TYPES = ("float", "double", "qI.F (a signed QValue of 16 or 32 bits, e.g. q12.20)")
 
 
@@ -1621,18 +1621,21 @@ def train_format(value_type: str):
 
 @dataclass
 class TrainPlan:
-    first: int                 # the first layer backward() reaches (the earliest trained one)
+    first: int                 # the earliest layer backward() reaches (the earliest trained one)
     logits: int                # the layer whose output the caller's deltas are for
     specs: dict                # layer index -> (train biases, weight channels: None, "all" or a list)
     keep: frozenset            # tensors backward() reads, live to the end of the model
-    delta_size: int            # ModelTrainValue elements of delta scratch (a layer's and its input's)
+    delta_size: int            # ModelTrainValue elements of delta scratch
+    path: tuple = ()           # the layers backward() runs, in the order it runs them
+    delta_offsets: dict = field(default_factory=dict)   # tensor -> offset of its deltas in the scratch
 
 
 def plan_training(layers, trainable: dict) -> TrainPlan:
     """Check a trainable= spec against the records and work out what
-    backward() walks: from the logits (the model's output, or the input of a
-    final Softmax) down to the earliest trained layer, through a chain of
-    layers each reading only the one before it.
+    backward() walks: every layer on a path from a trained layer to the
+    logits (the model's output, or the input of a final Softmax), in reverse
+    order. A tensor that several of those layers read (a residual block's
+    input) takes the sum of their deltas.
 
     trainable maps a layer name (as in the records, or sanitized) to "bias"
     (its biases), "weights" (its biases and every weight) or a list of output
@@ -1665,25 +1668,101 @@ def plan_training(layers, trainable: dict) -> TrainPlan:
             raise ValueError(f"{layer.name}: trainable takes \"bias\", \"weights\" or a list of channels, "
                              f"not {what!r}")
         specs[i] = (True, weights)
-    first = min(specs)
     last = len(layers) - 1
     logits = last - 1 if layers[last].op_type == "Softmax" else last
-    if first > logits:
-        raise ValueError("a trained layer must come before the output")
-    for i in range(first, logits + 1):
+    for later in layers[logits + 1:]:
+        if later.op_type != "Softmax" or list(later.sources) != [logits]:
+            raise ValueError(f"{later.name}: only a softmax may follow the logits")
+    # The layers that depend on a trained layer, and those the logits depend on.
+    downstream = set()
+    for i, layer in enumerate(layers):
+        if i in specs or any(j in downstream for j in layer.sources):
+            downstream.add(i)
+    upstream = {logits}
+    for i in range(logits, -1, -1):
+        if i in upstream:
+            upstream.update(j for j in layers[i].sources if j >= 0)
+    for i in specs:
+        if i not in upstream:
+            raise ValueError(f"{layers[i].name}: does not feed the logits, so training it changes nothing")
+    path = sorted(downstream & upstream, reverse=True)
+    for i in path:
         layer = layers[i]
         if layer.op_type not in BACKWARD_OPS or _is_general_conv(layer):
             raise ValueError(f"{layer.name}: backward() cannot pass deltas through {layer.op_type}; train only "
                              "layers after it")
-        if i > first and list(layer.sources) != [i - 1]:
-            raise ValueError(f"{layer.name}: backward() needs a chain from {layers[first].name} to the output, "
-                             "each layer reading only the one before it; train only layers after the branch")
-    for later in layers[logits + 1:]:
-        if later.op_type != "Softmax" or list(later.sources) != [logits]:
-            raise ValueError(f"{later.name}: only a softmax may follow the trained layers' chain")
-    keep = set(range(first, logits + 1))
-    keep.update(j for j in layers[first].sources if j >= 0)
-    return TrainPlan(first=first, logits=logits, specs=specs, keep=frozenset(keep), delta_size=0)
+        if layer.op_type == "Add" and (layer.weight is not None or len(layer.sources) != 2):
+            raise ValueError(f"{layer.name}: backward() passes deltas through an Add of two tensors only, not a "
+                             "constant operand")
+    keep = set(path)
+    for i in path:
+        keep.update(j for j in layers[i].sources if j >= 0)
+    return TrainPlan(first=min(path), logits=logits, specs=specs, keep=frozenset(keep), delta_size=0,
+                     path=tuple(path))
+
+
+def plan_deltas(layers, sizes: dict, train: TrainPlan) -> None:
+    """Give each tensor on backward()'s path an offset in the delta scratch:
+    live from the step of its first reader (backward() runs the path in
+    reverse) to the step of the layer that wrote it, the logits from before
+    the first step, at offset 0, where the caller writes them. Greedy by
+    size, as the activation arena is planned."""
+    for i in train.path:
+        if layers[i].op_type == "Add" and any(sizes[j] != sizes[i] for j in layers[i].sources):
+            raise ValueError(f"{layers[i].name}: backward() passes deltas through an Add of two equal-sized "
+                             "tensors only, not a broadcast one")
+    step = {i: k for k, i in enumerate(train.path)}
+    on_path = set(train.path)
+    live = {train.logits: (-1, step[train.logits])}
+    for i in train.path:
+        for j in layers[i].sources:
+            if j in on_path:
+                first, last = live.get(j, (step[i], step[j]))
+                live[j] = (min(first, step[i]), step[j])
+    others = [j for j in live if j != train.logits]
+    # The bytes live at the busiest step: no plan is smaller.
+    bound = max(sum(sizes[j] for j in live if live[j][0] <= t <= live[j][1]) for t in range(-1, len(train.path)))
+
+    def place(order, from_top):
+        offsets = {train.logits: 0}
+        placed = [(0, sizes[train.logits], live[train.logits])]
+        for j in order:
+            lo, hi = live[j]
+            busy = sorted((off, off + size) for off, size, (a, b) in placed if a <= hi and lo <= b)
+            if from_top:
+                # The highest gap under the bound that holds it.
+                top, chosen = bound, None
+                for start, end in reversed(busy):
+                    if end <= top and top - end >= sizes[j]:
+                        chosen = top - sizes[j]
+                        break
+                    top = min(top, start)
+                if chosen is None:
+                    if top < sizes[j]:
+                        return None
+                    chosen = top - sizes[j]
+                offset = chosen
+            else:
+                offset = 0
+                for start, end in busy:
+                    if offset + sizes[j] <= start:
+                        break
+                    offset = max(offset, end)
+            offsets[j] = offset
+            placed.append((offset, sizes[j], live[j]))
+        return offsets
+
+    orders = [sorted(others, key=lambda j: (-sizes[j], j)), sorted(others, key=lambda j: (live[j][0], j))]
+    best = None
+    for order in orders:
+        for from_top in (False, True):
+            offsets = place(order, from_top)
+            if offsets is None:
+                continue
+            size = max(off + sizes[j] for j, off in offsets.items())
+            if best is None or size < best[0]:
+                best = (size, offsets)
+    train.delta_size, train.delta_offsets = best
 
 
 def parse_train_args(items) -> dict:
@@ -1843,25 +1922,41 @@ def _emit_training(p: list, layers, sizes: dict, train: TrainPlan, value_type: s
 
 
 def _emit_backward(p: list, layers, sizes: dict, train: TrainPlan, ptr) -> None:
-    """backward(): from the logits' deltas down to the earliest trained layer."""
-    size = train.delta_size
+    """backward(): from the logits' deltas down every layer on the path, in
+    reverse order. Each tensor's deltas live at their planned offset in the
+    scratch; a tensor that several layers read is written by the first of
+    them to run and added to by the rest."""
     p.append("    /**\n"
              "     * One SGD step on every trained parameter, from deltas[0, kModelLogitSize): the\n"
              "     * logits' deltas, -dL/dz in real units (crossEntropyDeltas() writes them for a\n"
              "     * softmax model). Run it after forward() with the same params, input, output and\n"
              "     * arena, left as forward() left them. deltas is kModelDeltaSize elements of\n"
-             "     * scratch and is overwritten: each layer's deltas sit at one end of it and its\n"
-             "     * input's at the other.\n"
+             "     * scratch and is overwritten.\n"
              "     */\n")
     p.append("    inline void backward(ModelTrainable& params, const int8_t* input, const int8_t* output, int8_t* arena,\n"
              "                         ModelTrainValue* deltas, const ModelTrainValue learningRate)\n    {\n"
              "        (void)params;\n        (void)input;\n        (void)output;\n        (void)arena;\n"
              "        (void)learningRate;\n")
-    cur = 0          # where the current layer's output deltas start
+    on_path = set(train.path)
+    written = {train.logits}
 
-    def at(offset: int) -> str:
+    def at(j: int) -> str:
+        offset = train.delta_offsets[j]
         return "deltas" if offset == 0 else f"(deltas + {offset})"
-    for i in range(train.logits, train.first - 1, -1):
+
+    def target(j: int):
+        """The deltas of source j and whether they are added to."""
+        accumulate = j in written
+        written.add(j)
+        return at(j), "true" if accumulate else "false"
+
+    def copy_down(d: str, n: int, j: int) -> None:
+        dst, accumulate = target(j)
+        op = "+=" if accumulate == "true" else "="
+        p.append(f"        for (std::size_t k = 0; k < {n}; ++k)\n        {{\n"
+                 f"            {dst}[k] {op} {d}[k];\n        }}\n")
+
+    for i in train.path:
         layer = layers[i]
         nm = ti.sanitize(layer.name)
         k = f"k{nm}"
@@ -1869,12 +1964,10 @@ def _emit_backward(p: list, layers, sizes: dict, train: TrainPlan, ptr) -> None:
         out = ptr(i)
         src = ptr(layer.sources[0])
         n = sizes[i]
-        below = i > train.first
-        # The input's deltas go to the other end of the scratch, so they never
-        # overlap the output's (delta_size holds both).
-        nxt = size - sizes[layer.sources[0]] if cur == 0 else 0
-        d, nx = at(cur), at(nxt)
-        p.append(f"        // [{i}] {layer.op_type} {nm}\n")
+        d = at(i)
+        below = [j for j in layer.sources if j in on_path]
+        reads = ", ".join("input" if j < 0 else ti.sanitize(layers[j].name) for j in layer.sources)
+        p.append(f"        // [{i}] {layer.op_type} {nm} <- {reads}\n")
         if layer.op_type in TRAIN_WEIGHT_OPS or layer.op_type == "AveragePool":
             spec = train.specs.get(i)
             weights = (f"params.{nm}_weights" if spec is not None and spec[1] is not None else f"{k}_Weights")
@@ -1882,7 +1975,9 @@ def _emit_backward(p: list, layers, sizes: dict, train: TrainPlan, ptr) -> None:
             p.append(f"        tinymind::qMaskClampedDeltas<int8_t, ModelTrainValue>({out}, {layer.act_min}, "
                      f"{layer.act_max}, {n}, {d});\n")
             if below:
-                p.append(f"        {back}::inputDeltas({weights}, model_detail::{nm}_train_scales, {d}, {nx});\n")
+                dst, accumulate = target(below[0])
+                p.append(f"        {back}::inputDeltas({weights}, model_detail::{nm}_train_scales, {d}, {dst}, "
+                         f"{accumulate});\n")
             if spec is not None:
                 p.append(f"        {back}::updateBiases(params.{nm}_biases, model_detail::{nm}_train_scales, {d}, "
                          "learningRate);\n")
@@ -1893,17 +1988,24 @@ def _emit_backward(p: list, layers, sizes: dict, train: TrainPlan, ptr) -> None:
                         chans, count = f"model_detail::{nm}_train_channels", len(spec[1])
                     p.append(f"        {back}::updateWeights(params.{nm}_weights, {src}, {layer.input_zp}, "
                              f"model_detail::{nm}_train_scales, {d}, learningRate, {chans}, {count});\n")
-            if below:
-                cur = nxt
         elif layer.op_type == "Relu":
             p.append(f"        tinymind::qMaskClampedDeltas<int8_t, ModelTrainValue>({out}, {layer.output_zp}, 127, "
                      f"{n}, {d});\n")
+            if below:
+                copy_down(d, n, below[0])
+        elif layer.op_type == "Add":
+            # out = a + b in real units: each operand takes the masked deltas.
+            p.append(f"        tinymind::qMaskClampedDeltas<int8_t, ModelTrainValue>({out}, {layer.act_min}, "
+                     f"{layer.act_max}, {n}, {d});\n")
+            for j in below:
+                copy_down(d, n, j)
         elif layer.op_type == "MaxPool":
-            p.append(f"        tinymind::QMaxPoolBackward<ModelTrainValue, {g['InputHeight']}, {g['InputWidth']}, "
-                     f"{g['InputChannels']}, {g['KernelHeight']}, {g['KernelWidth']}, {g['StrideH']}, "
-                     f"{g['StrideW']}, {g.get('PadTop', 0)}, {g.get('PadBottom', 0)}, {g.get('PadLeft', 0)}, "
-                     f"{g.get('PadRight', 0)}>::inputDeltas({src}, {out}, {d}, {nx});\n")
-            cur = nxt
+            if below:
+                dst, accumulate = target(below[0])
+                p.append(f"        tinymind::QMaxPoolBackward<ModelTrainValue, {g['InputHeight']}, {g['InputWidth']}, "
+                         f"{g['InputChannels']}, {g['KernelHeight']}, {g['KernelWidth']}, {g['StrideH']}, "
+                         f"{g['StrideW']}, {g.get('PadTop', 0)}, {g.get('PadBottom', 0)}, {g.get('PadLeft', 0)}, "
+                         f"{g.get('PadRight', 0)}>::inputDeltas({src}, {out}, {d}, {dst}, {accumulate});\n")
         else:   # AvgPool2D, Mean
             if layer.op_type == "Mean":
                 kh, kw, sh, sw, pads = g["InputHeight"], g["InputWidth"], 1, 1, (0, 0, 0, 0)
@@ -1912,10 +2014,11 @@ def _emit_backward(p: list, layers, sizes: dict, train: TrainPlan, ptr) -> None:
                 pads = tuple(g.get(x, 0) for x in ("PadTop", "PadBottom", "PadLeft", "PadRight"))
             p.append(f"        tinymind::qMaskClampedDeltas<int8_t, ModelTrainValue>({out}, {layer.act_min}, "
                      f"{layer.act_max}, {n}, {d});\n")
-            p.append(f"        tinymind::QAvgPoolBackward<ModelTrainValue, {g['InputHeight']}, {g['InputWidth']}, "
-                     f"{g['InputChannels']}, {kh}, {kw}, {sh}, {sw}, {pads[0]}, {pads[1]}, {pads[2]}, "
-                     f"{pads[3]}>::inputDeltas({d}, {nx});\n")
-            cur = nxt
+            if below:
+                dst, accumulate = target(below[0])
+                p.append(f"        tinymind::QAvgPoolBackward<ModelTrainValue, {g['InputHeight']}, {g['InputWidth']}, "
+                         f"{g['InputChannels']}, {kh}, {kw}, {sh}, {sw}, {pads[0]}, {pads[1]}, {pads[2]}, "
+                         f"{pads[3]}>::inputDeltas({d}, {dst}, {accumulate});\n")
     p.append("    }\n")
 
 
@@ -2074,11 +2177,7 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
                        last_scratch=det_scratch, keep=train.keep if train is not None else frozenset())
     check_plan(plan)
     if train is not None:
-        # Each layer that passes deltas down holds its output's and its input's
-        # at once, at the two ends of the scratch.
-        pairs = [sizes[i] + sizes[layers[i].sources[0]] for i in range(train.first + 1, train.logits + 1)
-                 if layers[i].op_type != "Relu"]
-        train.delta_size = max([sizes[train.logits]] + pairs)
+        plan_deltas(layers, sizes, train)
 
     last = len(layers) - 1
     out_layer = layers[last]

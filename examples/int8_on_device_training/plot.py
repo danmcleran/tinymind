@@ -41,6 +41,7 @@ METHODS = [
     ("bias_head", "biases + head", tp.PALETTE[3], "-", "D"),
     ("sparse", "sparse (4/16 channels) + head", tp.PALETTE[2], "-", "o"),
     ("last_two", "last two layers", tp.PALETTE[0], "-", "s"),
+    ("all_bias_head", "all biases (through the residual) + head", tp.PALETTE[5], "--", "P"),
 ]
 
 

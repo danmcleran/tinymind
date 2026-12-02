@@ -340,7 +340,7 @@ void timeDetect(const char* name, const Post& post, const int8_t* boxes, const i
 #endif
 
 #if defined(WORK_TRAIN)
-alignas(adapt::head::kModelArenaAlignment) int8_t gTrainArena[adapt::head::kModelArenaSize];
+alignas(adapt::head::kModelArenaAlignment) int8_t gTrainArena[t1::kTrainArenaSize];
 int8_t gTrainIn[digits::kModelInputSize];
 int8_t gTrainOut[digits::kModelOutputSize];
 #if defined(TRAIN_FIXED)
@@ -490,6 +490,9 @@ int main()
 #endif
 #if defined(TRAIN_ONLY_last_two) || TRAIN_ALL
     T1_TRAIN(last_two, HASH_TRAIN_LAST_TWO);
+#endif
+#if TRAIN_ALL
+    T1_TRAIN(all_bias_head, HASH_TRAIN_ALL_BIAS_HEAD);
 #endif
 #elif defined(WORK_DETECT)
     timeDetect("detect_fast_192x3", kDetFast, kDetSmallBoxEncodings, kDetSmallClassScores, t1::kDetSets, oneFast,

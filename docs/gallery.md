@@ -124,7 +124,7 @@ these exactly.
 **Generated model from ONNX (int8)** — a residual CNN quantized by ONNX Runtime and run from the generated `model.hpp`: the activation memory plan (each box an arena buffer, spanning the layers it is live for; 1,024 bytes against 2,048 unshared) and the test confusion on the optical digits (97.0%).
 ![Generated ONNX model memory plan]({{ site.baseurl }}/assets/plots/onnx_digits_int8.png)
 
-**int8 on-device training** — the int8 digits model trained on the device after its input shifts (a new sensor's blur, black level and gain, or the same moved one pixel), through the generated `backward()`: five choices of what trains (the head, the biases, both, a sparse update, the last two layers) from 1 to 10 labelled digits per class, scored on the shifted and the original digits.
+**int8 on-device training** — the int8 digits model trained on the device after its input shifts (a new sensor's blur, black level and gain, or the same moved one pixel), through the generated `backward()`: six choices of what trains (the head, the biases, both, a sparse update, the last two layers, every bias through the residual trunk) from 1 to 10 labelled digits per class, scored on the shifted and the original digits.
 ![int8 on-device training]({{ site.baseurl }}/assets/plots/int8_on_device_training.png)
 
 **Generated model from TFLite (int8)** — a Keras CNN converted to an int8 `.tflite` model and run from the generated `model.hpp`: the activation memory plan (1,536 bytes against 2,460 unshared) and the test confusion on the optical digits (96.1%); all 17,970 test outputs equal TFLM's.

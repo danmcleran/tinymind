@@ -46,6 +46,8 @@
 #include "../../examples/int8_on_device_training/model_bias_head_q.hpp"
 #include "../../examples/int8_on_device_training/model_sparse_q.hpp"
 #include "../../examples/int8_on_device_training/model_last_two_q.hpp"
+#include "../../examples/int8_on_device_training/model_all_bias_head.hpp"
+#include "../../examples/int8_on_device_training/model_all_bias_head_q.hpp"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -436,14 +438,28 @@ T1_TRAIN_METHOD(bias_q)
 T1_TRAIN_METHOD(bias_head_q)
 T1_TRAIN_METHOD(sparse_q)
 T1_TRAIN_METHOD(last_two_q)
+T1_TRAIN_METHOD(all_bias_head)
+T1_TRAIN_METHOD(all_bias_head_q)
 #undef T1_TRAIN_METHOD
 
-constexpr size_t kTrainDeltaSize = 384;   // the largest kModelDeltaSize of the methods
+// The largest kModelDeltaSize and kModelArenaSize of the methods. Training
+// through the residual Add (all_bias_head: 1,536 deltas, a 2 KB arena) does
+// not fit the L031's 8 KB of RAM; the image built for one method sizes them
+// for it alone.
+#if defined(TRAIN_ONLY_head) || defined(TRAIN_ONLY_bias) || defined(TRAIN_ONLY_bias_head) || \
+    defined(TRAIN_ONLY_sparse) || defined(TRAIN_ONLY_last_two)
+constexpr size_t kTrainDeltaSize = 384;
+constexpr size_t kTrainArenaSize = 1024;
+#else
+constexpr size_t kTrainDeltaSize = 1536;
+constexpr size_t kTrainArenaSize = 2048;
+#endif
 static_assert(adapt::head::kModelDeltaSize <= kTrainDeltaSize && adapt::bias::kModelDeltaSize <= kTrainDeltaSize &&
                   adapt::bias_head::kModelDeltaSize <= kTrainDeltaSize &&
                   adapt::sparse::kModelDeltaSize <= kTrainDeltaSize &&
-                  adapt::last_two::kModelDeltaSize <= kTrainDeltaSize,
-              "delta scratch");
+                  adapt::last_two::kModelDeltaSize <= kTrainDeltaSize &&
+                  adapt::head::kModelArenaSize <= kTrainArenaSize,
+              "delta scratch and arena");
 
 template<typename V>
 inline void trainDeltas(uint32_t s, V* d)

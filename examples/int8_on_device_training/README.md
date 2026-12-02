@@ -5,7 +5,7 @@ The int8 digits CNN of [`onnx_digits_int8`](../onnx_digits_int8/) is deployed. T
 (scenario **photometric**), or does all that and also mounts the sensor one pixel off (scenario
 **moved**). The device then gets a few labelled digits per class in the new domain and trains the int8
 model on them, through the `backward()` the code generator writes for it (`trainable=`, over
-`cpp/qtrain.hpp`). Five methods are compared, each training different parameters of the same model:
+`cpp/qtrain.hpp`). Six methods are compared, each training different parameters of the same model:
 
 | Method | Trained | RAM for training |
 |---|---|---|
@@ -14,10 +14,13 @@ model on them, through the `backward()` the code generator writes for it (`train
 | `bias_head` | those biases and the dense weights | 2,696 B parameters, 1,536 B deltas |
 | `sparse` | the depthwise and pointwise biases, 4 of the 16 pointwise channels, and the dense layer | 2,824 B parameters, 1,536 B deltas |
 | `last_two` | every pointwise and dense weight and bias | 2,792 B parameters, 1,064 B deltas |
+| `all_bias_head` | every layer's biases, through the residual trunk, and the dense weights | 2,760 B parameters, 6,144 B deltas |
 
-The residual trunk (two convolutions, their `Add` and the max pool) stays frozen in every method. The
-arena is 1,024 bytes in all of them, as in the inference-only model: the tensors `backward()` reads
-fit in it. Deltas are float, or q12.20 fixed point in the `_q` models (see below), which use no
+The first five leave the residual trunk (two convolutions, their `Add` and the max pool) frozen; their
+arena is 1,024 bytes, as in the inference-only model: the tensors `backward()` reads fit in it.
+`all_bias_head` trains through the trunk: the first convolution's output feeds both the second and
+the `Add`, so its deltas are the sum of two paths, and the trunk's activations stay live for
+`backward()`, which takes the arena to 2,048 bytes. Deltas are float, or q12.20 fixed point in the `_q` models (see below), which use no
 floating point at all.
 
 ## Protocol
@@ -50,6 +53,8 @@ after the move. Mean and standard deviation over the 10 draws, at 1 and 10 shots
 | moved | `bias_head` | 51.7% ± 4.8 | **77.8% ± 4.8** | 53.1% ± 4.9 |
 | moved | `sparse` | 49.6% ± 5.8 | 77.2% ± 3.7 | 52.3% ± 3.4 |
 | moved | `last_two` | 53.6% ± 5.0 | 72.0% ± 3.1 | 66.8% ± 6.5 |
+| photometric | `all_bias_head` | 84.9% ± 3.6 | 91.6% ± 0.7 | 93.3% ± 1.1 |
+| moved | `all_bias_head` | 54.4% ± 3.9 | **79.1% ± 2.6** | 49.5% ± 6.0 |
 
 - **A photometric shift** is an offset and a scale on the input, which the biases absorb: training
   the biases alone recovers the most (91.7% at 10 shots) with the least spread, keeps the most of the
@@ -59,6 +64,11 @@ after the move. Mean and standard deviation over the 10 draws, at 1 and 10 shots
   reach 52%. Training the head on top of the biases, or a quarter of the pointwise channels as well
   (the sparse update), reaches 77 to 78%, 10 to 11 points above the head alone. Training both last layers
   whole does worse at 10 shots (72%) but forgets less.
+- **Through the residual trunk**, training every bias with the head adds a little: 79.1% against
+  77.8% for the moved digits at 10 shots, and the best photometric result at 5 shots (92.0%). It is
+  also the least stable: at 5 shots of the moved digits, the rate chosen on validation collapsed 2 of
+  the 10 test draws to chance (the other eight reach 73 to 79%). Its six-kilobyte delta scratch does
+  not fit the Cortex-M0+'s 8 KB of RAM.
 - **Forgetting** follows the adaptation: the methods that move furthest toward the moved domain keep
   about half the original accuracy. An application that must serve both domains keeps the shipped
   parameters and the adapted ones and chooses between them.
@@ -73,17 +83,21 @@ host's bit for bit after a step per digit (built with `-ffp-contract=off` on bot
 
 | Method | Cortex-M4 F411 at 100 MHz, -O3: forward / backward | Cortex-M0+ L031 at 32 MHz, -O2: forward / backward |
 |---|---|---|
-| `head` | 471,580 / 122,029 (4.7 + 1.2 ms) | 786,719 / 2,560,338 (24.6 + 80.0 ms) |
-| `bias` | 474,081 / 69,762 (4.7 + 0.7 ms) | 789,093 / 1,655,026 (24.7 + 51.7 ms) |
-| `bias_head` | 471,480 / 194,492 (4.7 + 1.9 ms) | 786,216 / 4,210,603 (24.6 + 131.6 ms) |
-| `sparse` | 471,431 / 200,351 (4.7 + 2.0 ms) | 788,810 / 4,370,534 (24.7 + 136.6 ms) |
-| `last_two` | 471,208 / 189,544 (4.7 + 1.9 ms) | 788,947 / 4,105,287 (24.7 + 128.3 ms) |
+| `head` | 436,604 / 125,708 (4.4 + 1.3 ms) | 786,719 / 2,553,297 (24.6 + 79.8 ms) |
+| `bias` | 440,548 / 69,851 (4.4 + 0.7 ms) | 789,093 / 1,654,986 (24.7 + 51.7 ms) |
+| `bias_head` | 437,359 / 194,452 (4.4 + 1.9 ms) | 786,216 / 4,210,514 (24.6 + 131.6 ms) |
+| `sparse` | 435,673 / 200,352 (4.4 + 2.0 ms) | 788,810 / 4,370,444 (24.7 + 136.6 ms) |
+| `last_two` | 435,776 / 192,889 (4.4 + 1.9 ms) | 788,947 / 4,105,902 (24.7 + 128.3 ms) |
+| `all_bias_head` | 436,728 / 304,138 (4.4 + 3.0 ms) | does not fit |
 
-`forward()` over the trained parameters in RAM costs what the inference-only model does on the F411
-with scalar kernels (477,010 cycles). On the Cortex-M4 a training step is 1.15 to 1.42 times an
-inference; on the Cortex-M0+, which has no FPU, the float deltas run in software and the step is
-3.1 to 6.5 times an inference. Ten shots per class for 20 epochs is 2,000 steps: 13 s for `bias_head` on
-the F411. Every L031 image fits its 32 KB of flash and 8 KB of RAM at `-O2` (not at `-O3`).
+On the F411, `forward()` over the trained parameters in RAM takes 435,673 to 440,548 cycles at -O3,
+against 477,010 for the inference-only model in its own image, so keeping them in RAM does not slow
+it (images that hold different code time differently). On the Cortex-M4 a training step is 1.16 to
+1.46 times an inference (1.7 through the residual trunk); on the Cortex-M0+, which has no FPU, the
+float deltas run in software and the step is 3.1 to 6.5 times an inference. Ten shots per class for
+20 epochs is 2,000 steps: 12.6 s for `bias_head` on the F411. Every L031 image fits its 32 KB of
+flash and 8 KB of RAM at `-O2` (not at `-O3`), except `all_bias_head`'s, whose 6 KB of deltas and
+2 KB arena do not.
 
 ## Fixed-point deltas
 
@@ -93,33 +107,34 @@ rounded to nearest), and the target needs no floating point. The example trains 
 the same shots at the rate chosen for float. Accuracy at 10 shots per class, float against q12.20,
 on the shifted and the original test sets:
 
-| Scenario | `head` | `bias` | `bias_head` | `sparse` | `last_two` |
-|---|---|---|---|---|---|
-| photometric, shifted | 90.5 / 90.3 | 91.7 / 91.6 | 90.8 / 90.7 | 90.9 / 91.1 | 90.9 / 91.1 |
-| photometric, original | 93.2 / 93.2 | 94.9 / 95.0 | 93.3 / 93.5 | 93.3 / 93.7 | 92.8 / 92.9 |
-| moved, shifted | 67.1 / 68.2 | 51.9 / 52.2 | 77.8 / 76.9 | 77.2 / 78.0 | 72.0 / 71.8 |
-| moved, original | 42.2 / 40.4 | 81.6 / 81.5 | 53.1 / 53.1 | 52.3 / 52.0 | 66.8 / 67.4 |
+| Scenario | `head` | `bias` | `bias_head` | `sparse` | `last_two` | `all_bias_head` |
+|---|---|---|---|---|---|---|
+| photometric, shifted | 90.5 / 90.3 | 91.7 / 91.6 | 90.8 / 90.7 | 90.9 / 91.1 | 90.9 / 91.1 | 91.6 / 91.3 |
+| photometric, original | 93.2 / 93.2 | 94.9 / 95.0 | 93.3 / 93.5 | 93.3 / 93.7 | 92.8 / 92.9 | 93.3 / 93.3 |
+| moved, shifted | 67.1 / 68.2 | 51.9 / 52.2 | 77.8 / 76.9 | 77.2 / 78.0 | 72.0 / 71.8 | 79.1 / 79.1 |
+| moved, original | 42.2 / 40.4 | 81.6 / 81.5 | 53.1 / 53.1 | 52.3 / 52.0 | 66.8 / 67.4 | 49.5 / 49.7 |
 
 Every pair is within 1.8 points, inside the spread between draws. On the boards (`VALUE=q`), with
 every board model matching the host's:
 
 | Method | F411 -O3 backward, float / q12.20 | L031 -O2 backward, float / q12.20 |
 |---|---|---|
-| `head` | 122,029 / 99,132 | 2,560,338 / 757,503 (3.4x) |
-| `bias` | 69,762 / 53,813 | 1,655,026 / 400,755 (4.1x) |
-| `bias_head` | 194,492 / 163,382 | 4,210,603 / 1,171,650 (3.6x) |
-| `sparse` | 200,351 / 159,537 | 4,370,534 / 1,215,168 (3.6x) |
-| `last_two` | 189,544 / 145,952 | 4,105,287 / 1,167,620 (3.5x) |
+| `head` | 125,708 / 99,135 | 2,553,297 / 757,503 (3.4x) |
+| `bias` | 69,851 / 53,526 | 1,654,986 / 400,755 (4.1x) |
+| `bias_head` | 194,452 / 163,581 | 4,210,514 / 1,171,650 (3.6x) |
+| `sparse` | 200,352 / 159,534 | 4,370,444 / 1,215,168 (3.6x) |
+| `last_two` | 192,889 / 145,939 | 4,105,902 / 1,167,620 (3.5x) |
+| `all_bias_head` | 304,138 / 245,418 | does not fit |
 
 On the Cortex-M0+ a training step falls from 3.1 to 6.5 inferences to 1.5 to 2.5 (`bias`: 24.7 ms
 forward and 12.5 ms backward at 32 MHz), and the images fit its flash at `-O3` as well. On the
-Cortex-M4, which has an FPU, fixed point is still 16 to 23% faster.
+Cortex-M4, which has an FPU, fixed point is still 16 to 24% faster.
 
 ## Build and run
 
 ```bash
 make release
-make run          # about 105 s; writes output/int8_on_device_training*.csv
+make run          # about 2 minutes; writes output/int8_on_device_training*.csv
 make plot         # needs matplotlib in a venv
 make regenerate   # rebuild the model headers (Python with numpy and onnx, in a venv)
 ```
