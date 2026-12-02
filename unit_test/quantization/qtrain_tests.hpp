@@ -188,6 +188,69 @@ BOOST_AUTO_TEST_CASE(qtrain_conv_matches_autograd)
 
 namespace qtrain_test
 {
+    // updateWeights with entries at and past the channel count appended to
+    // the channel list must leave the weights as the in-range list alone
+    // does, and must not write past them: the guard bytes after the weights
+    // stay put. The scales are sized to the channel count, so a read past
+    // them is an out-of-bounds read under ASan.
+    template<typename Backward>
+    void runOutOfRangeChannels(const qtrain_golden::Case& golden)
+    {
+        const std::size_t guard = 64;
+        const int8_t sentinel = 0x5A;
+        Scales<double> scales(golden.inputScale, golden.weightScales, golden.channelsOut);
+        std::vector<uint16_t> inRange;
+        if (golden.channels != nullptr)
+        {
+            inRange.assign(golden.channels, golden.channels + golden.channelCount);
+        }
+        else
+        {
+            for (std::size_t c = 0; c < golden.channelsOut; ++c)
+            {
+                inRange.push_back(static_cast<uint16_t>(c));
+            }
+        }
+        std::vector<uint16_t> withExtra(inRange);
+        withExtra.insert(withExtra.begin() + 1, static_cast<uint16_t>(golden.channelsOut));
+        withExtra.push_back(static_cast<uint16_t>(golden.channelsOut + 7));
+        withExtra.push_back(static_cast<uint16_t>(0xFFFF));
+
+        std::vector<int8_t> expected(golden.weights, golden.weights + golden.weightCount);
+        expected.resize(golden.weightCount + guard, sentinel);
+        std::vector<int8_t> got(expected);
+        const double learningRate = golden.learningRate;
+        Backward::updateWeights(expected.data(), golden.input, golden.inputZeroPoint, scales.view,
+                                golden.outputDeltas, learningRate, inRange.data(), inRange.size());
+        Backward::updateWeights(got.data(), golden.input, golden.inputZeroPoint, scales.view,
+                                golden.outputDeltas, learningRate, withExtra.data(), withExtra.size());
+        BOOST_TEST(got == expected);
+        std::size_t guardChanged = 0;
+        for (std::size_t k = golden.weightCount; k < got.size(); ++k)
+        {
+            guardChanged += (got[k] != sentinel) ? 1u : 0u;
+        }
+        BOOST_TEST(guardChanged == 0u);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(qtrain_out_of_range_channels_are_skipped)
+{
+    using namespace qtrain_golden;
+    qtrain_test::runOutOfRangeChannels<::tinymind::QPointwiseBackward<double, dense::Pixels, dense::InChannels,
+                                                                     dense::OutChannels> >(dense::kCase);
+    namespace s = depthwise_strided;
+    qtrain_test::runOutOfRangeChannels<::tinymind::QDepthwiseBackward<double, s::H, s::W, s::Channels, s::KH, s::KW,
+                                                                     s::StrideH, s::StrideW, s::PadTop, s::PadBottom,
+                                                                     s::PadLeft, s::PadRight> >(s::kCase);
+    namespace b = conv_strided;
+    typedef ::tinymind::QConv2D<int8_t, int8_t, int32_t, int8_t, b::H, b::W, b::InChannels, b::KH, b::KW, b::StrideH,
+                                b::StrideW, b::Filters, b::PadTop, b::PadBottom, b::PadLeft, b::PadRight> StridedLayer;
+    qtrain_test::runOutOfRangeChannels<::tinymind::QBackward<StridedLayer, double> >(b::kCase);
+}
+
+namespace qtrain_test
+{
     template<typename Backward>
     void runMaxPool(const qtrain_golden::PoolCase& golden)
     {

@@ -244,6 +244,16 @@ namespace tinymind {
             }
         };
 
+        // g++ 15 at -O3 reports the tail loop below as writing past a
+        // caller's n-byte buffer (-Wstringop-overflow) once decodeRun is
+        // inlined; every write is bounded by i < n or i + 8 <= n. A rewrite
+        // that hides the bound from the warning changes the Cortex-M code
+        // of this loop, so the warning is turned off here instead (GCC 7
+        // and later; older GCC does not know the option).
+#if defined(__GNUC__) && !defined(__clang__) && (__GNUC__ >= 7)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wstringop-overflow"
+#endif
         /**
          * Decode n consecutive elements from one table: one index at a time
          * up to a byte boundary, then eight at a time, then the rest.
@@ -266,6 +276,9 @@ namespace tinymind {
                 out[i] = table[reader.next()];
             }
         }
+#if defined(__GNUC__) && !defined(__clang__) && (__GNUC__ >= 7)
+#pragma GCC diagnostic pop
+#endif
 
         template<bool Flag>
         struct PaletteTag
