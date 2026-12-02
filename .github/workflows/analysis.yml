@@ -581,6 +581,32 @@ jobs:
           BOOST_HOME: /usr
         run: make check-cxx14
 
+  gcc-opt:
+    name: g++ optimized builds (-O2, -O3)
+    runs-on: ubuntu-latest
+    needs: changes
+    # Every Boost suite, the embedded corners and every example built with
+    # g++ -Werror at -O2 and -O3. GCC's flow-sensitive warnings
+    # (-Wmaybe-uninitialized, -Wstringop-overflow) appear only in optimized
+    # builds, and no other job builds the suites optimized with g++; g++ 15
+    # false positives in four quantization headers broke users' -Werror
+    # builds before any job here saw them.
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        if: needs.changes.outputs.code == 'true'
+      - name: Install Boost
+        if: needs.changes.outputs.code == 'true'
+        uses: ./.github/actions/apt-install
+        with:
+          packages: libboost-dev libboost-test-dev
+      - name: Build at -O2 and -O3 with -Werror
+        if: needs.changes.outputs.code == 'true'
+        env:
+          BOOST_HOME: /usr
+        run: |
+          g++ --version | head -1
+          make check-gcc-opt
+
   msan:
     name: MSan (uninitialized reads)
     runs-on: ubuntu-latest

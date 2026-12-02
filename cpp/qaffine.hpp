@@ -742,6 +742,18 @@ namespace tinymind {
             return static_cast<uint64_t>(taps) * x * w;
         }
 
+        // g++ 15 at -O2 and above reports the FastRequantizer64 fields below as
+        // maybe used uninitialized once a kernel's fast path is inlined. A
+        // kernel declares one, calls init(), and calls apply() only after
+        // init() returned true, which sets every field. Initializing the
+        // fields of the fast-path structs in qadd.hpp and qaffine.hpp
+        // instead added 444 bytes (Cortex-M4) and 568 bytes (Cortex-M0+) to
+        // examples/onnx_digits_int8's int8 and 16x8 models at -O2, so the
+        // warning is turned off over these definitions.
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
+#endif
         /**
          * A Requantizer<int64_t, Dst> (the 16x8 layers) decoded once for a
          * kernel's inner loop, for an accumulator that provably fits int32.
@@ -853,6 +865,9 @@ namespace tinymind {
                 return static_cast<DstStorageType>(v);
             }
         };
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 
         /**
          * The fast requantizer a kernel's output loop uses for an

@@ -362,7 +362,8 @@ namespace tinymind {
         /**
          * One SGD step on the weights of the listed output channels, or of
          * every channel when channels is nullptr (channelCount is then
-         * ignored). input is the layer's int8 input from the forward pass,
+         * ignored). An entry at or past OutChannels names no channel and is
+         * skipped. input is the layer's int8 input from the forward pass,
          * [Pixels][InChannels].
          */
         static void updateWeights(int8_t* weights, const int8_t* input, const int8_t inputZeroPoint,
@@ -374,6 +375,10 @@ namespace tinymind {
             for (std::size_t k = 0; k < count; ++k)
             {
                 const std::size_t o = (channels != nullptr) ? static_cast<std::size_t>(channels[k]) : k;
+                if (o >= OutChannels)
+                {
+                    continue;
+                }
                 const ValueType factor = scales.inputScale * scales.inverseWeightScales[o];
                 int8_t* const row = weights + o * InChannels;
                 for (std::size_t i = 0; i < InChannels; ++i)
@@ -483,7 +488,8 @@ namespace tinymind {
 
         /**
          * One SGD step on the taps of the listed channels, or of every channel
-         * when channels is nullptr. input is the layer's int8 input from the
+         * when channels is nullptr. An entry at or past Channels names no
+         * channel and is skipped. input is the layer's int8 input from the
          * forward pass, [H][W][Channels]; a padded tap sees x = 0.
          */
         static void updateWeights(int8_t* weights, const int8_t* input, const int8_t inputZeroPoint,
@@ -495,6 +501,10 @@ namespace tinymind {
             for (std::size_t k = 0; k < count; ++k)
             {
                 const std::size_t c = (channels != nullptr) ? static_cast<std::size_t>(channels[k]) : k;
+                if (c >= Channels)
+                {
+                    continue;
+                }
                 const ValueType factor = scales.inputScale * scales.inverseWeightScales[c];
                 int8_t* const taps = weights + c * KH * KW;
                 for (std::size_t kh = 0; kh < KH; ++kh)
@@ -627,8 +637,9 @@ namespace tinymind {
 
         /**
          * One SGD step on the weights of the listed filters, or of every
-         * filter when channels is nullptr. input is the layer's int8 input
-         * from the forward pass; a padded tap sees x = 0.
+         * filter when channels is nullptr. An entry at or past Filters names
+         * no filter and is skipped. input is the layer's int8 input from the
+         * forward pass; a padded tap sees x = 0.
          */
         static void updateWeights(int8_t* weights, const int8_t* input, const int8_t inputZeroPoint,
                                   const QTrainScales<ValueType>& scales, const ValueType* outputDeltas,
@@ -639,6 +650,10 @@ namespace tinymind {
             for (std::size_t k = 0; k < count; ++k)
             {
                 const std::size_t f = (channels != nullptr) ? static_cast<std::size_t>(channels[k]) : k;
+                if (f >= Filters)
+                {
+                    continue;
+                }
                 const ValueType factor = scales.inputScale * scales.inverseWeightScales[f];
                 for (std::size_t kh = 0; kh < KH; ++kh)
                 {

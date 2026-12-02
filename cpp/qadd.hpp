@@ -61,6 +61,18 @@ namespace tinymind {
 
     namespace detail {
 
+        // g++ 15 at -O2 and above reports the FastAddInput fields below as
+        // maybe used uninitialized once a kernel's fast path is inlined. A
+        // kernel declares one, calls init(), and calls apply() only after
+        // init() returned true, which sets every field. Initializing the
+        // fields of the fast-path structs in qadd.hpp and qaffine.hpp
+        // instead added 444 bytes (Cortex-M4) and 568 bytes (Cortex-M0+) to
+        // examples/onnx_digits_int8's int8 and 16x8 models at -O2, so the
+        // warning is turned off over these definitions.
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
+#endif
         /**
          * One QAdd input's rescaling, decoded once per forward() for the
          * common case, as a single 64-bit rounding:
@@ -294,6 +306,9 @@ namespace tinymind {
                 return static_cast<int32_t>(static_cast<uint32_t>(q) << leftShift);
             }
         };
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 
         /**
          * QAdd's wide loop for TFLite's int16 ADD: one input exactly halved

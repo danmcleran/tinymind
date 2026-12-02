@@ -713,6 +713,29 @@ check-cxx14 :
 	done; \
 	echo "check-cxx14: headers, embedded corners, Boost suites and $$n examples build (and the suites pass) at $(CXX14_CC)"
 
+# g++ at -O2 and -O3 with -Werror: every Boost suite, the embedded gate
+# corners and every example, built only. GCC's flow-sensitive warnings
+# (-Wmaybe-uninitialized, -Wstringop-overflow) run in its optimizer passes and
+# depend on what gets inlined, so they appear only in an optimized build, and
+# no other gate builds the suites optimized with g++: they build at the
+# default -O0, the sanitizer jobs at -O1, and only the examples' release
+# targets at -O3. g++ 15 reported false positives in qaffine.hpp, qadd.hpp,
+# qdepthwiseconv2d.hpp and qpalette.hpp at these levels that a user's -Werror
+# build of a 16x8 or palettized model hit first. Building is the point here;
+# the suites run at -O0 in make check.
+GCC_OPT_LEVELS ?= -O2 -O3
+GCC_OPT_DIRS   ?= $(CLANG_SUITES) unit_test/embedded
+
+check-gcc-opt :
+	@for o in $(GCC_OPT_LEVELS); do \
+		for d in $(GCC_OPT_DIRS) $$(find examples -mindepth 2 -name Makefile -exec dirname {} \; | sort); do \
+			echo "=== check-gcc-opt $$o: $$d ==="; \
+			( cd $$d && $(MAKE) clean >/dev/null 2>&1 && $(MAKE) CC="g++ $$o" >/dev/null ) \
+			  || { echo "CHECK-GCC-OPT FAIL: $$d at $$o"; exit 1; }; \
+		done; \
+	done
+	@echo "check-gcc-opt: every suite, the embedded corners and every example build with g++ -Werror at $(GCC_OPT_LEVELS)"
+
 # MemorySanitizer over the embedded smoke corners.
 #
 # MSan closes a gap ASan and UBSan structurally cannot: reads of uninitialized
@@ -843,13 +866,13 @@ analyze : misra tidy cppcheck header-selfcheck warnings-strict
 # push. The default set covers the gates the ubuntu-26.04 move broke (GCC 15,
 # cppcheck 2.19) plus the second-toolchain and language-floor builds; pass
 # CI_IMAGE_RUN to run something else, e.g. `make check-ci-image CI_IMAGE_RUN='make tidy'`.
-CI_IMAGE_RUN ?= make check cppcheck header-selfcheck check-cxx14 check-clang && \
+CI_IMAGE_RUN ?= make check cppcheck header-selfcheck check-cxx14 check-clang check-gcc-opt && \
                 make -C fuzz agree FUZZ_CXX=clang++
 check-ci-image :
 	tools/ci-image.sh bash -c '$(CI_IMAGE_RUN)'
 
 .PHONY : check-ci-image
-.PHONY : sanitize cppcheck misra tidy analyze coverage-check header-selfcheck warnings-strict check-cxx14 \
+.PHONY : sanitize cppcheck misra tidy analyze coverage-check header-selfcheck warnings-strict check-cxx14 check-gcc-opt \
          check-clang check-clang-avx2 check-clang-integration check-clang-examples \
          check-msan check-msan-libcxx oracle-soak \
          check-simd-arm check-simd-arm-neon check-simd-arm-dotprod check-simd-arm-clang check-simd-arm-sve check-simd-arm-sve-native
