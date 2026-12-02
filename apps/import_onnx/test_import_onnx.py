@@ -2272,7 +2272,8 @@ def _nhwc(t):
 
 def train_reference(layers, plan, q_input, acts, deltas, rate):
     """The trained parameters after one SGD step, from PyTorch's autograd on
-    the dequantized chain: each tensor takes its int8 value from the C++
+    the dequantized model, over every layer backward() runs: each tensor
+    takes its int8 value from the C++
     forward pass (acts), and gradients pass a clamp only where its output is
     not on the clamp (the straight-through estimator qtrain.hpp uses).
     Returns ({layer: (biases, weights or None)}, near_tie)."""
@@ -2281,7 +2282,7 @@ def train_reference(layers, plan, q_input, acts, deltas, rate):
 
     def real(j):
         if j < 0:
-            reader = layers[plan.first]
+            reader = next(l for l in layers if -1 in l.sources)
             return torch.tensor(reader.input_scale * (q_input.astype(np.float64) - reader.input_zp), dtype=dt)
         return torch.tensor(layers[j].output_scale * (acts[j].astype(np.float64) - layers[j].output_zp), dtype=dt)
 
@@ -2296,10 +2297,12 @@ def train_reference(layers, plan, q_input, acts, deltas, rate):
         return v + (z - z.detach()) * m
 
     leaves = {}
-    x = real(layers[plan.first].sources[0])
-    for i in range(plan.first, plan.logits + 1):
+    tensors = {}
+    for i in sorted(plan.path):
         layer = layers[i]
         g = layer.geometry
+        # A tensor off the path is a constant at its int8 value.
+        x = tensors[layer.sources[0]] if layer.sources[0] in tensors else real(layer.sources[0])
         if layer.op_type in ("Dense", "Conv", "DepthwiseConv", "AveragePool"):
             sw = np.array(layer.weight_scales, dtype=np.float64)
             channels = cg._train_channels(layer)
@@ -2332,6 +2335,10 @@ def train_reference(layers, plan, q_input, acts, deltas, rate):
             xp = tf.pad(_nchw(x, H, W, C), pads, value=-1e9)
             z = _nhwc(tf.max_pool2d(xp, (g["KernelHeight"], g["KernelWidth"]), stride=(g["StrideH"], g["StrideW"])))
             x = ste(i, z, mask=False)
+        elif layer.op_type == "Add":
+            b_in = layer.sources[1]
+            z = x + (tensors[b_in] if b_in in tensors else real(b_in))
+            x = ste(i, z)
         else:
             H, W, C = g["InputHeight"], g["InputWidth"], g["InputChannels"]
             if layer.op_type == "Mean":
@@ -2342,7 +2349,8 @@ def train_reference(layers, plan, q_input, acts, deltas, rate):
                 ones = tf.pad(torch.ones(1, C, H, W, dtype=dt), pads)
                 z = _nhwc(tf.avg_pool2d(tf.pad(_nchw(x, H, W, C), pads), k, st) / tf.avg_pool2d(ones, k, st))
             x = ste(i, z)
-    loss = -(x * torch.tensor(deltas, dtype=dt)).sum()
+        tensors[i] = x
+    loss = -(tensors[plan.logits] * torch.tensor(deltas, dtype=dt)).sum()
     loss.backward()
     expected = {}
     tie = False
@@ -2364,6 +2372,32 @@ def train_reference(layers, plan, q_input, acts, deltas, rate):
             new_w = new_w.reshape(-1)
         expected[i] = (new_b, new_w)
     return expected, tie
+
+
+def check_delta_plan(test, layers, sizes, train):
+    """No two tensors' deltas share bytes while both are live. Lifetimes are
+    re-derived here from the path: a tensor's deltas are live from the first
+    of its readers to run (backward() runs the path in reverse) until the
+    layer that wrote it has run; the logits' from before the first step."""
+    step = {i: k for k, i in enumerate(train.path)}
+    live = {}
+    for j in train.delta_offsets:
+        readers = [step[i] for i in train.path if j in layers[i].sources]
+        live[j] = (-1 if j == train.logits else min(readers), step[j])
+    test.assertEqual(train.delta_offsets[train.logits], 0)
+    # No plan is smaller than the bytes live at the busiest step; a chain's
+    # plan must reach it.
+    bound = max(sum(sizes[j] for j in live if live[j][0] <= t <= live[j][1]) for t in range(-1, len(train.path)))
+    test.assertGreaterEqual(train.delta_size, bound)
+    if not any(layers[i].op_type == "Add" for i in train.path):
+        test.assertEqual(train.delta_size, bound)
+    for a in live:
+        test.assertLessEqual(train.delta_offsets[a] + sizes[a], train.delta_size)
+        for b in live:
+            if a < b and live[a][0] <= live[b][1] and live[b][0] <= live[a][1]:
+                lo_a, lo_b = train.delta_offsets[a], train.delta_offsets[b]
+                test.assertTrue(lo_a + sizes[a] <= lo_b or lo_b + sizes[b] <= lo_a,
+                                f"deltas of {layers[a].name} and {layers[b].name} overlap while both are live")
 
 
 def near_half(units):
@@ -2483,6 +2517,7 @@ class TrainableModels(unittest.TestCase):
                 owner = next(b for b in gen.plan.buffers if j in b.layers)
                 self.assertEqual(owner.last, end, f"{layers[j].name}: kept tensor dies before backward()")
         self.assertIn(layers[gen.train.first].sources[0], set(gen.train.keep) | {-1})
+        check_delta_plan(self, layers, gen.sizes, gen.train)
         self.assertIsNone(simulate_plan(layers, gen.sizes, gen.plan))
         plain, _ = compile_model(layers, self.workdir, tag + "_plain")
         inputs = nhwc_inputs(input_shape, layers[0], n=6, seed=11)
@@ -2600,6 +2635,44 @@ class TrainableModels(unittest.TestCase):
         shape = (1,) + tuple(layers[0].geometry[k] for k in ("InputChannels", "InputHeight", "InputWidth"))
         self.check_layers(layers, "trn_tflite", spec, shape, "TFLite digits (Conv, MEAN, Dense)")
 
+    def test_residual_add(self):
+        # The residual block's input (the max pool) feeds both the depthwise
+        # branch and the Add, so its deltas are the sum of two paths, and
+        # the first convolution trains through both.
+        torch.manual_seed(1)
+        path = export_and_quantize(ResNetish(True), GRAPH_INPUT_SHAPE, self.workdir, "QDQ", True, "trn_res_add")
+        layers = ti.parse_onnx_model(path)
+        ops = [l.op_type for l in layers]
+        self.assertIn("Add", ops)
+        spec = {layers[0].name: "bias",
+                next(l.name for l in layers if l.op_type == "DepthwiseConv"): "weights",
+                next(l.name for l in layers if l.op_type == "Conv" and l.geometry["KernelHeight"] == 1): [0, 3],
+                next(l.name for l in layers if l.op_type == "Dense"): "weights"}
+        self.check_layers(layers, "trn_res_add", spec, GRAPH_INPUT_SHAPE, "residual (Add, a tensor read twice)")
+
+    def test_digits_residual(self):
+        # The committed digits model: c1 feeds c2 and the Add around it.
+        model = os.path.join(HERE, "..", "..", "examples", "onnx_digits_int8", "models", "digits_int8.onnx")
+        layers = ti.parse_onnx_model(model)
+        spec = {"c1_Conv": "bias", "c2_Conv": [1, 5], "dw_Conv": "bias", "fc_Gemm": "weights"}
+        self.check_layers(layers, "trn_digits_res", spec, (1, 1, 8, 8), "digits through its residual Add")
+
+    def test_delta_plan_is_tight(self):
+        # On the digits model's last block, greedy-by-size from the bottom
+        # needs 394 values (the pointwise layer's 256 land above the
+        # logits' 10); its deltas belong at the top, opposite the depthwise
+        # layer's, which reaches the busiest step's 384.
+        model = os.path.join(HERE, "..", "..", "examples", "onnx_digits_int8", "models", "digits_int8.onnx")
+        layers = ti.parse_onnx_model(model)
+        with tempfile.TemporaryDirectory() as d:
+            for spec in ({"dw_Conv": "bias", "pw_Conv": "bias", "fc_Gemm": "bias"},
+                         {"c1_Conv": "bias", "c2_Conv": "bias", "fc_Gemm": "weights"}):
+                ti.emit_weights_header(os.path.join(d, "w.hpp"), "m", layers)
+                gen = cg.emit_model_header(os.path.join(d, "m.hpp"), "m", layers, "w.hpp", trainable=spec)
+                check_delta_plan(self, layers, gen.sizes, gen.train)
+                if "dw_Conv" in spec:
+                    self.assertEqual(gen.train.delta_size, 384)
+
     def check_fixed_point(self, layers, tag, spec, input_shape):
         """A q12.20 model's step against autograd's on the same int8 forward
         pass and the same deltas: only the fixed-point rounding of the deltas
@@ -2695,14 +2768,16 @@ class TrainableModels(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             def gen(layers, **kw):
                 cg.emit_model_header(os.path.join(d, "m.hpp"), "net", layers, "w.hpp", **kw)
-            pre_add = next(l.name for l in res if l.op_type == "DepthwiseConv")
-            with self.assertRaisesRegex(ValueError, "cannot pass deltas through Add"):
-                gen(res, trainable={pre_add: "bias"})
             branched = copy.deepcopy(chain)
             pw = next(i for i, l in enumerate(branched) if l.op_type == "Conv" and l.geometry["KernelHeight"] == 1)
             branched[pw].sources = [pw - 2]
-            with self.assertRaisesRegex(ValueError, "chain"):
+            with self.assertRaisesRegex(ValueError, "does not feed the logits"):
                 gen(branched, trainable={branched[pw - 1].name: "bias"})
+            add = next(i for i, l in enumerate(res) if l.op_type == "Add")
+            constant = copy.deepcopy(res)
+            constant[add].weight = np.zeros(4, dtype=np.int8)
+            with self.assertRaisesRegex(ValueError, "constant operand"):
+                gen(constant, trainable={res[0].name: "bias"})
             with self.assertRaisesRegex(ValueError, "no layer named"):
                 gen(chain, trainable={"nope": "bias"})
             with self.assertRaisesRegex(ValueError, "channels must be in"):

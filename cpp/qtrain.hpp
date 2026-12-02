@@ -79,6 +79,10 @@
  * Order within a layer: compute the input deltas before updating the weights
  * (they use the old weights), then update the biases and weights.
  *
+ * Every inputDeltas() overwrites its input's deltas, or with accumulate set
+ * adds to them: a tensor that feeds several layers (a residual block's
+ * input) takes the sum of their deltas.
+ *
  * The layers covered are QDense, QPointwiseConv2D and
  * QPointwiseConv2DPerChannel (QPointwiseBackward: dense is one pixel),
  * QConv2D and QConv2DPerChannel (QConv2DBackward), and QDepthwiseConv2D with
@@ -306,13 +310,13 @@ namespace tinymind {
          * is [Pixels][InChannels] and is overwritten.
          */
         static void inputDeltas(const int8_t* weights, const QTrainScales<ValueType>& scales,
-                                const ValueType* outputDeltas, ValueType* inputDeltas)
+                                const ValueType* outputDeltas, ValueType* inputDeltas, const bool accumulate = false)
         {
             const ValueType zero = detail::QTrainValue<ValueType>::zero();
             for (std::size_t p = 0; p < Pixels; ++p)
             {
                 ValueType* const in = inputDeltas + p * InChannels;
-                for (std::size_t i = 0; i < InChannels; ++i)
+                for (std::size_t i = 0; (i < InChannels) && !accumulate; ++i)
                 {
                     in[i] = zero;
                 }
@@ -410,10 +414,10 @@ namespace tinymind {
          * tap has no input and takes no delta. inputDeltas is overwritten.
          */
         static void inputDeltas(const int8_t* weights, const QTrainScales<ValueType>& scales,
-                                const ValueType* outputDeltas, ValueType* inputDeltas)
+                                const ValueType* outputDeltas, ValueType* inputDeltas, const bool accumulate = false)
         {
             const ValueType zero = detail::QTrainValue<ValueType>::zero();
-            for (std::size_t k = 0; k < H * W * Channels; ++k)
+            for (std::size_t k = 0; (k < H * W * Channels) && !accumulate; ++k)
             {
                 inputDeltas[k] = zero;
             }
@@ -551,10 +555,10 @@ namespace tinymind {
          * W_q[f][kh][kw][i]. inputDeltas is overwritten.
          */
         static void inputDeltas(const int8_t* weights, const QTrainScales<ValueType>& scales,
-                                const ValueType* outputDeltas, ValueType* inputDeltas)
+                                const ValueType* outputDeltas, ValueType* inputDeltas, const bool accumulate = false)
         {
             const ValueType zero = detail::QTrainValue<ValueType>::zero();
-            for (std::size_t k = 0; k < H * W * InChannels; ++k)
+            for (std::size_t k = 0; (k < H * W * InChannels) && !accumulate; ++k)
             {
                 inputDeltas[k] = zero;
             }
@@ -692,9 +696,9 @@ namespace tinymind {
         static constexpr std::size_t OutputWidth = (W + PadLeft + PadRight - KW) / StrideW + 1;
 
         static void inputDeltas(const int8_t* input, const int8_t* output, const ValueType* outputDeltas,
-                                ValueType* inputDeltas)
+                                ValueType* inputDeltas, const bool accumulate = false)
         {
-            for (std::size_t k = 0; k < H * W * Channels; ++k)
+            for (std::size_t k = 0; (k < H * W * Channels) && !accumulate; ++k)
             {
                 inputDeltas[k] = detail::QTrainValue<ValueType>::zero();
             }
@@ -745,9 +749,9 @@ namespace tinymind {
         static constexpr std::size_t OutputHeight = (H + PadTop + PadBottom - KH) / StrideH + 1;
         static constexpr std::size_t OutputWidth = (W + PadLeft + PadRight - KW) / StrideW + 1;
 
-        static void inputDeltas(const ValueType* outputDeltas, ValueType* inputDeltas)
+        static void inputDeltas(const ValueType* outputDeltas, ValueType* inputDeltas, const bool accumulate = false)
         {
-            for (std::size_t k = 0; k < H * W * Channels; ++k)
+            for (std::size_t k = 0; (k < H * W * Channels) && !accumulate; ++k)
             {
                 inputDeltas[k] = detail::QTrainValue<ValueType>::zero();
             }

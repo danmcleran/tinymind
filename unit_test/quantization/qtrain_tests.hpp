@@ -105,6 +105,19 @@ namespace qtrain_test
         }
         BOOST_TEST(inputMismatches == 0u);
 
+        // A second call with accumulate adds the same deltas again.
+        Backward::inputDeltas(golden.weights, scales.view, deltas.data(), inputDeltas.data(), true);
+        std::size_t doubledMismatches = 0;
+        for (std::size_t k = 0; k < golden.inputSize; ++k)
+        {
+            const double expected = 2.0 * golden.expectedInputDeltas[k];
+            if (std::fabs(static_cast<double>(inputDeltas[k]) - expected) > 2.0 * tolerance * (1.0 + std::fabs(expected)))
+            {
+                ++doubledMismatches;
+            }
+        }
+        BOOST_TEST(doubledMismatches == 0u);
+
         int worstWeight = 0;
         std::size_t changed = 0;
         for (std::size_t k = 0; k < golden.weightCount; ++k)
@@ -186,6 +199,12 @@ namespace qtrain_test
             mismatches += (std::fabs(inputDeltas[k] - golden.expectedInputDeltas[k]) > 1e-12) ? 1u : 0u;
         }
         BOOST_TEST(mismatches == 0u);
+        Backward::inputDeltas(golden.input, golden.output, golden.outputDeltas, inputDeltas.data(), true);
+        for (std::size_t k = 0; k < golden.inputSize; ++k)
+        {
+            mismatches += (std::fabs(inputDeltas[k] - 2.0 * golden.expectedInputDeltas[k]) > 1e-12) ? 1u : 0u;
+        }
+        BOOST_TEST(mismatches == 0u);
     }
 
     template<typename Backward>
@@ -197,6 +216,12 @@ namespace qtrain_test
         for (std::size_t k = 0; k < golden.inputSize; ++k)
         {
             mismatches += (std::fabs(inputDeltas[k] - golden.expectedInputDeltas[k]) > 1e-12) ? 1u : 0u;
+        }
+        BOOST_TEST(mismatches == 0u);
+        Backward::inputDeltas(golden.outputDeltas, inputDeltas.data(), true);
+        for (std::size_t k = 0; k < golden.inputSize; ++k)
+        {
+            mismatches += (std::fabs(inputDeltas[k] - 2.0 * golden.expectedInputDeltas[k]) > 1e-12) ? 1u : 0u;
         }
         BOOST_TEST(mismatches == 0u);
     }

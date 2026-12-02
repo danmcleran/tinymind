@@ -35,9 +35,9 @@ Writes, next to this script:
                       (QValue<12, 20>), in namespace adapt::<method>_q:
                       no floating point at all on the target
 
-The trunk (two convolutions, the residual Add and the max pool) stays frozen
-in every method: the generated backward() cannot pass deltas through the Add,
-and the methods train only the layers after it:
+The first five methods leave the trunk (two convolutions, the residual Add and
+the max pool) frozen and train only the layers after it; the last trains
+through it:
 
   head       the dense layer's weights and biases (head-only fine-tuning)
   bias       the biases of the depthwise, pointwise and dense layers
@@ -46,6 +46,9 @@ and the methods train only the layers after it:
   sparse     the depthwise and pointwise biases, 4 of the pointwise layer's
              16 output channels, and the dense layer (a sparse update)
   last_two   every pointwise and dense weight and bias
+  all_bias_head
+             every layer's biases, the two convolutions and their residual
+             Add included, and the dense weights
 """
 
 import os
@@ -67,6 +70,8 @@ METHODS = {
     "bias_head": {"dw_Conv": "bias", "pw_Conv": "bias", "fc_Gemm": "weights"},
     "sparse": {"dw_Conv": "bias", "pw_Conv": SPARSE_CHANNELS, "fc_Gemm": "weights"},
     "last_two": {"pw_Conv": "weights", "fc_Gemm": "weights"},
+    "all_bias_head": {"c1_Conv": "bias", "c2_Conv": "bias", "dw_Conv": "bias", "pw_Conv": "bias",
+                      "fc_Gemm": "weights"},
 }
 
 

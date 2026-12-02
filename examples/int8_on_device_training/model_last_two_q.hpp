@@ -310,8 +310,7 @@ namespace last_two_q {
      * logits' deltas, -dL/dz in real units (crossEntropyDeltas() writes them for a
      * softmax model). Run it after forward() with the same params, input, output and
      * arena, left as forward() left them. deltas is kModelDeltaSize elements of
-     * scratch and is overwritten: each layer's deltas sit at one end of it and its
-     * input's at the other.
+     * scratch and is overwritten.
      */
     inline void backward(ModelTrainable& params, const int8_t* input, const int8_t* output, int8_t* arena,
                          ModelTrainValue* deltas, const ModelTrainValue learningRate)
@@ -321,12 +320,12 @@ namespace last_two_q {
         (void)output;
         (void)arena;
         (void)learningRate;
-        // [6] Dense fc_Gemm
+        // [6] Dense fc_Gemm <- pw_Conv
         tinymind::qMaskClampedDeltas<int8_t, ModelTrainValue>(output, -128, 127, 10, deltas);
-        tinymind::QBackward<model_detail::fc_Gemm_type, ModelTrainValue>::inputDeltas(params.fc_Gemm_weights, model_detail::fc_Gemm_train_scales, deltas, (deltas + 10));
+        tinymind::QBackward<model_detail::fc_Gemm_type, ModelTrainValue>::inputDeltas(params.fc_Gemm_weights, model_detail::fc_Gemm_train_scales, deltas, (deltas + 10), false);
         tinymind::QBackward<model_detail::fc_Gemm_type, ModelTrainValue>::updateBiases(params.fc_Gemm_biases, model_detail::fc_Gemm_train_scales, deltas, learningRate);
         tinymind::QBackward<model_detail::fc_Gemm_type, ModelTrainValue>::updateWeights(params.fc_Gemm_weights, (arena + 0), -128, model_detail::fc_Gemm_train_scales, deltas, learningRate, nullptr, 0);
-        // [5] Conv pw_Conv
+        // [5] Conv pw_Conv <- dw_Conv
         tinymind::qMaskClampedDeltas<int8_t, ModelTrainValue>((arena + 0), -128, 127, 256, (deltas + 10));
         tinymind::QBackward<model_detail::pw_Conv_type, ModelTrainValue>::updateBiases(params.pw_Conv_biases, model_detail::pw_Conv_train_scales, (deltas + 10), learningRate);
         tinymind::QBackward<model_detail::pw_Conv_type, ModelTrainValue>::updateWeights(params.pw_Conv_weights, (arena + 256), -128, model_detail::pw_Conv_train_scales, (deltas + 10), learningRate, nullptr, 0);

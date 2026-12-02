@@ -2,7 +2,7 @@ img=train board=l031 level=O2 dsp=0 compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 
 size   25188	      0	   5696	  30884	   78a4	build/l031/O2_last_two/train.elf
 # begin bench
 work=train_last_two_forward med=788947 min=788827 max=789018 stack=1644 match=1 
-work=train_last_two_backward med=4105287 min=3528829 max=4397186 stack=1644 match=1 
+work=train_last_two_backward med=4105902 min=3528060 max=4398426 stack=1644 match=1 
 trainable=2792 deltas=1064 arena=1024 
 stack_baseline=336 static_ram=5696 
 # end bench

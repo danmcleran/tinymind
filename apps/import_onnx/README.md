@@ -221,16 +221,22 @@ logits' deltas (`-dL/dz` in real units, in the first `kModelLogitSize`
 elements of `kModelDeltaSize` values of scratch; `crossEntropyDeltas(output,
 label, deltas)` writes them for a model that ends in a softmax) and takes
 one SGD step on every trained parameter, passing deltas from the logits
-down to the earliest trained layer through dense, convolution, depthwise,
-pooling (max, average, `MEAN`) and `Relu` records, each reading only the
-layer before it. The tensors `backward()` reads stay live in the arena to
-the end of the model, so the arena can grow. Deltas are
+down every layer on a path from a trained layer to them: dense,
+convolution, depthwise, pooling (max, average, `MEAN`), `Relu` and `Add`
+records (residual blocks included). A tensor several of those layers read
+takes the sum of their deltas, and each tensor's deltas get an offset in
+the scratch from their live range (planned several ways, the smallest
+kept; for a chain it is the bytes live at the busiest step). The tensors
+`backward()` reads stay live in the arena to the end of the model, so the
+arena can grow. Deltas are
 `train_value_type`: `"float"`, `"double"`, or `"qI.F"`, a signed fixed-point `QValue` of 16 or 32 bits
 such as `"q12.20"`, with products rounded to nearest, which needs no floating point on the target (on
 a Cortex-M0+, `backward()` runs 3.4 to 4.1 times faster than with float). Its scale tables are
 compile-time constants in flash; a format that cannot hold a model's inverse scales, or keeps one of
-its scales to fewer than 128 steps, is refused. An `Add`, `Concat`, `Mul` or
-lookup-table activation between the logits and a trained layer is refused,
+its scales to fewer than 128 steps, is refused. A `Concat`, `Mul`,
+lookup-table activation, or broadcast or constant `Add` between the logits
+and a trained layer is refused, as is a trained layer that does not feed
+the logits,
 as are `activation_bits=16`, int4, palettes, `streaming`, `weights_blob`
 and detection models. Training listed channels still keeps the layer's whole
 weight tensor in RAM, since the layer reads it as one array.
@@ -426,8 +432,19 @@ records:
 * Thirty steps on one sample must raise its class's softmax output, and
   every tensor `backward()` reads must stay live to the end of the arena
   plan.
-* Refusals: an `Add` or a branch on the path, unknown layers, out-of-range
-  channels, a lookup-table activation, and the excluded options.
+* Through residual `Add`s: a ResNet-style block whose input feeds both the
+  branch and the `Add`, and the committed digits model with its first
+  convolution feeding the second and the `Add`, train every layer kind
+  around them exactly as autograd does. Writing instead of adding a second
+  reader's deltas, an `Add` that feeds one operand, an unmasked `Add`, or
+  a delta buffer whose lifetime starts at its last reader fails them (the
+  last through a check that re-derives every buffer's lifetime and finds
+  two live buffers sharing bytes), and on the digits model's last block
+  the delta scratch must reach the busiest step's 384 values, which
+  greedy placement from the bottom misses.
+* Refusals: a trained layer that does not feed the logits, a constant
+  `Add` operand, unknown layers, out-of-range channels, a lookup-table
+  activation, and the excluded options.
 * q12.20 deltas, on the chain and the TFLite digits model: one step against
   autograd's on the same forward pass and deltas, every parameter within 2
   units plus 5% of its step (fixed point keeps a delta scaled by a weight

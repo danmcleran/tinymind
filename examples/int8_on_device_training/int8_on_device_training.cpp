@@ -68,6 +68,8 @@
 #include "model_bias_head_q.hpp"
 #include "model_sparse_q.hpp"
 #include "model_last_two_q.hpp"
+#include "model_all_bias_head.hpp"
+#include "model_all_bias_head_q.hpp"
 #include "qbridge.hpp"
 
 namespace
@@ -199,7 +201,12 @@ namespace
         return !digitsOut.empty();
     }
 
-    alignas(adapt::head::kModelArenaAlignment) int8_t arena[adapt::head::kModelArenaSize];
+    // One arena for every model: the largest (training through the residual
+    // Add keeps more activations live for backward()).
+    constexpr std::size_t kArenaSize = (adapt::all_bias_head::kModelArenaSize > adapt::head::kModelArenaSize)
+        ? adapt::all_bias_head::kModelArenaSize
+        : adapt::head::kModelArenaSize;
+    alignas(adapt::head::kModelArenaAlignment) int8_t arena[kArenaSize];
 
     // One method's generated model behind one interface, with float deltas
     // (Method_<method>) or q12.20 ones (Method_<method>_q).
@@ -229,6 +236,7 @@ namespace
         static const char* name() { return LABEL; }                                                             \
         static std::size_t deltaSize() { return adapt::NS::kModelDeltaSize; }                                  \
         static std::size_t trainableBytes() { return adapt::NS::kModelTrainableBytes; }                         \
+        static std::size_t arenaSize() { return adapt::NS::kModelArenaSize; }                                  \
         static void init(Params& p) { adapt::NS::initTrainable(p); }                                            \
         static void forward(const Params& p, const int8_t* in, int8_t* out) { adapt::NS::forward(p, in, out, arena); } \
         static void backward(Params& p, const int8_t* in, const int8_t* out, Value* d, float rate)               \
@@ -246,9 +254,11 @@ namespace
     TINYMIND_EXAMPLE_METHOD(bias_head_q, "bias_head")
     TINYMIND_EXAMPLE_METHOD(sparse_q, "sparse")
     TINYMIND_EXAMPLE_METHOD(last_two_q, "last_two")
+    TINYMIND_EXAMPLE_METHOD(all_bias_head, "all_bias_head")
+    TINYMIND_EXAMPLE_METHOD(all_bias_head_q, "all_bias_head")
 #undef TINYMIND_EXAMPLE_METHOD
 
-    const std::size_t kDeltaCapacity = 512;
+    const std::size_t kDeltaCapacity = 2048;
     float floatDeltas[kClasses];
 
     int argmax(const int8_t* logits)
@@ -427,7 +437,7 @@ namespace
             return;
         }
         std::fprintf(memory, "%s,%zu,%zu,%zu,%zu\n", M::name(), M::trainableBytes(), M::deltaSize() * sizeof(float),
-                     MQ::deltaSize() * sizeof(typename MQ::Value), static_cast<std::size_t>(adapt::head::kModelArenaSize));
+                     MQ::deltaSize() * sizeof(typename MQ::Value), M::arenaSize());
         for (int scenario = 0; scenario < kScenarios; ++scenario)
         {
             for (int shots : kShots)
@@ -509,6 +519,7 @@ int main()
     run<Method_bias_head, Method_bias_head_q>(results, summary, memory);
     run<Method_sparse, Method_sparse_q>(results, summary, memory);
     run<Method_last_two, Method_last_two_q>(results, summary, memory);
+    run<Method_all_bias_head, Method_all_bias_head_q>(results, summary, memory);
 
     std::fclose(results);
     std::fclose(summary);

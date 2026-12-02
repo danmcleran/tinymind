@@ -2,7 +2,7 @@ img=train board=l031 level=O2 dsp=0 compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 
 size   25436	      0	   5600	  31036	   793c	build/l031/O2_bias_head/train.elf
 # begin bench
 work=train_bias_head_forward med=786216 min=786122 max=786287 stack=1644 match=1 
-work=train_bias_head_backward med=4210603 min=3843086 max=4331261 stack=1644 match=1 
+work=train_bias_head_backward med=4210514 min=3843008 max=4331176 stack=1644 match=1 
 trainable=2696 deltas=1536 arena=1024 
 stack_baseline=336 static_ram=5600 
 # end bench

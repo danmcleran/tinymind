@@ -343,7 +343,7 @@ int main(int argc, char* argv[])
     // On-device training: the logits after one step per digit, per method,
     // with float and with q12.20 deltas.
     {
-        static int8_t trainArena[adapt::head::kModelArenaSize];
+        static int8_t trainArena[t1::kTrainArenaSize];
         static float d[t1::kTrainDeltaSize];
         static t1::Train_head_q::Value dq[t1::kTrainDeltaSize];
         static t1::Train_head::Params pHead;
@@ -356,7 +356,9 @@ int main(int argc, char* argv[])
         static t1::Train_bias_head_q::Params qBiasHead;
         static t1::Train_sparse_q::Params qSparse;
         static t1::Train_last_two_q::Params qLastTwo;
-        const uint32_t ht[10] = {t1::hashTraining<t1::Train_head>(pixels, pHead, trainArena, d),
+        static t1::Train_all_bias_head::Params pAll;
+        static t1::Train_all_bias_head_q::Params qAll;
+        const uint32_t ht[12] = {t1::hashTraining<t1::Train_head>(pixels, pHead, trainArena, d),
                                  t1::hashTraining<t1::Train_bias>(pixels, pBias, trainArena, d),
                                  t1::hashTraining<t1::Train_bias_head>(pixels, pBiasHead, trainArena, d),
                                  t1::hashTraining<t1::Train_sparse>(pixels, pSparse, trainArena, d),
@@ -365,10 +367,13 @@ int main(int argc, char* argv[])
                                  t1::hashTraining<t1::Train_bias_q>(pixels, qBias, trainArena, dq),
                                  t1::hashTraining<t1::Train_bias_head_q>(pixels, qBiasHead, trainArena, dq),
                                  t1::hashTraining<t1::Train_sparse_q>(pixels, qSparse, trainArena, dq),
-                                 t1::hashTraining<t1::Train_last_two_q>(pixels, qLastTwo, trainArena, dq)};
-        static const char* const kNames[10] = {"HEAD", "BIAS", "BIAS_HEAD", "SPARSE", "LAST_TWO",
-                                               "HEAD_Q", "BIAS_Q", "BIAS_HEAD_Q", "SPARSE_Q", "LAST_TWO_Q"};
-        for (int k = 0; k < 10; ++k)
+                                 t1::hashTraining<t1::Train_last_two_q>(pixels, qLastTwo, trainArena, dq),
+                                 t1::hashTraining<t1::Train_all_bias_head>(pixels, pAll, trainArena, d),
+                                 t1::hashTraining<t1::Train_all_bias_head_q>(pixels, qAll, trainArena, dq)};
+        static const char* const kNames[12] = {"HEAD", "BIAS", "BIAS_HEAD", "SPARSE", "LAST_TWO",
+                                               "HEAD_Q", "BIAS_Q", "BIAS_HEAD_Q", "SPARSE_Q", "LAST_TWO_Q",
+                                               "ALL_BIAS_HEAD", "ALL_BIAS_HEAD_Q"};
+        for (int k = 0; k < 12; ++k)
         {
             std::fprintf(f, "#define HASH_TRAIN_%s 0x%08Xu\n", kNames[k], ht[k]);
             std::printf("train %s %08X\n", kNames[k], ht[k]);

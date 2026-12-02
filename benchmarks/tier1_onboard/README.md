@@ -165,26 +165,32 @@ and adds the host does not. The F411 runs every method in one image; the L031 on
 
 | Method | F411 -O3 forward | F411 -O3 backward | F411 -O2 backward | L031 -O2 forward | L031 -O2 backward |
 |---|---:|---:|---:|---:|---:|
-| `head` | 471,580 | 122,029 (1.2) | 124,559 | 786,719 | 2,560,338 (80.0) |
-| `bias` | 474,081 | 69,762 (0.7) | 78,466 | 789,093 | 1,655,026 (51.7) |
-| `bias_head` | 471,480 | 194,492 (1.9) | 206,200 | 786,216 | 4,210,603 (131.6) |
-| `sparse` | 471,431 | 200,351 (2.0) | 213,591 | 788,810 | 4,370,534 (136.6) |
-| `last_two` | 471,208 | 189,544 (1.9) | 202,709 | 788,947 | 4,105,287 (128.3) |
+| `head` | 436,604 | 125,708 (1.3) | 121,462 | 786,719 | 2,553,297 (79.8) |
+| `bias` | 440,548 | 69,851 (0.7) | 78,490 | 789,093 | 1,654,986 (51.7) |
+| `bias_head` | 437,359 | 194,452 (1.9) | 206,501 | 786,216 | 4,210,514 (131.6) |
+| `sparse` | 435,673 | 200,352 (2.0) | 213,597 | 788,810 | 4,370,444 (136.6) |
+| `last_two` | 435,776 | 192,889 (1.9) | 202,160 | 788,947 | 4,105,902 (128.3) |
+| `all_bias_head` | 436,728 | 304,138 (3.0) | 344,258 | | |
+
+`all_bias_head` trains through the residual `Add` (every bias and the dense weights): its 1,536 float
+deltas and 2,048-byte arena do not fit the L031, so it runs on the F411 only.
 
 With `VALUE=q` the same methods run with q12.20 fixed-point deltas (`model_<method>_q.hpp`, no floating
 point), and the L031 images fit at -O3 too. `backward()`, float against q12.20:
 
 | Method | F411 -O3 | F411 -O2 | L031 -O3 | L031 -O2 |
 |---|---:|---:|---:|---:|
-| `head` | 122,029 / 99,132 | 124,559 / 102,503 | / 758,098 | 2,560,338 / 757,503 |
-| `bias` | 69,762 / 53,813 | 78,466 / 61,317 | / 372,237 | 1,655,026 / 400,755 |
-| `bias_head` | 194,492 / 163,382 | 206,200 / 163,881 | / 1,140,826 | 4,210,603 / 1,171,650 |
-| `sparse` | 200,351 / 159,537 | 213,591 / 170,081 | / 1,177,852 | 4,370,534 / 1,215,168 |
-| `last_two` | 189,544 / 145,952 | 202,709 / 169,550 | / 1,140,928 | 4,105,287 / 1,167,620 |
+| `head` | 125,708 / 99,135 | 121,462 / 102,559 | / 758,098 | 2,553,297 / 757,503 |
+| `bias` | 69,851 / 53,526 | 78,490 / 61,255 | / 372,237 | 1,654,986 / 400,755 |
+| `bias_head` | 194,452 / 163,581 | 206,501 / 163,926 | / 1,140,826 | 4,210,514 / 1,171,650 |
+| `sparse` | 200,352 / 159,534 | 213,597 / 170,086 | / 1,177,852 | 4,370,444 / 1,215,168 |
+| `last_two` | 192,889 / 145,939 | 202,160 / 169,514 | / 1,140,928 | 4,105,902 / 1,167,620 |
+| `all_bias_head` | 304,138 / 245,418 | 344,258 / 303,203 |  |  |
 
-`forward()` costs what the inference-only digits model does with scalar kernels (477,010 on the F411 at
--O3). The L031 has no FPU: its float deltas run in software, and a step costs 3.1 to 6.5 inferences
-against 1.15 to 1.42 on the F411; with q12.20 deltas, 1.5 to 2.5 on the L031. The first version of the float rounding converted every weight step
+On the F411 at -O3 `forward()` takes 435,673 to 450,757 cycles, against 477,010 for the inference-only
+digits model in its own image: the parameters in RAM do not slow it, and images that hold different code
+time differently. The L031 has no FPU: its float deltas run in software, and a step costs 3.1 to 6.5 inferences
+against 1.16 to 1.46 on the F411; with q12.20 deltas, 1.5 to 2.5 on the L031. The first version of the float rounding converted every weight step
 through `int64_t`, a library call per weight on the Cortex-M4: head-only `backward()` took 626,760
 cycles at -O3 before it converted through `int32_t` (clamped at 2^30).
 
