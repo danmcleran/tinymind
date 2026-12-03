@@ -61,18 +61,6 @@ namespace tinymind {
 
     namespace detail {
 
-        // g++ 15 at -O2 and above reports the FastAddInput fields below as
-        // maybe used uninitialized once a kernel's fast path is inlined. A
-        // kernel declares one, calls init(), and calls apply() only after
-        // init() returned true, which sets every field. Initializing the
-        // fields of the fast-path structs in qadd.hpp and qaffine.hpp
-        // instead added 444 bytes (Cortex-M4) and 568 bytes (Cortex-M0+) to
-        // examples/onnx_digits_int8's int8 and 16x8 models at -O2, so the
-        // warning is turned off over these definitions.
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
-#endif
         /**
          * One QAdd input's rescaling, decoded once per forward() for the
          * common case, as a single 64-bit rounding:
@@ -168,6 +156,22 @@ namespace tinymind {
         template<typename Storage_>
         struct FastAddInputWide : FastAddInput<Storage_>
         {
+            // Zeroed, so that no field is ever indeterminate. A caller reads
+            // them only after init() returned true, which sets every one, but
+            // g++ 15 at -O2 and above cannot see that once the caller is
+            // inlined and reports them as maybe used uninitialized.
+            // The int8 path uses FastAddInput itself, which is left as it is:
+            // zeroing its fields there stopped QAdd::forward from being inlined.
+            FastAddInputWide()
+            {
+                this->zero_point = 0;
+                this->leftScale2 = 0;
+                this->multiplier = 0;
+                this->nudgeHigh = 0u;
+                this->negativeStep = 0u;
+                this->shift = 0;
+            }
+
             bool init(Storage_ zp, int32_t left_shift, int32_t mult, int32_t sh)
             {
                 typedef StorageRange<Storage_> Range;
@@ -245,10 +249,14 @@ namespace tinymind {
         template<typename Storage_>
         struct FastAddInputZeroPoint0
         {
-            int32_t leftShift2;
-            int32_t multiplier;
-            uint32_t nudgeHigh;
-            int32_t shift;
+            // Zeroed, so that no field is ever indeterminate. A caller reads
+            // them only after init() returned true, which sets every one, but
+            // g++ 15 at -O2 and above cannot see that once the caller is
+            // inlined and reports them as maybe used uninitialized.
+            int32_t leftShift2 = 0;
+            int32_t multiplier = 0;
+            uint32_t nudgeHigh = 0;
+            int32_t shift = 0;
 
             bool init(Storage_ zp, int32_t left_shift, int32_t mult, int32_t sh)
             {
@@ -287,7 +295,8 @@ namespace tinymind {
         template<typename Storage_>
         struct FastAddInputHalf
         {
-            int32_t leftShift;
+            // Zeroed: see FastAddInputZeroPoint0.
+            int32_t leftShift = 0;
 
             bool init(Storage_ zp, int32_t left_shift, int32_t mult, int32_t sh)
             {
@@ -306,9 +315,6 @@ namespace tinymind {
                 return static_cast<int32_t>(static_cast<uint32_t>(q) << leftShift);
             }
         };
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC diagnostic pop
-#endif
 
         /**
          * QAdd's wide loop for TFLite's int16 ADD: one input exactly halved

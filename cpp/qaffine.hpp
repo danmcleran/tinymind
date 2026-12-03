@@ -742,18 +742,6 @@ namespace tinymind {
             return static_cast<uint64_t>(taps) * x * w;
         }
 
-        // g++ 15 at -O2 and above reports the FastRequantizer64 fields below as
-        // maybe used uninitialized once a kernel's fast path is inlined. A
-        // kernel declares one, calls init(), and calls apply() only after
-        // init() returned true, which sets every field. Initializing the
-        // fields of the fast-path structs in qadd.hpp and qaffine.hpp
-        // instead added 444 bytes (Cortex-M4) and 568 bytes (Cortex-M0+) to
-        // examples/onnx_digits_int8's int8 and 16x8 models at -O2, so the
-        // warning is turned off over these definitions.
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
-#endif
         /**
          * A Requantizer<int64_t, Dst> (the 16x8 layers) decoded once for a
          * kernel's inner loop, for an accumulator that provably fits int32.
@@ -786,13 +774,17 @@ namespace tinymind {
         {
             typedef DstStorage_ DstStorageType;
 
-            int32_t scaledMultiplier; // M = m16 * 2^(32 - t)
-            int32_t reducedMultiplier; // m16
-            int32_t splitShift; // t - 16, 0 .. 16
-            uint32_t roundTerm; // 2^(t - 1)
-            int32_t zero_point;
-            int32_t qmin;
-            int32_t qmax;
+            // Zeroed, so that no field is ever indeterminate. A kernel reads
+            // them only after initWindow() returned true, which sets every
+            // one, but g++ 15 at -O2 and above cannot see that once the kernel
+            // is inlined and reports them as maybe used uninitialized.
+            int32_t scaledMultiplier = 0; // M = m16 * 2^(32 - t)
+            int32_t reducedMultiplier = 0; // m16
+            int32_t splitShift = 0; // t - 16, 0 .. 16
+            uint32_t roundTerm = 0; // 2^(t - 1)
+            int32_t zero_point = 0;
+            int32_t qmin = 0;
+            int32_t qmax = 0;
 
             template<typename Weight_, typename Input_>
             bool initWindow(const Requantizer<int64_t, DstStorageType>& rq, int64_t bias, std::size_t taps,
@@ -865,9 +857,6 @@ namespace tinymind {
                 return static_cast<DstStorageType>(v);
             }
         };
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC diagnostic pop
-#endif
 
         /**
          * The fast requantizer a kernel's output loop uses for an
