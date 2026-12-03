@@ -255,17 +255,7 @@ namespace tinymind {
                 const Requantizer<AccumulatorType, OutputType> rq = rqs[c];
                 // The zero point is in the bias, so the window's products are
                 // of x by w, and their bound is that of a zero point of 0.
-                // fast is read only when useFast is true, after initWindow()
-                // set every field; g++ 15 at -O2 cannot see that through the
-                // inlined select and reports fast as maybe uninitialized.
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
-#endif
                 typename detail::FastRequantizerFor<AccumulatorType, OutputType>::type fast;
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC diagnostic pop
-#endif
                 const bool useFast = fast.template initWindow<WeightType>(
                     rq, bias, WeightsPerChannel, static_cast<InputType>(0));
 
