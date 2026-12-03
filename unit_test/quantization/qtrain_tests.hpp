@@ -29,6 +29,7 @@
 // quantization_unit_test.cpp, which supplies Boost.Test, <cmath>,
 // <algorithm>, <type_traits> and <vector>.
 
+#include "portable_test_random.hpp"
 #include "qtrain.hpp"
 #include "qtrain_golden.hpp"
 
@@ -502,9 +503,13 @@ namespace qtrain_test
             rqs[o].qmax = 127;
         }
 
+        // PortableUniformInt, not std::uniform_int_distribution: the
+        // standard leaves the distribution's mapping to the library, so
+        // libc++ (the nightly MSan job) drew different data from the same
+        // seed than libstdc++ does.
         std::mt19937 rng(7);
-        std::uniform_int_distribution<int> byte(-128, 127);
-        std::uniform_int_distribution<int> weight(-60, 60);
+        const PortableUniformInt byte(-128, 127);
+        const PortableUniformInt weight(-60, 60);
         int8_t weights[Out * In];
         int8_t teacherWeights[Out * In];
         for (std::size_t k = 0; k < Out * In; ++k)
@@ -576,7 +581,15 @@ namespace qtrain_test
                 ::tinymind::qMaskSaturatedDeltas(output, rqs, 1, Out, deltas);
                 if (trainWeights)
                 {
-                    Backward::updateWeights(weights, inputs + s * In, 0, scales.view, deltas, 0.02, channels, 2);
+                    // Per-sample SGD on squared error is stable only while
+                    // the learning rate times the input's squared norm (in
+                    // real units) stays under 2. These inputs, uniform over
+                    // int8 at scale 0.05, have a mean squared norm of about
+                    // 8 * 6.4^2 / 3 = 109, so the earlier 0.02 sat just past
+                    // that limit: it converged on 3 of 20 seeds and diverged
+                    // on 12. At 0.01 every one of the 20 converges, the worst
+                    // to 0.0085 of its starting error.
+                    Backward::updateWeights(weights, inputs + s * In, 0, scales.view, deltas, 0.01, channels, 2);
                 }
                 else
                 {
@@ -586,6 +599,21 @@ namespace qtrain_test
         }
         result.after = meanSquaredError();
         return result;
+    }
+}
+
+// Locks in the integers the fit tests above draw. A change to
+// PortableUniformInt would otherwise change their data without any test
+// noticing. The values are libstdc++'s std::uniform_int_distribution
+// over std::mt19937(7), which libc++ does not reproduce.
+BOOST_AUTO_TEST_CASE(portable_uniform_int_matches_frozen_sequence)
+{
+    static const int32_t expected[8] = {-109, -70, 71, -47, -16, 122, 57, -12};
+    std::mt19937 rng(7);
+    const PortableUniformInt byte(-128, 127);
+    for (std::size_t i = 0; i < 8; ++i)
+    {
+        BOOST_TEST(byte(rng) == expected[i]);
     }
 }
 
