@@ -112,14 +112,70 @@ private:
     double   mHigh;
 };
 
+// Integers: PortableUniformInt
+// ---------------------------
+// std::uniform_int_distribution has the same problem: from the same
+// std::mt19937 state, libstdc++ and libc++ return different integers (seed 7
+// over [-128, 127]: -109 -70 71 -47 -16 against 47 68 -103 118 -61). The
+// quantization suite's qtrain fit tests drew their data that way and failed
+// in the nightly MSan job (#345).
+//
+// PortableUniformInt reproduces libstdc++'s mapping for a 32-bit engine
+// (GCC 11 and later): Lemire's nearly divisionless method. Multiply one engine
+// output by the range size in 64 bits; the high half is the result, and the
+// draw is rejected and repeated only while the low half falls below
+// 2^32 mod range, which removes the bias. std::mt19937 itself is fully
+// specified by the standard, so the pair gives the same integers everywhere.
+// Verified identical to libstdc++'s std::uniform_int_distribution over 10^6
+// draws on each of several ranges, including ones that take the rejection
+// path. portable_uniform_int_matches_frozen_sequence in the quantization suite
+// locks the first draws in.
+//
+// The engine must return the full 32-bit range from 0 (std::mt19937 does),
+// and the range must hold fewer than 2^32 values.
+class PortableUniformInt
+{
+public:
+    PortableUniformInt(const int32_t low, const int32_t high)
+        : mLow(low), mRange(static_cast<uint32_t>(static_cast<int64_t>(high) - static_cast<int64_t>(low)) + 1u)
+    {
+    }
+
+    template<typename Engine32>
+    int32_t operator()(Engine32& engine) const
+    {
+        static_assert(Engine32::min() == 0u && Engine32::max() == 0xFFFFFFFFu,
+                      "PortableUniformInt needs an engine returning the full 32-bit range");
+
+        uint64_t product = static_cast<uint64_t>(static_cast<uint32_t>(engine())) * mRange;
+        uint32_t low = static_cast<uint32_t>(product);
+        if (low < mRange)
+        {
+            const uint32_t threshold = static_cast<uint32_t>(0u - mRange) % mRange;
+            while (low < threshold)
+            {
+                product = static_cast<uint64_t>(static_cast<uint32_t>(engine())) * mRange;
+                low = static_cast<uint32_t>(product);
+            }
+        }
+
+        return static_cast<int32_t>(static_cast<int64_t>(mLow) + static_cast<int64_t>(product >> 32));
+    }
+
+private:
+    int32_t  mLow;
+    uint32_t mRange;
+};
+
 // Not covered here
 // ----------------
 // unit_test/qlearn still uses std::default_random_engine with
-// std::uniform_int_distribution to pick maze states and actions. That mapping
-// is implementation-defined too, so the sequence differs across libraries in
-// principle. It is left alone deliberately: the suite passes under the
-// instrumented libc++ in the nightly MSan job, so there is no observed problem
-// to fix, and changing the draw sequence of a passing suite risks breaking its
-// assertions for no benefit. Worth revisiting only if it actually diverges.
+// std::uniform_int_distribution to pick maze states and actions, and several
+// quantization tests draw their data the same way. That mapping is
+// implementation-defined, so their sequences differ across libraries. They are
+// left alone deliberately: they pass under the instrumented libc++ in the
+// nightly MSan job, so there is no observed problem to fix, and changing the
+// draw sequence of a passing suite risks breaking its assertions for no
+// benefit. Worth revisiting only if one actually diverges.
 
 #endif // TINYMIND_PORTABLE_TEST_RANDOM_HPP
