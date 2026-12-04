@@ -67,6 +67,18 @@ Mapping onto tinymind's int8 layers:
                                    with a 1x1 kernel over a 1x1xN input,
                                    which is a dense layer with one
                                    requantizer per output
+    Sub (ONNX Runtime leaves it in float between DequantizeLinear inputs
+      and a QuantizeLinear)     -> a "Sub" record for QSubBroadcast (TFLite's
+                                   integer SUB, within one step), or a
+                                   "Lookup" table for a scalar constant
+    Max / Min (float, as Sub)   -> a "Maximum" / "Minimum" record on the
+                                   output's grid, behind a "Lookup" table
+                                   for each activation on another grid;
+                                   quantizing keeps the order of two values,
+                                   so this is exact
+    PRelu (float, constant slope) -> a "PRelu" record for QPRelu
+    LeakyRelu / QLinearLeakyRelu -> a 256-entry table of ONNX Runtime's float
+                                   evaluation
     Relu / Sigmoid / Tanh / Softmax -> activation-only records carrying the
                                    input and output (scale, zero_point) the
                                    graph uses (build the int8 LUTs from them)
@@ -707,6 +719,8 @@ def parse_onnx_model(model_path: str) -> list[OnnxQuantizedLayer]:
             alpha = a.get("alpha", 0.2 if node.op_type == "HardSigmoid" else 1.0 / 6.0)
             beta = a.get("beta", 0.5)
             lut = hard_activation_lut(node.op_type, alpha, beta, x_scale, x_zp, y_scale, y_zp)
+        elif node.op_type == "LeakyRelu":
+            lut = leaky_relu_lut(attrs(node).get("alpha", 0.01), x_scale, x_zp, y_scale, y_zp)
         elif node.op_type == "Gelu":
             approximate = attrs(node).get("approximate", b"none")
             approximate = approximate.decode() if isinstance(approximate, bytes) else str(approximate)
@@ -1029,6 +1043,197 @@ def parse_onnx_model(model_path: str) -> list[OnnxQuantizedLayer]:
                                          input_scale=xs, input_zp=xz, output_name=node.output[0],
                                          output_scale=ys, output_zp=yz))
 
+    # -------------------------------------- float ops between DQ and Q
+    # ONNX Runtime leaves Sub, Max, Min and PRelu in float in both formats:
+    # DequantizeLinear -> op -> QuantizeLinear, every step in float32.
+    def float_operands(node, label):
+        """The two operands of a float binary op: (tensor, scale, zp, None)
+        for a dequantized activation, (None, None, None, float32 values) for
+        a constant (an initializer, or the DequantizeLinear of one, evaluated
+        in float32 as ONNX Runtime does)."""
+        if len(node.input) != 2:
+            raise ValueError(f"{label}: a {node.op_type} of {len(node.input)} inputs is not supported (two)")
+        out = []
+        for t in node.input:
+            if is_constant(t):
+                if t in inits:
+                    k = np.asarray(inits[t], dtype=np.float32)
+                else:
+                    _, q, scales, zp, axis = dq_constant(t, label)
+                    if np.asarray(scales).size != 1:
+                        raise ValueError(f"{label}: a per-axis quantized {node.op_type} constant is not supported")
+                    k = ((np.asarray(q).astype(np.float32) - np.float32(zp.reshape(-1)[0]))
+                         * np.float32(np.asarray(scales).reshape(-1)[0]))
+                out.append((None, None, None, k))
+            else:
+                out.append(dq_activation(t, label) + (None,))
+        if out[0][3] is not None and out[1][3] is not None:
+            raise ValueError(f"{label}: a {node.op_type} of two constants is not supported")
+        return out
+
+    def broadcast_layout(label, kind, sa, sb):
+        """(len(a), len(b)) for an element-wise op whose operand b is the
+        same shape as a, a scalar, or a channel vector ([1, C, 1, 1] or
+        [C, 1, 1]) over an NCHW map; tinymind pairs a[i] with b[i % len(b)]
+        over NHWC, which is a channel vector's broadcast."""
+        na, nb = int(np.prod(sa)), int(np.prod(sb))
+        if nb == na:
+            if [d for d in sa if d != 1] != [d for d in sb if d != 1]:
+                raise ValueError(f"{label}: {kind} of shapes {sa} and {sb} is not supported")
+        elif nb != 1:
+            channel_vector = (len(sa) == 4 and int(sa[1]) == nb and len(sb) in (3, 4)
+                              and [int(d) for d in sb[-2:]] == [1, 1])
+            if not channel_vector:
+                raise ValueError(f"{label}: {kind} broadcasting {sb} over {sa} is supported for a scalar or a "
+                                 "[1, C, 1, 1] channel vector only")
+        return na, nb
+
+    def nhwc_constant(values, sa, na):
+        """A constant operand's values in tinymind's order: a full-size one
+        transposed from NCHW to NHWC, a scalar or channel vector as is."""
+        v = np.asarray(values).reshape(-1)
+        if v.size == na and len(sa) == 4:
+            v = np.transpose(v.reshape(sa), (0, 2, 3, 1)).reshape(-1)
+        return v
+
+    lookup_count = [0]
+
+    def lookup_record(label, src, s_in, z_in, y_scale, y_zp, lut, what):
+        """A 256-entry table layer from src's grid; returns the tensor it
+        writes, named after the op it serves."""
+        lookup_count[0] += 1
+        name = f"{label}_{what}"
+        out = f"{label}::{what}{lookup_count[0]}"
+        same_shape(out, src)
+        layers.append(OnnxQuantizedLayer(op_type="Lookup", name=name, input_name=src, input_scale=s_in,
+                                         input_zp=z_in, output_name=out, output_scale=y_scale,
+                                         output_zp=y_zp, lut=lut,
+                                         geometry={"Size": int(np.prod(shapes[src]))} if src in shapes else {}))
+        return out
+
+    def parse_float_minmax(node):
+        """Max / Min onto the output's grid: QuantizeLinear never reorders
+        two values, so Q(max(x, y)) = max(Q(x), Q(y)); each activation
+        operand on another grid passes through a table to the output grid
+        first, a constant is quantized onto it, and the comparison runs on
+        one grid, which is ONNX Runtime's result for every input."""
+        label = node_label(node)
+        kind = "Maximum" if node.op_type == "Max" else "Minimum"
+        q_out = quantized_output(node.output[0], label)
+        if q_out is None:
+            raise ValueError(f"{label}: {node.op_type} output is not quantized by a single QuantizeLinear")
+        y_scale, y_zp, y_name = q_out
+        ops_ = float_operands(node, label)
+        if ops_[0][3] is not None or (ops_[1][3] is None and int(np.prod(shapes.get(ops_[0][0], [1])))
+                                      < int(np.prod(shapes.get(ops_[1][0], [1])))):
+            ops_.reverse()   # commutative: the activation, or the larger one, first
+        (a, sa_, za, _), (b, sb_, zb, k) = ops_
+        shape_a = shapes.get(a)
+        shape_b = list(k.shape) if k is not None else shapes.get(b)
+        if shape_a is None or shape_b is None:
+            raise ValueError(f"{label}: {node.op_type} operand shapes are unknown")
+        na, nb = broadcast_layout(label, node.op_type, shape_a, shape_b)
+        if np.float32(sa_) != np.float32(y_scale) or za != y_zp:
+            a = lookup_record(label, a, sa_, za, y_scale, y_zp, requantize_lut(sa_, za, y_scale, y_zp), "a")
+        weight = None
+        if k is not None:
+            weight = np.clip(np.rint(nhwc_constant(k, shape_a, na) / np.float32(y_scale)) + y_zp,
+                             -128, 127).astype(np.int8)
+        elif np.float32(sb_) != np.float32(y_scale) or zb != y_zp:
+            b = lookup_record(label, b, sb_, zb, y_scale, y_zp, requantize_lut(sb_, zb, y_scale, y_zp), "b")
+        same_shape(y_name, a)
+        layers.append(OnnxQuantizedLayer(
+            op_type=kind, name=label, input_name=a, input_scale=y_scale, input_zp=y_zp, output_name=y_name,
+            output_scale=y_scale, output_zp=y_zp, input_b_name="" if k is not None else b,
+            input_b_scale=y_scale, input_b_zp=y_zp, weight=weight, geometry={"Size": na, "BroadcastSize": nb}))
+
+    def parse_float_sub(node):
+        """Sub of two activations, or of an activation and a constant. A
+        scalar constant is a table of ONNX Runtime's float result, exact;
+        otherwise QSubBroadcast, TFLite's integer SUB, within one step of
+        ONNX Runtime's float arithmetic, with a constant operand quantized
+        symmetrically to int8 at its own scale."""
+        label = node_label(node)
+        q_out = quantized_output(node.output[0], label)
+        if q_out is None:
+            raise ValueError(f"{label}: Sub output is not quantized by a single QuantizeLinear")
+        y_scale, y_zp, y_name = q_out
+        ops_ = float_operands(node, label)
+        reversed_ = False
+        if ops_[0][3] is not None or (ops_[1][3] is None and int(np.prod(shapes.get(ops_[0][0], [1])))
+                                      < int(np.prod(shapes.get(ops_[1][0], [1])))):
+            ops_.reverse()
+            reversed_ = True    # the result is b - a
+        (a, sa_, za, _), (b, sb_, zb, k) = ops_
+        shape_a = shapes.get(a)
+        shape_b = list(k.shape) if k is not None else shapes.get(b)
+        if shape_a is None or shape_b is None:
+            raise ValueError(f"{label}: Sub operand shapes are unknown")
+        na, nb = broadcast_layout(label, "Sub", shape_a, shape_b)
+        same_shape(y_name, a)
+        if k is not None and k.size == 1:
+            kv = np.float32(k.reshape(-1)[0])
+            x = (np.arange(-128, 128, dtype=np.float32) - np.float32(za)) * np.float32(sa_)
+            r = (kv - x) if reversed_ else (x - kv)
+            lut = [int(v) for v in np.clip(np.rint(r / np.float32(y_scale)) + y_zp, -128, 127)]
+            layers.append(OnnxQuantizedLayer(op_type="Lookup", name=label, input_name=a, input_scale=sa_,
+                                             input_zp=za, output_name=y_name, output_scale=y_scale,
+                                             output_zp=y_zp, lut=lut, geometry={"Size": na}))
+            return
+        weight, b_scale, b_zp = None, sb_, zb
+        if k is not None:
+            kv = nhwc_constant(k, shape_a, na).astype(np.float64)
+            peak = float(np.max(np.abs(kv)))
+            b_scale, b_zp = (peak / 127.0 if peak > 0 else 1.0), 0
+            weight = np.clip(np.rint(kv / b_scale), -127, 127).astype(np.int8)
+        geometry = {"Size": na, "BroadcastSize": nb}
+        if reversed_:
+            geometry["Reversed"] = True
+        layers.append(OnnxQuantizedLayer(
+            op_type="Sub", name=label, input_name=a, input_scale=sa_, input_zp=za, output_name=y_name,
+            output_scale=y_scale, output_zp=y_zp, input_b_name="" if k is not None else b,
+            input_b_scale=b_scale, input_b_zp=b_zp, weight=weight, geometry=geometry))
+
+    def parse_float_prelu(node):
+        """PRelu with a constant slope (a scalar or one per channel):
+        QPRelu, TFLite's integer PRELU, with the slope quantized
+        symmetrically to int8, within one step of ONNX Runtime's float
+        arithmetic."""
+        label = node_label(node)
+        q_out = quantized_output(node.output[0], label)
+        if q_out is None:
+            raise ValueError(f"{label}: PRelu output is not quantized by a single QuantizeLinear")
+        y_scale, y_zp, y_name = q_out
+        x, xs, xz = dq_activation(node.input[0], label)
+        if not is_constant(node.input[1]):
+            raise ValueError(f"{label}: a PRelu slope that is not a constant is not supported")
+        (_, _, _, _), (_, _, _, slope) = float_operands(node, label)
+        shape_x = shapes.get(x)
+        if shape_x is None:
+            raise ValueError(f"{label}: PRelu input shape is unknown")
+        n, nb = broadcast_layout(label, "PRelu", shape_x, list(slope.shape))
+        sv = nhwc_constant(slope, shape_x, n).astype(np.float64)
+        peak = float(np.max(np.abs(sv)))
+        s_al = peak / 127.0 if peak > 0 else 1.0
+        alpha = np.clip(np.rint(sv / s_al), -127, 127).astype(np.int8)
+        m1, sh1 = quantize_multiplier(xs / y_scale)
+        m2, sh2 = quantize_multiplier(xs * s_al / y_scale)
+        same_shape(y_name, x)
+        layers.append(OnnxQuantizedLayer(
+            op_type="PRelu", name=label, input_name=x, input_scale=xs, input_zp=xz, output_name=y_name,
+            output_scale=y_scale, output_zp=y_zp, input_b_name="", input_b_scale=s_al, input_b_zp=0,
+            weight=alpha, multipliers=[m1, m2], shifts=[sh1, sh2], geometry={"Size": n, "BroadcastSize": nb}))
+
+    def parse_qop_leaky_relu(node):
+        label = node_label(node)  # (X, Xs, Xz, Ys, Yz)
+        xs, xz = qop_activation_params(node, 1, 2, label)
+        ys, yz = qop_activation_params(node, 3, 4, label)
+        same_shape(node.output[0], node.input[0])
+        layers.append(OnnxQuantizedLayer(
+            op_type="LeakyRelu", name=label, input_name=node.input[0], input_scale=xs, input_zp=xz,
+            output_name=node.output[0], output_scale=ys, output_zp=yz,
+            lut=leaky_relu_lut(attrs(node).get("alpha", 0.01), xs, xz, ys, yz)))
+
     # ------------------------------------------------------------- walk
     for node in graph.node:
         if id(node) in skip_nodes:
@@ -1063,8 +1268,20 @@ def parse_onnx_model(model_path: str) -> list[OnnxQuantizedLayer]:
                 if len(users) == 1 and users[0].op_type == "QLinearAdd":
                     skip_nodes.add(id(users[0]))
             continue
-        if op in ("Relu", "Sigmoid", "Tanh", "Softmax", "HardSigmoid", "HardSwish", "Gelu"):
+        if op in ("Relu", "Sigmoid", "Tanh", "Softmax", "HardSigmoid", "HardSwish", "Gelu", "LeakyRelu"):
             parse_qdq_activation(node)
+            continue
+        if op == "QLinearLeakyRelu":
+            parse_qop_leaky_relu(node)
+            continue
+        if op in ("Max", "Min"):
+            parse_float_minmax(node)
+            continue
+        if op == "Sub":
+            parse_float_sub(node)
+            continue
+        if op == "PRelu":
+            parse_float_prelu(node)
             continue
         if op == "Mul":
             parse_qdq_mul(node)
@@ -1104,8 +1321,8 @@ def parse_onnx_model(model_path: str) -> list[OnnxQuantizedLayer]:
             continue
         raise ValueError(f"unsupported ONNX op {op} (node {node.name or node.output[0]}); "
                          "tinymind_import_onnx maps Conv (depthwise too), Gemm, MatMul(+Add), Add, "
-                         "Mul, Concat, MaxPool, AveragePool, GlobalAveragePool, Relu, Sigmoid, Tanh, Softmax, "
-                         "HardSigmoid, HardSwish, Gelu (opset 20), "
+                         "Mul, Sub, Max, Min, Concat, MaxPool, AveragePool, GlobalAveragePool, Relu, Sigmoid, "
+                         "Tanh, Softmax, HardSigmoid, HardSwish, LeakyRelu, PRelu, Gelu (opset 20), "
                          "Flatten, Reshape-to-2D and their QOperator forms")
     check_layer_graph(graph, inits, layers)
     return layers
@@ -1128,6 +1345,32 @@ def hard_activation_lut(kind: str, alpha: float, beta: float, in_scale: float, i
         q = int(np.rint(f(y / f(out_scale)))) + int(out_zp)
         lut.append(max(-128, min(127, q)))
     return lut
+
+
+def float_lut(fn, in_scale: float, in_zp: int, out_scale: float, out_zp: int) -> list:
+    """The 256-entry int8 table of fn as ONNX Runtime evaluates it between a
+    DequantizeLinear and a QuantizeLinear: each int8 input dequantized in
+    float32, fn in float32, divided by the output scale and rounded half to
+    even onto the output grid. Entry k is the output for the input k - 128."""
+    import numpy as np
+    f = np.float32
+    x = (np.arange(-128, 128, dtype=np.float32) - f(in_zp)) * f(in_scale)
+    y = np.asarray(fn(x), dtype=np.float32)
+    return [int(v) for v in np.clip(np.rint(y / f(out_scale)) + int(out_zp), -128, 127)]
+
+
+def requantize_lut(in_scale: float, in_zp: int, out_scale: float, out_zp: int) -> list:
+    """DequantizeLinear then QuantizeLinear onto another grid, as a table."""
+    return float_lut(lambda x: x, in_scale, in_zp, out_scale, out_zp)
+
+
+def leaky_relu_lut(alpha: float, in_scale: float, in_zp: int, out_scale: float, out_zp: int) -> list:
+    """LeakyRelu's table: ONNX Runtime fuses DequantizeLinear -> LeakyRelu ->
+    QuantizeLinear into QLinearLeakyRelu, whose table is this float32
+    evaluation (checked against ONNX Runtime for every input in the tests)."""
+    import numpy as np
+    a = np.float32(alpha)
+    return float_lut(lambda x: np.where(x >= 0, x, x * a), in_scale, in_zp, out_scale, out_zp)
 
 
 def gelu_lut(in_scale: float, in_zp: int, out_scale: float, out_zp: int, approximate: bool) -> list:
@@ -1177,7 +1420,7 @@ def check_layer_graph(graph, inits, layers: list[OnnxQuantizedLayer]) -> None:
     written: dict[str, int] = {}
     for i, layer in enumerate(layers):
         reads = [(layer.input_name, layer.input_scale, layer.input_zp)]
-        if layer.op_type in ("Add", "Mul") and layer.weight is None:
+        if layer.op_type in ("Add", "Mul", "Sub", "Maximum", "Minimum") and layer.weight is None:
             reads.append((layer.input_b_name, layer.input_b_scale, layer.input_b_zp))
         if layer.op_type == "Concat":
             reads = list(layer.inputs)
