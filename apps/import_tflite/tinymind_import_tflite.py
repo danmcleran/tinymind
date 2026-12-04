@@ -53,6 +53,16 @@ biases, batch 1):
                            operand (a scalar or a [1, 1, 1, C] channel vector)
     MUL                 -> QMulBroadcast: element-wise, by a constant scalar,
                            or by a [1, 1, 1, C] channel vector
+    SUB                 -> QSubBroadcast: element-wise, minus a constant scalar
+                           or channel vector, or a [1, 1, 1, C] vector minus a
+                           map (operands swapped, Reversed)
+    MAXIMUM / MINIMUM   -> QMinMaxBroadcast, every operand on the output's grid
+    LEAKY_RELU          -> a 256-entry table of TFLM's results
+    PRELU               -> QPRelu, a slope per channel, per element or one
+    PAD / PADV2         -> QPad2D over H, W and the channels
+    REDUCE_MAX          -> QReduceMax over a contiguous run of axes
+    ARG_MAX             -> QArgMax over one axis of at most 128 values, as the
+                           model's output (int8 indices on scale 1, zero point 0)
     CONCATENATION       -> one QConcatSlice per input, along the channels
     TRANSPOSE_CONV      -> QConvTranspose2D (TFLM's padding; the output shape
                            a constant or Keras' run-time shape computation)
@@ -412,6 +422,30 @@ def hard_swish_lut(input_scale: float, input_zero_point: int, output_scale: floa
     return lut
 
 
+def leaky_relu_lut(input_scale: float, input_zero_point: int, output_scale: float, output_zero_point: int,
+                   alpha: float) -> list:
+    """TFLM's int8 LEAKY_RELU (reference_ops::QuantizeLeakyRelu with the
+    parameters LeakyReluPrepare computes) for every int8 input; entry k is the
+    output for input k - 128. The alpha multiplier's ratio is taken in float,
+    as there, and a negative alpha's multiplier is made positive and the
+    product negated, as the kernel does."""
+    f = np.float32
+    alpha_mult, alpha_shift = quantize_multiplier_tflite(float(f(f(f(input_scale) * f(alpha)) / f(output_scale))))
+    ident_mult, ident_shift = quantize_multiplier_tflite(float(f(f(input_scale) / f(output_scale))))
+    negative = alpha_mult < 0
+    alpha_mult = -alpha_mult if negative else alpha_mult
+    lut = []
+    for q in range(-128, 128):
+        x = q - input_zero_point
+        if x >= 0:
+            out = output_zero_point + multiply_by_quantized_multiplier(x, ident_mult, ident_shift)
+        else:
+            v = multiply_by_quantized_multiplier(x, alpha_mult, alpha_shift)
+            out = output_zero_point + (-v if negative else v)
+        lut.append(max(-128, min(127, out)))
+    return lut
+
+
 def activation_range(act: int, scale: float, zero_point: int, label: str, bits: int = 8) -> tuple[int, int]:
     """TFLite CalculateActivationRangeQuantized for an int8 (or int16) output."""
     qmin, qmax = (-128, 127) if bits == 8 else (-32768, 32767)
@@ -507,7 +541,16 @@ _NAME_STEM = {"CONV_2D": "conv", "DEPTHWISE_CONV_2D": "dwconv", "FULLY_CONNECTED
               "MAX_POOL_2D": "maxpool", "AVERAGE_POOL_2D": "avgpool", "MEAN": "mean", "SOFTMAX": "softmax",
               "LOGISTIC": "sigmoid", "TANH": "tanh", "RELU": "relu", "MUL": "mul", "CONCATENATION": "concat",
               "HARD_SWISH": "hardswish", "TRANSPOSE_CONV": "tconv", "GELU": "gelu",
-              "CUSTOM:TFLite_Detection_PostProcess": "detection"}
+              "CUSTOM:TFLite_Detection_PostProcess": "detection", "SUB": "sub", "MAXIMUM": "max",
+              "MINIMUM": "min", "LEAKY_RELU": "leakyrelu", "PRELU": "prelu", "PAD": "pad", "PADV2": "pad",
+              "REDUCE_MAX": "reducemax", "ARG_MAX": "argmax"}
+
+
+def _as_4d(shape: list, label: str, what: str) -> list:
+    """A shape of rank 1 to 4 with leading 1s added up to rank 4."""
+    if not 1 <= len(shape) <= 4:
+        raise ValueError(f"{label}: {what} has rank {len(shape)}; ranks 1 to 4 are supported")
+    return [1] * (4 - len(shape)) + list(shape)
 
 
 def _same_pads(in_size: int, kernel: int, stride: int) -> tuple[int, int, int]:
@@ -758,6 +801,28 @@ def parse_tflite_model(model) -> list:
             mults.append(q)
             shifts.append(-sh)
         return mults, shifts
+
+    def broadcast_pair(op, label: str, a: int, b: int, y: int) -> tuple:
+        """The operands of a two-input element-wise op as (a, b, reversed,
+        len(a), len(b)), the broadcast operand b. TFLM broadcasts by shape; a
+        kernel pairing a[i] with b[i % len(b)] computes the same for a
+        scalar and for a vector along the last (channel) axis. reversed: the
+        operands were swapped to put the broadcast one second."""
+        na, nb, ny = (int(np.prod(T[t].shape)) for t in (a, b, y))
+        reversed_ = False
+        if na < nb:
+            a, b, na, nb, reversed_ = b, a, nb, na, True
+        sa_shape, sb_shape = list(T[a].shape), list(T[b].shape)
+        if na != ny:
+            raise ValueError(f"{label}: an output of {ny} values from {na} and {nb}")
+        trailing = [d for d in sb_shape if d != 1]
+        if nb != na and not (nb == 1 or (len(trailing) == 1 and sa_shape and sa_shape[-1] == nb
+                                          and sb_shape[-1] == nb)):
+            raise ValueError(f"{label}: broadcasting {sa_shape} and {sb_shape} is supported for a scalar or "
+                             "a vector along the last axis only")
+        if nb == na and [d for d in sa_shape if d != 1] != [d for d in sb_shape if d != 1]:
+            raise ValueError(f"{label}: operands of shapes {sa_shape} and {sb_shape} are not supported")
+        return a, b, reversed_, na, nb
 
     def add_record(op, rec) -> None:
         if wide:
@@ -1193,6 +1258,164 @@ def parse_tflite_model(model) -> list:
             add_record(op, ti.OnnxQuantizedLayer(
                 op_type="Relu", name=name, input_name=T[x].name, input_scale=s_in, input_zp=z_in,
                 output_scale=s_out, output_zp=z_out, output_name=T[y].name, sources=[source(x, label)]))
+            continue
+
+        if op.op in ("SUB", "MAXIMUM", "MINIMUM"):
+            refuse_wide(label, op.op)
+            a, b, y = op.inputs[0], op.inputs[1], op.outputs[0]
+            a, b, reversed_, na, nb = broadcast_pair(op, label, a, b, y)
+            sa, za = qparams(a, label)
+            sb, zb = qparams(b, label)
+            so, zo = qparams(y, label)
+            if T[a].data is not None:
+                raise ValueError(f"{label}: a {op.op} of two constants is not supported")
+            constant = T[b].data is not None
+            geometry = {"Size": na, "BroadcastSize": nb}
+            if op.op == "SUB":
+                act_min, act_max = activation_range(o["fused_activation_function"], so, zo, label, bits)
+                if reversed_:
+                    geometry["Reversed"] = True
+                op_type = "Sub"
+            else:
+                # TFLite runs MAXIMUM / MINIMUM on the stored values, which is
+                # exact only when every operand shares the output's grid.
+                if any(np.float32(s) != np.float32(so) or z != zo for s, z in ((sa, za), (sb, zb))):
+                    raise ValueError(f"{label}: {op.op} operands on different grids from the output's are not "
+                                     "supported (TFLite compares the stored values)")
+                act_min, act_max = full_range
+                op_type = "Maximum" if op.op == "MAXIMUM" else "Minimum"
+            add_record(op, ti.OnnxQuantizedLayer(
+                op_type=op_type, name=name, input_name=T[a].name, input_scale=sa, input_zp=za,
+                output_scale=so, output_zp=zo, output_name=T[y].name, input_b_name=T[b].name,
+                input_b_scale=sb, input_b_zp=zb,
+                weight=(np.asarray(T[b].data).astype(np.int8).reshape(-1) if constant else None),
+                geometry=geometry, sources=[source(a, label)] + ([] if constant else [source(b, label)]),
+                act_min=act_min, act_max=act_max))
+            continue
+
+        if op.op == "LEAKY_RELU":
+            refuse_wide(label, "LEAKY_RELU")
+            x, y = op.inputs[0], op.outputs[0]
+            s_in, z_in = qparams(x, label)
+            s_out, z_out = qparams(y, label)
+            add_record(op, ti.OnnxQuantizedLayer(
+                op_type="LeakyRelu", name=name, input_name=T[x].name, input_scale=s_in, input_zp=z_in,
+                output_scale=s_out, output_zp=z_out, output_name=T[y].name, sources=[source(x, label)],
+                lut=leaky_relu_lut(s_in, z_in, s_out, z_out, float(o["alpha"]))))
+            continue
+
+        if op.op == "PRELU":
+            refuse_wide(label, "PRELU")
+            x, al, y = op.inputs[0], op.inputs[1], op.outputs[0]
+            s_in, z_in = qparams(x, label)
+            s_out, z_out = qparams(y, label)
+            ta = T[al]
+            if ta.data is None or ta.type != fb.INT8 or len(ta.scales) != 1 or len(ta.zero_points) != 1:
+                raise ValueError(f"{label}: alpha {ta.name!r} is not a per-tensor quantized int8 constant")
+            n = int(np.prod(T[x].shape))
+            nb = int(np.prod(ta.shape)) if len(ta.shape) else 1
+            xs, as_ = list(T[x].shape), list(ta.shape)
+            if list(T[y].shape) != xs:
+                raise ValueError(f"{label}: output {T[y].shape} differs from input {xs}")
+            # alpha broadcasts against the input; in[i] meets alpha[i % NB]
+            # when alpha, less its leading 1s, is the input's trailing axes
+            # (one slope per channel, per pixel and channel, or a scalar).
+            core = list(as_)
+            while core and core[0] == 1:
+                core = core[1:]
+            if nb != 1 and (n % nb != 0 or (core and xs[len(xs) - len(core):] != core)):
+                raise ValueError(f"{label}: alpha of shape {as_} does not broadcast along the trailing axes of "
+                                 f"{xs}")
+            sal, zal = float(ta.scales[0]), int(ta.zero_points[0])
+            m1, s1 = quantize_multiplier_tflite(float(np.float32(s_in)) / float(np.float32(s_out)))
+            m2, s2 = quantize_multiplier_tflite(float(np.float32(s_in)) * float(np.float32(sal))
+                                                / float(np.float32(s_out)))
+            add_record(op, ti.OnnxQuantizedLayer(
+                op_type="PRelu", name=name, input_name=T[x].name, input_scale=s_in, input_zp=z_in,
+                output_scale=s_out, output_zp=z_out, output_name=T[y].name, input_b_name=ta.name,
+                input_b_scale=sal, input_b_zp=zal, weight=np.asarray(ta.data).astype(np.int8).reshape(-1),
+                multipliers=[m1, m2], shifts=[-s1, -s2], geometry={"Size": n, "BroadcastSize": nb},
+                sources=[source(x, label)]))
+            continue
+
+        if op.op in ("PAD", "PADV2"):
+            refuse_wide(label, op.op)
+            x, pt_, y = op.inputs[0], op.inputs[1], op.outputs[0]
+            s_in, z_in = qparams(x, label)
+            s_out, z_out = qparams(y, label)
+            if np.float32(s_in) != np.float32(s_out) or z_in != z_out:
+                raise ValueError(f"{label}: a pad that changes the grid is not supported")
+            if T[pt_].data is None:
+                raise ValueError(f"{label}: the paddings are not a constant")
+            rank = len(T[x].shape)
+            pads = np.asarray(T[pt_].data).astype(np.int64).reshape(-1, 2)
+            if pads.shape[0] != rank:
+                raise ValueError(f"{label}: {pads.shape[0]} padding rows for a rank-{rank} input")
+            if (pads < 0).any():
+                raise ValueError(f"{label}: negative paddings are not supported")
+            shape4 = _as_4d(list(T[x].shape), label, "the input")
+            pads4 = [[0, 0]] * (4 - rank) + pads.tolist()
+            if shape4[0] != 1 or pads4[0] != [0, 0]:
+                raise ValueError(f"{label}: padding the batch axis is not supported")
+            pad_value = z_out
+            if op.op == "PADV2" and len(op.inputs) > 2 and op.inputs[2] >= 0:
+                tc = T[op.inputs[2]]
+                if tc.data is None or tc.type != fb.INT8 or tc.data.size != 1:
+                    raise ValueError(f"{label}: the pad value is not an int8 scalar constant")
+                pad_value = int(np.asarray(tc.data).reshape(-1)[0])
+            h, w, c = shape4[1:]
+            geometry = {"InputHeight": h, "InputWidth": w, "InputChannels": c,
+                        "PadTop": int(pads4[1][0]), "PadBottom": int(pads4[1][1]),
+                        "PadLeft": int(pads4[2][0]), "PadRight": int(pads4[2][1]),
+                        "PadChannelFront": int(pads4[3][0]), "PadChannelBack": int(pads4[3][1]),
+                        "PadValue": pad_value}
+            out4 = [h + geometry["PadTop"] + geometry["PadBottom"], w + geometry["PadLeft"] + geometry["PadRight"],
+                    c + geometry["PadChannelFront"] + geometry["PadChannelBack"]]
+            if int(np.prod(T[y].shape)) != int(np.prod(out4)):
+                raise ValueError(f"{label}: computed output {out4}, the model says {T[y].shape}")
+            add_record(op, ti.OnnxQuantizedLayer(
+                op_type="Pad", name=name, input_name=T[x].name, input_scale=s_in, input_zp=z_in,
+                output_scale=s_out, output_zp=z_out, output_name=T[y].name, geometry=geometry,
+                sources=[source(x, label)]))
+            continue
+
+        if op.op in ("REDUCE_MAX", "ARG_MAX"):
+            refuse_wide(label, op.op)
+            x, ax, y = op.inputs[0], op.inputs[1], op.outputs[0]
+            s_in, z_in = qparams(x, label)
+            if T[ax].data is None:
+                raise ValueError(f"{label}: the axes are not a constant")
+            shape = list(T[x].shape)
+            axes = sorted({int(v) % len(shape) for v in np.asarray(T[ax].data).reshape(-1)})
+            if not axes or axes != list(range(axes[0], axes[-1] + 1)):
+                raise ValueError(f"{label}: reducing over axes {axes} is not supported; only a contiguous run "
+                                 "of axes")
+            outer = int(np.prod(shape[:axes[0]]))
+            middle = int(np.prod(shape[axes[0]:axes[-1] + 1]))
+            inner = int(np.prod(shape[axes[-1] + 1:]))
+            if op.op == "REDUCE_MAX":
+                s_out, z_out = qparams(y, label)
+                if np.float32(s_in) != np.float32(s_out) or z_in != z_out:
+                    raise ValueError(f"{label}: a REDUCE_MAX that changes the grid is not supported "
+                                     "(TFLite Micro refuses it too)")
+                add_record(op, ti.OnnxQuantizedLayer(
+                    op_type="ReduceMax", name=name, input_name=T[x].name, input_scale=s_in, input_zp=z_in,
+                    output_scale=s_out, output_zp=z_out, output_name=T[y].name,
+                    geometry={"Outer": outer, "Reduce": middle, "Inner": inner}, sources=[source(x, label)]))
+                continue
+            if len(axes) != 1:
+                raise ValueError(f"{label}: ARG_MAX over {len(axes)} axes")
+            if T[y].type not in (fb.INT32, fb.INT64):
+                raise ValueError(f"{label}: output {T[y].name!r} is {T[y].type_name}, not int32 or int64")
+            if y != model_out:
+                raise ValueError(f"{label}: ARG_MAX must write the model's output; its indices are not an "
+                                 "activation a later layer could read")
+            if middle > 128:
+                raise ValueError(f"{label}: ARG_MAX over {middle} values; the int8 output holds indices up to 127")
+            add_record(op, ti.OnnxQuantizedLayer(
+                op_type="ArgMax", name=name, input_name=T[x].name, input_scale=s_in, input_zp=z_in,
+                output_scale=1.0, output_zp=0, output_name=T[y].name,
+                geometry={"Outer": outer, "Axis": middle, "Inner": inner}, sources=[source(x, label)]))
             continue
 
         if op is detection:

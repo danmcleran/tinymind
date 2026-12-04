@@ -38,7 +38,13 @@
  * Tensor layout:
  *
  *   input    NHWC   [H_IN][W_IN][C]
- *   output   NHWC   [H_IN + PAD_T + PAD_B][W_IN + PAD_L + PAD_R][C]
+ *   output   NHWC   [H_IN + PAD_T + PAD_B][W_IN + PAD_L + PAD_R]
+ *                   [PAD_CF + C + PAD_CB]
+ *
+ * The channel pads (PadChannelFront / PadChannelBack, default 0) put
+ * pad_value channels before and after each pixel's input channels, which is
+ * TFLite's PAD along the last axis (a ResNet shortcut that widens a map by
+ * zero channels).
  *
  * Pure integer at runtime; freestanding-safe. No <cstring>; the inner
  * loops use scalar writes so the same code compiles on all targets.
@@ -54,7 +60,9 @@ namespace tinymind {
         std::size_t PadTop_,
         std::size_t PadBottom_,
         std::size_t PadLeft_,
-        std::size_t PadRight_>
+        std::size_t PadRight_,
+        std::size_t PadChannelFront_ = 0,
+        std::size_t PadChannelBack_ = 0>
     struct QPad2D
     {
         typedef Storage_ StorageType;
@@ -69,9 +77,11 @@ namespace tinymind {
 
         static constexpr std::size_t OutputHeight   = H_IN_ + PadTop_ + PadBottom_;
         static constexpr std::size_t OutputWidth    = W_IN_ + PadLeft_ + PadRight_;
-        static constexpr std::size_t OutputChannels = C_;
+        static constexpr std::size_t PadChannelFront = PadChannelFront_;
+        static constexpr std::size_t PadChannelBack  = PadChannelBack_;
+        static constexpr std::size_t OutputChannels = PadChannelFront_ + C_ + PadChannelBack_;
         static constexpr std::size_t InputSize      = H_IN_ * W_IN_ * C_;
-        static constexpr std::size_t OutputSize     = OutputHeight * OutputWidth * C_;
+        static constexpr std::size_t OutputSize     = OutputHeight * OutputWidth * OutputChannels;
 
         static_assert(H_IN_ > 0 && W_IN_ > 0, "Input spatial dims must be > 0.");
         static_assert(C_ > 0, "Channels must be > 0.");
@@ -92,21 +102,29 @@ namespace tinymind {
                 {
                     const bool inside_w = (ow >= PadLeft_) && (ow < PadLeft_ + W_IN_);
                     const std::size_t outPixelOffset =
-                        (oh * OutputWidth + ow) * C_;
+                        (oh * OutputWidth + ow) * OutputChannels;
 
                     if (inside_h && inside_w)
                     {
                         const std::size_t ih = oh - PadTop_;
                         const std::size_t iw = ow - PadLeft_;
                         const std::size_t inPixelOffset = (ih * W_IN_ + iw) * C_;
+                        for (std::size_t c = 0; c < PadChannelFront_; ++c)
+                        {
+                            out[outPixelOffset + c] = padValue;
+                        }
                         for (std::size_t c = 0; c < C_; ++c)
                         {
-                            out[outPixelOffset + c] = in[inPixelOffset + c];
+                            out[outPixelOffset + PadChannelFront_ + c] = in[inPixelOffset + c];
+                        }
+                        for (std::size_t c = PadChannelFront_ + C_; c < OutputChannels; ++c)
+                        {
+                            out[outPixelOffset + c] = padValue;
                         }
                     }
                     else
                     {
-                        for (std::size_t c = 0; c < C_; ++c)
+                        for (std::size_t c = 0; c < OutputChannels; ++c)
                         {
                             out[outPixelOffset + c] = padValue;
                         }

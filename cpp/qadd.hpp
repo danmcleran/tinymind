@@ -567,4 +567,154 @@ namespace tinymind {
         }
     };
 
+    namespace detail {
+
+        /**
+         * QSub's reference loop: TFLite's SUB arithmetic for any parameters,
+         * which is ADD's with the two rescaled inputs subtracted. reversed
+         * subtracts a's term from b's (b - a), for a SUB whose broadcast
+         * operand is the minuend. Out of line for qaddReference's reason.
+         */
+        template<typename InA, typename InB, typename Out>
+        TINYMIND_NOINLINE void qsubReference(const InA* a, const InB* b, Out* out, std::size_t n, bool reversed,
+                                             InA zeroPointA, InB zeroPointB, int32_t left_shift,
+                                             int32_t multA, int32_t shiftA,
+                                             int32_t multB, int32_t shiftB,
+                                             const Requantizer<int32_t, Out>& requantizer)
+        {
+            const int32_t zpA = static_cast<int32_t>(zeroPointA);
+            const int32_t zpB = static_cast<int32_t>(zeroPointB);
+            const int32_t leftScale = static_cast<int32_t>(1) << left_shift;
+            const Requantizer<int32_t, Out> rq = requantizer;
+
+            for (std::size_t i = 0; i < n; ++i)
+            {
+                const int32_t scaled_a = multiplyByQuantizedMultiplier(
+                    (static_cast<int32_t>(a[i]) - zpA) * leftScale, multA, shiftA);
+                const int32_t scaled_b = multiplyByQuantizedMultiplier(
+                    (static_cast<int32_t>(b[i]) - zpB) * leftScale, multB, shiftB);
+                out[i] = rq.apply(reversed ? (scaled_b - scaled_a) : (scaled_a - scaled_b));
+            }
+        }
+
+    } // namespace detail
+
+    /**
+     * Quantized element-wise SUB (TFLite SUB semantics): out = a - b, with
+     * QAdd's parameters and rescaling (TFLite Micro prepares SUB exactly as
+     * ADD) and the two rescaled inputs subtracted instead of added. Negating
+     * an input or a multiplier and adding would not do: the reference's high
+     * multiply rounds a tie away from zero only for a positive product, so
+     * rescale(-x) is not always -rescale(x). FastAddInput's form is exact
+     * per input, so the fast loop subtracts its two results.
+     */
+    template<
+        typename InAStorage_,
+        typename InBStorage_,
+        typename OutStorage_,
+        std::size_t N_>
+    struct QSub
+    {
+        typedef InAStorage_ InAType;
+        typedef InBStorage_ InBType;
+        typedef OutStorage_ OutType;
+
+        static constexpr std::size_t Size = N_;
+
+        InAType input_a_zero_point;
+        InBType input_b_zero_point;
+        int32_t left_shift;
+        int32_t input_a_multiplier;
+        int32_t input_a_shift;
+        int32_t input_b_multiplier;
+        int32_t input_b_shift;
+        Requantizer<int32_t, OutType> output_requantizer;
+
+        void forward(const InAType* a, const InBType* b, OutType* out) const
+        {
+            detail::FastAddInput<InAType> fastA;
+            detail::FastAddInput<InBType> fastB;
+            detail::FastRequantizer<OutType> fastOut;
+            if (fastA.init(input_a_zero_point, left_shift, input_a_multiplier, input_a_shift) &&
+                fastB.init(input_b_zero_point, left_shift, input_b_multiplier, input_b_shift) &&
+                fastOut.init(output_requantizer))
+            {
+                for (std::size_t i = 0; i < N_; ++i)
+                {
+                    const int32_t difference = fastA.apply(static_cast<int32_t>(a[i])) -
+                                               fastB.apply(static_cast<int32_t>(b[i]));
+                    out[i] = fastOut.apply(difference);
+                }
+                return;
+            }
+            detail::qsubReference(a, b, out, N_, false, input_a_zero_point, input_b_zero_point, left_shift,
+                                  input_a_multiplier, input_a_shift,
+                                  input_b_multiplier, input_b_shift, output_requantizer);
+        }
+    };
+
+    /**
+     * QSub with operand B broadcast, as QAddBroadcast: a holds N values, b
+     * holds NB, and a[i] meets b[i % NB]. Subtraction does not commute, so
+     * Reversed_ says which operand is the minuend: false computes a - b,
+     * true b - a (a SUB whose first operand is the broadcast one, which the
+     * caller passes as b with its own parameters).
+     */
+    template<
+        typename InAStorage_,
+        typename InBStorage_,
+        typename OutStorage_,
+        std::size_t N_,
+        std::size_t NB_,
+        bool Reversed_ = false>
+    struct QSubBroadcast
+    {
+        typedef InAStorage_ InAType;
+        typedef InBStorage_ InBType;
+        typedef OutStorage_ OutType;
+
+        static constexpr std::size_t Size = N_;
+        static constexpr std::size_t BroadcastSize = NB_;
+        static constexpr bool Reversed = Reversed_;
+
+        static_assert(NB_ > 0 && N_ % NB_ == 0, "B's size must divide A's.");
+
+        InAType input_a_zero_point;
+        InBType input_b_zero_point;
+        int32_t left_shift;
+        int32_t input_a_multiplier;
+        int32_t input_a_shift;
+        int32_t input_b_multiplier;
+        int32_t input_b_shift;
+        Requantizer<int32_t, OutType> output_requantizer;
+
+        void forward(const InAType* a, const InBType* b, OutType* out) const
+        {
+            detail::FastAddInput<InAType> fastA;
+            detail::FastAddInput<InBType> fastB;
+            detail::FastRequantizer<OutType> fastOut;
+            if (fastA.init(input_a_zero_point, left_shift, input_a_multiplier, input_a_shift) &&
+                fastB.init(input_b_zero_point, left_shift, input_b_multiplier, input_b_shift) &&
+                fastOut.init(output_requantizer))
+            {
+                for (std::size_t base = 0; base < N_; base += NB_)
+                {
+                    for (std::size_t c = 0; c < NB_; ++c)
+                    {
+                        const int32_t sa = fastA.apply(static_cast<int32_t>(a[base + c]));
+                        const int32_t sb = fastB.apply(static_cast<int32_t>(b[c]));
+                        out[base + c] = fastOut.apply(Reversed_ ? (sb - sa) : (sa - sb));
+                    }
+                }
+                return;
+            }
+            for (std::size_t base = 0; base < N_; base += NB_)
+            {
+                detail::qsubReference(a + base, b, out + base, NB_, Reversed_, input_a_zero_point,
+                                      input_b_zero_point, left_shift, input_a_multiplier, input_a_shift,
+                                      input_b_multiplier, input_b_shift, output_requantizer);
+            }
+        }
+    };
+
 } // namespace tinymind
