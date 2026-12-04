@@ -88,6 +88,16 @@ Mapping onto tinymind's int8 layers:
                                    integer kernel, within one step
     Split / Slice (one axis)    -> "Slice" records for QSlice
     Transpose                   -> a "Transpose" record for QTranspose
+    MatMul of two activations / QLinearMatMul with an activation B
+                                -> a "BatchMatMul" record for QBatchMatMul
+                                   (TFLite's integer BATCH_MATMUL, within
+                                   one step), with Transpose records that
+                                   move a 4-D operand with channels to
+                                   NCHW and the result back to NHWC
+    ReduceMax (float, a grid of its own) -> a "ReduceMax" record on the
+                                   input's grid and a "Lookup" table onto
+                                   the output's, exact
+    ArgMax (the model's output) -> an "ArgMax" record for QArgMax, exact
       (the axes of a 4-D map mapped from NCHW to tinymind's NHWC; a move
       whose QuantizeLinear changes the grid is followed by a "Lookup"
       requantization table, and the integer shape arithmetic torch exports
@@ -1259,7 +1269,19 @@ def parse_onnx_model(model_path: str) -> list[OnnxQuantizedLayer]:
     # in float (DequantizeLinear -> Slice -> Transpose -> QuantizeLinear):
     # float_moved[t] = (the int8 tensor a record writes, scale, zp).
     float_moved: dict[str, tuple] = {}
-    LAYOUT_OPS = ("Pad", "Resize", "Split", "Slice", "Transpose")
+    LAYOUT_OPS = ("Pad", "Resize", "Split", "Slice", "Transpose", "ReduceMax")
+
+    def quantized_after_moves(tensor, label):
+        """quantized_output, through a float Flatten, Reshape or Identity
+        (a ReduceMax flattened for a Gemm): those move nothing, and the
+        parser follows them on both sides."""
+        t = tensor
+        while True:
+            users = consumers.get(t, [])
+            if len(users) == 1 and users[0].op_type in ("Flatten", "Reshape", "Identity"):
+                t = users[0].output[0]
+                continue
+            return quantized_output(t, label)
 
     def in_float(node):
         return dq_source(node.input[0]) is not None or node.input[0] in float_moved
@@ -1284,7 +1306,7 @@ def parse_onnx_model(model_path: str) -> list[OnnxQuantizedLayer]:
                     float_moved[o] = (f"{o}::int8", xs, xz)
                     outs.append((f"{o}::int8", o, xs, xz))
                     continue
-                q = quantized_output(o, label)
+                q = quantized_after_moves(o, label)
                 if q is None:
                     raise ValueError(f"{label}: {what} output {o} is not quantized by a single QuantizeLinear")
                 outs.append((q[2], o, q[0], q[1]))
@@ -1574,6 +1596,178 @@ def parse_onnx_model(model_path: str) -> list[OnnxQuantizedLayer]:
                                         input_zp=xz, output_scale=xs, output_zp=xz, geometry=geometry),
                      y or raw, ys, yz, out_shape)
 
+    def reduced_layout(label, what, tensor, axes, keepdims):
+        """(outer, reduced, inner, output shape) of a reduction over the ONNX
+        axes of tensor, in tinymind's memory order: the reduced axes must be
+        one run there (size-1 axes between them are taken along), and a
+        result of rank below 4 must keep its axes in ONNX's order, since
+        only a 4-D tensor is held as NHWC."""
+        shape = shapes.get(tensor)
+        mem, axis_of = memory_layout(tensor, label, what)
+        rank = len(shape)
+        reduced = sorted({a % rank for a in axes})
+        lo = min(axis_of[a] for a in reduced)
+        hi = max(axis_of[a] for a in reduced)
+        inside = {axis_of[a] for a in reduced}
+        if any(mem[d] != 1 for d in range(lo, hi + 1) if d not in inside):
+            raise ValueError(f"{label}: a {what} over axes {reduced} of {shape}, which are not adjacent in "
+                             "tinymind's NHWC order, is not supported")
+        keep = [a for a in range(rank) if a not in reduced]
+        out_shape = [1 if a in reduced else shape[a] for a in range(rank)] if keepdims else \
+            [shape[a] for a in keep]
+        if len(out_shape) != 4:
+            order = [a for a in keep if shape[a] != 1]
+            if order != sorted(order, key=lambda a: axis_of[a]):
+                raise ValueError(f"{label}: a {what} whose result {out_shape} would be held in another order "
+                                 "than ONNX's is not supported (keepdims=1 keeps a map's NHWC order)")
+        return (int(np.prod(mem[:lo])), int(np.prod(mem[lo:hi + 1])), int(np.prod(mem[hi + 1:])), out_shape)
+
+    def reduce_axes(node, label):
+        a = attrs(node)
+        rank = len(shapes.get(node.input[0]) or [])
+        if len(node.input) > 1 and node.input[1]:
+            axes = const_ints(node.input[1], label, "axes")
+        else:
+            axes = list(a.get("axes", []))
+        if not axes:
+            if a.get("noop_with_empty_axes", 0):
+                raise ValueError(f"{label}: a {node.op_type} with no axes and noop_with_empty_axes is not "
+                                 "supported")
+            axes = list(range(rank))
+        return axes, bool(a.get("keepdims", 1))
+
+    def parse_reduce_max(node):
+        """ReduceMax keeps its input's grid, as a move does: ONNX Runtime
+        leaves it in float and quantizes the result onto a grid of its own,
+        so the max runs on the input's grid and a Lookup table requantizes
+        it (QuantizeLinear never reorders two values, so this is exact)."""
+        label = node_label(node)
+        x, xs, xz, ((y, raw, ys, yz),) = grid_preserving_io(node, label, "ReduceMax")
+        axes, keepdims = reduce_axes(node, label)
+        outer, middle, inner, out_shape = reduced_layout(label, "ReduceMax", node.input[0], axes, keepdims)
+        set_shape((raw, y), out_shape)
+        append_moved(OnnxQuantizedLayer(op_type="ReduceMax", name=label, input_name=x, input_scale=xs,
+                                        input_zp=xz, output_scale=xs, output_zp=xz,
+                                        geometry={"Outer": outer, "Reduce": middle, "Inner": inner}),
+                     y or raw, ys, yz, out_shape)
+
+    graph_outputs = {o.name for o in graph.output}
+
+    def parse_argmax(node):
+        """ArgMax over one axis, as the model's output: the index of the
+        first largest int8 value, which is the first largest dequantized
+        one (dequantizing never reorders two values)."""
+        label = node_label(node)
+        a = attrs(node)
+        if a.get("select_last_index", 0):
+            raise ValueError(f"{label}: ArgMax with select_last_index=1 is not supported (the first index)")
+        t = node.output[0]
+        while len(consumers.get(t, [])) == 1 and consumers[t][0].op_type == "Identity":
+            t = consumers[t][0].output[0]
+        if t not in graph_outputs or consumers.get(t):
+            raise ValueError(f"{label}: ArgMax must write the model's output; its indices are not an "
+                             "activation a later layer could read")
+        if in_float(node):
+            x, xs, xz = float_moved[node.input[0]] if node.input[0] in float_moved else \
+                dq_activation(node.input[0], label)
+        else:
+            x = node.input[0]
+            xs, xz = int8_grid(x, label)
+        outer, middle, inner, out_shape = reduced_layout(label, "ArgMax", node.input[0], [a.get("axis", 0)],
+                                                         bool(a.get("keepdims", 1)))
+        if middle > 128:
+            raise ValueError(f"{label}: ArgMax over {middle} values; the int8 output holds indices up to 127")
+        shapes[node.output[0]] = out_shape
+        layers.append(OnnxQuantizedLayer(op_type="ArgMax", name=label, input_name=x, input_scale=xs,
+                                         input_zp=xz, output_name=node.output[0], output_scale=1.0, output_zp=0,
+                                         geometry={"Outer": outer, "Axis": middle, "Inner": inner}))
+
+    def to_onnx_order(label, tensor, scale, zp, mem, what):
+        """The int8 tensor in ONNX's order: a 4-D map with more than one
+        channel goes through a Transpose record from NHWC to NCHW."""
+        if len(mem) != 4 or mem[3] == 1:
+            return tensor
+        dims, p = transpose_canonical(mem, [0, 3, 1, 2])
+        pad = 4 - len(dims)
+        geometry = {f"D{k}": ([1] * pad + dims)[k] for k in range(4)}
+        geometry.update({f"P{k}": (list(range(pad)) + [v + pad for v in p])[k] for k in range(4)})
+        out = f"{label}::{what}_nchw"
+        layers.append(OnnxQuantizedLayer(op_type="Transpose", name=f"{label}_{what}_nchw", input_name=tensor,
+                                         input_scale=scale, input_zp=zp, output_name=out, output_scale=scale,
+                                         output_zp=zp, geometry=geometry))
+        return out
+
+    def parse_activation_matmul(node):
+        """MatMul of two activations (QDQ: DequantizeLinear inputs and a
+        QuantizeLinear; QOperator: QLinearMatMul): QBatchMatMul, TFLite's
+        integer BATCH_MATMUL, within one step of ONNX Runtime. An operand
+        that is a 4-D map with channels is moved to ONNX's NCHW order by a
+        Transpose record, and the result moved back to NHWC."""
+        label = node_label(node)
+        if node.op_type == "QLinearMatMul":
+            a_t, as_, az, b_t, bs, bz, ys_t, yz_t = node.input[:8]
+            sa, za = scalar_scale(as_, label), int(zero_point(az, label)[0])
+            sb, zb = scalar_scale(bs, label), int(zero_point(bz, label)[0])
+            ys, yz = scalar_scale(ys_t, label), int(zero_point(yz_t, label)[0])
+            ta, tb, y = a_t, b_t, node.output[0]
+            sa_t, sb_t = a_t, b_t
+        else:
+            ta, sa, za = dq_activation(node.input[0], label)
+            tb, sb, zb = dq_activation(node.input[1], label)
+            q_out = quantized_output(node.output[0], label)
+            if q_out is None:
+                raise ValueError(f"{label}: MatMul output is not quantized by a single QuantizeLinear")
+            ys, yz, y = q_out
+            sa_t, sb_t = node.input[0], node.input[1]
+        la, lb = shapes.get(sa_t), shapes.get(sb_t)
+        if la is None or lb is None or len(la) < 2 or len(lb) < 2:
+            raise ValueError(f"{label}: MatMul of shapes {la} and {lb} is not supported (matrices or batches "
+                             "of them)")
+        mem_a, _ = memory_layout(sa_t, label, "MatMul")
+        mem_b, _ = memory_layout(sb_t, label, "MatMul")
+        m, k = la[-2], la[-1]
+        kb, n = lb[-2], lb[-1]
+        if k != kb:
+            raise ValueError(f"{label}: inner dimensions {k} and {kb} differ")
+        if k > 33025:
+            raise ValueError(f"{label}: an inner dimension of {k} could overflow the int32 sum")
+        rank = max(len(la), len(lb))
+        ba = [1] * (rank - len(la)) + la[:-2]
+        bb = [1] * (rank - len(lb)) + lb[:-2]
+        ob = [max(p, q) for p, q in zip(ba, bb)]
+        flags = {}
+        for side, bd in (("Lhs", ba), ("Rhs", bb)):
+            if bd == ob:
+                flags[f"{side}Broadcast"] = False
+            elif int(np.prod(bd)) == 1:
+                flags[f"{side}Broadcast"] = True
+            else:
+                raise ValueError(f"{label}: broadcasting batch dimensions {ba} and {bb} is supported only when "
+                                 "each operand has all of them or none")
+        out_shape = ob + [m, n]
+        ta = to_onnx_order(label, ta, sa, za, mem_a, "a")
+        tb = to_onnx_order(label, tb, sb, zb, mem_b, "b")
+        q, sh = quantize_multiplier(sa * sb / ys)
+        back = len(out_shape) == 4 and out_shape[1] != 1
+        out = f"{y}::nchw" if back else y
+        shapes[out] = out_shape
+        layers.append(OnnxQuantizedLayer(
+            op_type="BatchMatMul", name=label, input_name=ta, input_scale=sa, input_zp=za, output_name=out,
+            output_scale=ys, output_zp=yz, input_b_name=tb, input_b_scale=sb, input_b_zp=zb,
+            multipliers=[q], shifts=[sh],
+            geometry={"Batches": int(np.prod(ob)) if ob else 1, "M": m, "K": k, "N": n, "AdjX": False,
+                      "AdjY": False, **flags}))
+        shapes[y] = out_shape
+        if back:
+            c, h, w = out_shape[1:]
+            dims, p = transpose_canonical([1, c, h, w], [0, 2, 3, 1])
+            pad = 4 - len(dims)
+            geometry = {f"D{j}": ([1] * pad + dims)[j] for j in range(4)}
+            geometry.update({f"P{j}": (list(range(pad)) + [v + pad for v in p])[j] for j in range(4)})
+            layers.append(OnnxQuantizedLayer(op_type="Transpose", name=f"{label}_nhwc", input_name=out,
+                                             input_scale=ys, input_zp=yz, output_name=y, output_scale=ys,
+                                             output_zp=yz, geometry=geometry))
+
     # ------------------------------------------------------------- walk
     for node in graph.node:
         if id(node) in skip_nodes or (node.output and node.output[0] in folded):
@@ -1597,6 +1791,12 @@ def parse_onnx_model(model_path: str) -> list[OnnxQuantizedLayer]:
             if target.size != 2:
                 raise ValueError(f"{node_label(node)}: only a Reshape to 2D (a flatten) is supported")
             flatten_to_2d(node.output[0], node.input[0])
+            continue
+        if op == "MatMul" and not is_constant(node.input[1]):
+            parse_activation_matmul(node)
+            continue
+        if op == "QLinearMatMul" and node.input[3] not in inits:
+            parse_activation_matmul(node)
             continue
         if op in ("Conv", "Gemm", "MatMul", "ConvTranspose"):
             parse_qdq_weight_node(node)
@@ -1638,6 +1838,12 @@ def parse_onnx_model(model_path: str) -> list[OnnxQuantizedLayer]:
         if op == "Transpose":
             parse_transpose(node)
             continue
+        if op == "ReduceMax":
+            parse_reduce_max(node)
+            continue
+        if op == "ArgMax":
+            parse_argmax(node)
+            continue
         if op == "Mul":
             parse_qdq_mul(node)
             continue
@@ -1678,7 +1884,7 @@ def parse_onnx_model(model_path: str) -> list[OnnxQuantizedLayer]:
                          "tinymind_import_onnx maps Conv (depthwise too), Gemm, MatMul(+Add), Add, "
                          "Mul, Sub, Max, Min, Concat, MaxPool, AveragePool, GlobalAveragePool, Relu, Sigmoid, "
                          "Tanh, Softmax, HardSigmoid, HardSwish, LeakyRelu, PRelu, Gelu (opset 20), Pad, "
-                         "Resize, Split, Slice, Transpose, "
+                         "Resize, Split, Slice, Transpose, ReduceMax, ArgMax, MatMul of two activations, "
                          "Flatten, Reshape-to-2D and their QOperator forms")
     check_layer_graph(graph, inits, layers)
     return layers
@@ -1926,7 +2132,7 @@ def check_layer_graph(graph, inits, layers: list[OnnxQuantizedLayer]) -> None:
     written: dict[str, int] = {}
     for i, layer in enumerate(layers):
         reads = [(layer.input_name, layer.input_scale, layer.input_zp)]
-        if layer.op_type in ("Add", "Mul", "Sub", "Maximum", "Minimum") and layer.weight is None:
+        if layer.op_type in ("Add", "Mul", "Sub", "Maximum", "Minimum", "BatchMatMul") and layer.weight is None:
             reads.append((layer.input_b_name, layer.input_b_scale, layer.input_b_zp))
         if layer.op_type == "Concat":
             reads = list(layer.inputs)
