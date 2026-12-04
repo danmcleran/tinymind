@@ -591,6 +591,48 @@ def input_residual():
     return tf.keras.Model(x, L.Dense(3)(L.Flatten()(y)))
 
 
+def elementwise_ops():
+    """SUB of two maps and of a map from its own pooled [1, 1, 1, C] vector
+    (the broadcast operand first, so the importer swaps the operands),
+    MAXIMUM and MINIMUM of two maps, LEAKY_RELU, PRELU with one slope per
+    channel, PAD over H and W and along the channels, and REDUCE_MAX over H
+    and W (Keras' GlobalMaxPooling2D)."""
+    L = tf.keras.layers
+    x = L.Input((8, 7, 4))
+    y = L.Conv2D(6, 3, padding="same")(x)
+    d = L.Subtract()([y, L.Conv2D(6, 1)(x)])
+    g = L.GlobalAveragePooling2D(keepdims=True)(d)
+    d = L.Subtract()([g, d])
+    m = L.Maximum()([d, L.Conv2D(6, 1)(x)])
+    m = L.Minimum()([m, L.Conv2D(6, 1)(x)])
+    m = L.LeakyReLU(0.1)(m)
+    m = L.PReLU(shared_axes=[1, 2])(m)
+    m = L.ZeroPadding2D(((1, 0), (2, 1)))(m)
+    m = L.Lambda(lambda t: tf.pad(t, [[0, 0], [0, 0], [0, 0], [1, 2]]))(m)
+    m = L.Conv2D(5, 3)(m)
+    g = L.GlobalMaxPooling2D()(m)
+    return tf.keras.Model(x, L.Dense(5)(g))
+
+
+def constant_operands():
+    """SUB and MAXIMUM by constants (a channel vector and a scalar), a
+    REDUCE_MAX over the channels, a negative LEAKY_RELU slope, a PRELU with a
+    slope per element, and ARG_MAX writing the model's output."""
+    L = tf.keras.layers
+    x = L.Input((6, 5, 3))
+    y = L.Conv2D(4, 3, padding="same")(x)
+    # After a max pool, so the converter cannot fold the constant into the
+    # convolution's bias.
+    y = L.MaxPooling2D(2)(y)
+    y = L.Lambda(lambda t: t - tf.constant([0.1, -0.2, 0.3, 0.05]))(y)
+    y = L.Lambda(lambda t: tf.maximum(t, 0.25))(y)
+    y = L.Lambda(lambda t: tf.nn.leaky_relu(t, alpha=-0.3))(y)
+    y = L.PReLU()(y)
+    y = L.Lambda(lambda t: tf.reduce_max(t, axis=3))(y)
+    y = L.Dense(9)(L.Flatten()(y))
+    return tf.keras.Model(x, L.Lambda(lambda t: tf.argmax(t, axis=-1, output_type=tf.int32))(y))
+
+
 def stream_time_h():
     """Time along H, frames of 5 x 3 values. One tensor (a) is read by
     windows of 3 and of 5 frames, so its history serves two offsets; a
@@ -802,6 +844,25 @@ class ExhaustiveOps(unittest.TestCase):
             exponents.add(np.sign(tt.quantize_multiplier_tflite(hires / float(np.float32(3.0 / 32768.0)))[1]))
         self.assertTrue({-1, 1} <= exponents, exponents)
 
+    def test_leaky_relu_table(self):
+        """TFLM's LEAKY_RELU for every int8 input, with slopes below 0, between
+        0 and 1 and above 1 (the alpha multiplier then shifts left), over
+        input ranges from +-0.1 to +-120."""
+        q = np.arange(-128, 128, dtype=np.int8).reshape(1, 256)
+        cases = 0
+        for alpha in (-0.4, 0.01, 0.2, 0.75, 3.0):
+            for k, spread in enumerate((0.05, 1.0, 6.0, 60.0)):
+                blob = self.single_op(lambda x: tf.keras.layers.Lambda(
+                    lambda t: tf.nn.leaky_relu(t, alpha=alpha))(x), (256,), spread, 50 + k)
+                self.assertIn("LEAKY_RELU", [o.op for o in fb.read_tflite(blob).operators])
+                layers = tt.parse_tflite_model(blob)
+                self.assertEqual([l.op_type for l in layers], ["LeakyRelu"])
+                want = tflm_run(blob, q).reshape(-1).astype(int).tolist()
+                self.assertEqual(layers[0].lut, want, (alpha, spread, layers[0].input_scale, layers[0].input_zp))
+                self.assertGreater(len(set(want)), 16)
+                cases += 1
+        self.assertEqual(cases, 20)
+
     def test_gelu_table(self):
         """GELU, exact and approximate, for every int8 input against
         TensorFlow Lite's reference kernel (TFLM has no GELU kernel): at the
@@ -877,7 +938,9 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(mismatches, 0, f"{mismatches} of {want.size} outputs differ from TFLM")
         self.assertGreater(len(np.unique(want)), 2, "outputs are degenerate; the test proves little")
         self.assertTrue(all(l.bias is not None for l in layers
-                            if l.weight is not None and l.op_type not in ("Mul", "Add")),  # their constants are no weights
+                            if l.weight is not None
+                            and l.op_type not in ("Mul", "Add", "Sub", "Maximum", "Minimum", "PRelu")),
+                        # their constants are no weights
                         "a weight layer has no bias; the bias path is untested")
         return layers, gen
 
@@ -991,6 +1054,47 @@ class EndToEnd(unittest.TestCase):
         np.testing.assert_array_equal(got, want)
         np.testing.assert_array_equal(got_b, want)
         self.assertGreater(len(np.unique(want)), 2)
+
+    def test_elementwise_ops(self):
+        layers, _ = self.check(elementwise_ops(), 21, ["SUB", "MAXIMUM", "MINIMUM", "LEAKY_RELU", "PRELU",
+                                                         "PAD", "REDUCE_MAX"])
+        kinds = [l.op_type for l in layers]
+        for kind in ("Sub", "Maximum", "Minimum", "LeakyRelu", "PRelu", "Pad", "ReduceMax"):
+            self.assertIn(kind, kinds)
+        subs = [l for l in layers if l.op_type == "Sub"]
+        self.assertTrue(any(l.geometry.get("Reversed") for l in subs), "a SUB whose broadcast operand is first")
+        self.assertTrue(any(l.geometry["BroadcastSize"] == l.geometry["Size"] for l in subs), "an element-wise SUB")
+        pads = [l.geometry for l in layers if l.op_type == "Pad"]
+        self.assertTrue(any(g["PadChannelFront"] or g["PadChannelBack"] for g in pads), "a channel pad")
+        self.assertTrue(any(g["PadTop"] != g["PadBottom"] for g in pads), "an uneven spatial pad")
+        blob = convert(elementwise_ops(), seed=21)
+        qs = random_inputs(blob, 16, 21)
+        want = tflm_int8_outputs(blob, qs, False)
+        with tempfile.TemporaryDirectory() as d:
+            exe, _, _ = build_model(blob, d, "eltblob", weights_blob=True)
+            got = run_exe(exe, qs)
+        np.testing.assert_array_equal(got, want)
+
+    def test_constant_operands_and_argmax(self):
+        layers, gen = self.check(constant_operands(), 22, ["SUB", "MAXIMUM", "LEAKY_RELU", "PRELU",
+                                                             "REDUCE_MAX", "ARG_MAX"], n=96)
+        self.assertEqual(layers[-1].op_type, "ArgMax")
+        self.assertTrue(any(l.op_type == "Sub" and l.weight is not None and l.geometry["BroadcastSize"] == 4
+                            for l in layers), "a SUB of a constant channel vector")
+        self.assertTrue(any(l.op_type == "Maximum" and l.weight is not None and l.geometry["BroadcastSize"] == 1
+                            for l in layers), "a MAXIMUM by a constant scalar")
+        prelu = next(l for l in layers if l.op_type == "PRelu")
+        self.assertEqual(prelu.geometry["BroadcastSize"], prelu.geometry["Size"])
+        reduce = next(l for l in layers if l.op_type == "ReduceMax")
+        self.assertEqual(reduce.geometry["Inner"], 1)
+        self.assertEqual(gen.output_size, 1)
+        blob = convert(constant_operands(), seed=22)
+        qs = random_inputs(blob, 16, 22)
+        want = tflm_int8_outputs(blob, qs, False)
+        with tempfile.TemporaryDirectory() as d:
+            exe, _, _ = build_model(blob, d, "constblob", weights_blob=True)
+            got = run_exe(exe, qs)
+        np.testing.assert_array_equal(got, want)
 
     def test_dilated_and_grouped_convolutions(self):
         """Dilated, grouped and depth-multiplier convolutions, against
@@ -1713,7 +1817,24 @@ class Refusals(unittest.TestCase):
         L = tf.keras.layers
         x = L.Input((8,))
         y = L.Dense(8)(x)
-        self.refuses(tf.keras.Model(x, L.Subtract()([y, L.Dense(8)(x)])), "unsupported operator SUB")
+        self.refuses(tf.keras.Model(x, L.Lambda(tf.abs)(y)), "unsupported operator ABS")
+
+    def test_reduce_and_argmax_limits(self):
+        L = tf.keras.layers
+        x = L.Input((5, 4, 3))
+        y = L.Conv2D(4, 3, padding="same")(x)
+        self.refuses(tf.keras.Model(x, L.Lambda(lambda t: tf.reduce_max(t, axis=[1, 3]))(y)),
+                     "only a contiguous run of axes")
+        x = L.Input((8,))
+        y = L.Dense(200)(x)
+        self.refuses(tf.keras.Model(x, L.Lambda(lambda t: tf.argmax(t, axis=-1, output_type=tf.int32))(y)),
+                     "indices up to 127")
+
+    def test_sixteen_by_eight_sub(self):
+        L = tf.keras.layers
+        x = L.Input((8,))
+        y = L.Subtract()([L.Dense(8)(x), L.Dense(8)(x)])
+        self.refuses(tf.keras.Model(x, L.Dense(3)(y)), "SUB is not supported in a 16x8 model", sixteen=True)
 
 
 if __name__ == "__main__":

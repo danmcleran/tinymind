@@ -90,6 +90,8 @@
 #include "qmul.hpp"
 #include "qconcat.hpp"
 #include "qpad.hpp"
+#include "qminmax.hpp"
+#include "qprelu.hpp"
 #include "qbatchnorm.hpp"
 #include "qlayernorm.hpp"
 #include "qsoftmax.hpp"
@@ -1003,6 +1005,26 @@ bool exerciseQuantPipeline()
     static int8_t tc_out[8 * 8 * 2];
     tconv.forward(gc_x, tc_out);
     cat_b.forward(se_gate, cat_out);
+    // SUB of a channel vector, PReLU, a channel pad, MAXIMUM, REDUCE_MAX and
+    // ARG_MAX over the result.
+    const tinymind::QSubBroadcast<int8_t, int8_t, int8_t, 6, 3, true> elt_sub = {
+        0, 0, 20, 1 << 30, 0, 1 << 30, 0, {1 << 30, 19, 0, -128, 127}};
+    int8_t elt_a[6] = {0, 0, 0, 0, 0, 0};
+    elt_sub.forward(se_out, se_gate, elt_a);
+    const tinymind::QPRelu<int8_t, int8_t, 6, 3> elt_prelu = {
+        0, 0, {1 << 30, 0, 0, -128, 127}, {1 << 30, 7, 0, -128, 127}};
+    elt_prelu.forward(elt_a, se_gate, elt_a);
+    const tinymind::QPad2D<int8_t, 1, 2, 3, 0, 0, 0, 0, 1, 0> elt_pad = {-5};
+    int8_t elt_padded[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+    elt_pad.forward(elt_a, elt_padded);
+    const tinymind::QMinMaxBroadcast<int8_t, 8, 1, true> elt_max = {};
+    elt_max.forward(elt_padded, se_gate, elt_padded);
+    const tinymind::QReduceMax<int8_t, 1, 2, 4> elt_reduce = {};
+    int8_t elt_reduced[4] = {0, 0, 0, 0};
+    elt_reduce.forward(elt_padded, elt_reduced);
+    const tinymind::QArgMax<int8_t, int8_t, 1, 4, 1> elt_argmax = {};
+    int8_t elt_index[1] = {0};
+    elt_argmax.forward(elt_reduced, elt_index);
     tinymind::Requantizer<int32_t, int8_t> wb_requantizer = {0, 0, 0, 0, 0};
     const bool wb_ok =
         tinymind::checkWeightBlob(wb, sizeof(wb), 0x12345678u, 12u, nullptr) == tinymind::WeightBlobStatus::Ok &&
@@ -1230,6 +1252,7 @@ bool exerciseQuantPipeline()
         && det_out.count == 2u && det_out.classes[0] == 0 && det_out.boxes[1].ymin > 0.5f
         && wb_ok && wb_requantizer.shift == 2
         && valueIsLive(cat_out[9])
+        && valueIsLive(elt_reduced[3]) && valueIsLive(elt_index[0])
         && valueIsLive(gc_out[31])
         && valueIsLive(tc_out[127])
         && valueIsLive(out16x8[1]) && valueIsLive(act16)

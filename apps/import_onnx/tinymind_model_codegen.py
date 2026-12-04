@@ -105,10 +105,11 @@ def _align(n: int, alignment: int) -> int:
 
 # Records whose kernel reads element j before it writes element j and touches
 # no other element, so the output may overwrite an input of the same size.
-IN_PLACE_OPS = ("Relu", "Sigmoid", "Tanh", "HardSwish", "HardSigmoid", "Gelu", "Add", "Mul")
+IN_PLACE_OPS = ("Relu", "Sigmoid", "Tanh", "HardSwish", "HardSigmoid", "Gelu", "Add", "Mul", "Sub", "Maximum",
+                "Minimum", "LeakyRelu", "PRelu")
 
 # Element-wise activations a 256-entry int8 table computes (layer.lut).
-LUT_OPS = ("Sigmoid", "Tanh", "HardSwish", "HardSigmoid", "Gelu")
+LUT_OPS = ("Sigmoid", "Tanh", "HardSwish", "HardSigmoid", "Gelu", "LeakyRelu")
 
 
 def plan_memory(layers, sizes: dict, alignment: int = 4, in_place: bool = True,
@@ -448,7 +449,32 @@ def output_size(layer, sizes: dict) -> int:
         return g["OutputHeight"] * g["OutputWidth"] * g["NumFilters"]
     if layer.op_type == "DetectionPostProcess":
         return 0        # writes the caller's QDetections, not an activation
+    if layer.op_type == "Pad":
+        return math.prod(_pad_output_shape(g))
+    if layer.op_type in ("ReduceMax", "ArgMax"):
+        return g["Outer"] * g["Inner"]
     return sizes[layer.sources[0]]
+
+
+def _pad_output_shape(g: dict) -> tuple:
+    return (g["InputHeight"] + g["PadTop"] + g["PadBottom"], g["InputWidth"] + g["PadLeft"] + g["PadRight"],
+            g["InputChannels"] + g["PadChannelFront"] + g["PadChannelBack"])
+
+
+def _pad_typedef(g: dict, nm: str) -> str:
+    return (f"typedef tinymind::QPad2D<int8_t, {g['InputHeight']}, {g['InputWidth']}, {g['InputChannels']}, "
+            f"{g['PadTop']}, {g['PadBottom']}, {g['PadLeft']}, {g['PadRight']}, {g['PadChannelFront']}, "
+            f"{g['PadChannelBack']}> {nm}_type;")
+
+
+def _sub_typedef(g: dict, nm: str, n) -> str:
+    rev = ", true" if g.get("Reversed") else ""
+    return f"typedef tinymind::QSubBroadcast<int8_t, int8_t, int8_t, {n}, {g['BroadcastSize']}{rev}> {nm}_type;"
+
+
+def _minmax_typedef(layer, nm: str, n) -> str:
+    return (f"typedef tinymind::QMinMaxBroadcast<int8_t, {n}, {layer.geometry['BroadcastSize']}, "
+            f"{'true' if layer.op_type == 'Maximum' else 'false'}> {nm}_type;")
 
 
 def detection_half_size_table(box_scale: float, box_zp: int, size_scale: float) -> list:
@@ -784,7 +810,7 @@ class GeneratedModel:
 # Records that slide a window over their input; along the time axis the
 # window is what a streaming model keeps a history for.
 WINDOWED_OPS = ("Conv", "DepthwiseConv", "AveragePool", "MaxPool", "AvgPool2D")
-PER_FRAME_OPS = ("Relu", "Sigmoid", "Tanh", "Add")
+PER_FRAME_OPS = ("Relu", "Sigmoid", "Tanh", "Add", "LeakyRelu")
 
 
 @dataclass
@@ -837,6 +863,10 @@ def _out_shape(layer, shapes: dict) -> tuple:
         return (1, 1, g["InputChannels"])
     if layer.op_type == "Dense":
         return (1, 1, g["NumOutputs"])
+    if layer.op_type == "Pad":
+        return _pad_output_shape(g)
+    if layer.op_type in ("ReduceMax", "ArgMax"):
+        return (1, 1, g["Outer"] * g["Inner"])
     return shapes[layer.sources[0]]
 
 
@@ -1428,6 +1458,62 @@ def _blob_layers(layers, palette_bits: Optional[int] = None, palette_per_channel
                        f"{g['BroadcastSize']}> {nm}_type;")
             code = (f"        {{\n            const model_detail::{nm}_type layer = {{{P}a_zp, {P}b_zp, "
                     f"{P}requantizer}};\n            layer.forward(@SRC@, {b}, @DST@);\n        }}\n")
+        elif op == "Sub":
+            a = qadd_params(layer.input_scale, layer.input_b_scale, layer.output_scale)
+            fields.append(BlobField(f"{nm}_a_zp", "i8", 1, int(layer.input_zp)))
+            fields.append(BlobField(f"{nm}_b_zp", "i8", 1, int(layer.input_b_zp)))
+            fields.append(BlobField(f"{nm}_left_shift", "i32", 1, int(a["left_shift"]), 0, 22))
+            fields.append(BlobField(f"{nm}_a_multiplier", "i32", 1, int(a["input_a_multiplier"]), 0, INT32_MAX))
+            fields.append(BlobField(f"{nm}_a_shift", "i32", 1, int(a["input_a_shift"]), -31, 31))
+            fields.append(BlobField(f"{nm}_b_multiplier", "i32", 1, int(a["input_b_multiplier"]), 0, INT32_MAX))
+            fields.append(BlobField(f"{nm}_b_shift", "i32", 1, int(a["input_b_shift"]), -31, 31))
+            fields.append(BlobField(f"{nm}_requantizer", "rq", 1,
+                                    [_rq_tuple(a["output_multiplier"], a["output_shift"], layer.output_zp,
+                                               layer.act_min, layer.act_max)]))
+            b = "@SRCB@"
+            if layer.weight is not None:
+                vals = [int(v) for v in np.asarray(layer.weight).reshape(-1)]
+                fields.append(BlobField(f"{nm}_b", "i8v", len(vals), vals))
+                b = f"{P}b"
+            typedef = _sub_typedef(g, nm, "@SIZE@")
+            code = (f"        {{\n            const model_detail::{nm}_type layer = {{{P}a_zp, {P}b_zp, "
+                    f"{P}left_shift, {P}a_multiplier, {P}a_shift, {P}b_multiplier, {P}b_shift, "
+                    f"{P}requantizer}};\n            layer.forward(@SRC@, {b}, @DST@);\n        }}\n")
+        elif op in ("Maximum", "Minimum"):
+            b = "@SRCB@"
+            if layer.weight is not None:
+                vals = [int(v) for v in np.asarray(layer.weight).reshape(-1)]
+                fields.append(BlobField(f"{nm}_b", "i8v", len(vals), vals))
+                b = f"{P}b"
+            typedef = _minmax_typedef(layer, nm, "@SIZE@")
+            code = (f"        {{\n            const model_detail::{nm}_type layer = {{}};\n"
+                    f"            layer.forward(@SRC@, {b}, @DST@);\n        }}\n")
+        elif op == "PRelu":
+            vals = [int(v) for v in np.asarray(layer.weight).reshape(-1)]
+            fields.append(BlobField(f"{nm}_input_zp", "i8", 1, int(layer.input_zp)))
+            fields.append(BlobField(f"{nm}_alpha_zp", "i8", 1, int(layer.input_b_zp)))
+            fields.append(BlobField(f"{nm}_positive", "rq", 1,
+                                    [_rq_tuple(layer.multipliers[0], layer.shifts[0], layer.output_zp, -128, 127)]))
+            fields.append(BlobField(f"{nm}_negative", "rq", 1,
+                                    [_rq_tuple(layer.multipliers[1], layer.shifts[1], layer.output_zp, -128, 127)]))
+            fields.append(BlobField(f"{nm}_alpha", "i8v", len(vals), vals))
+            typedef = f"typedef tinymind::QPRelu<int8_t, int8_t, @SIZE@, {g['BroadcastSize']}> {nm}_type;"
+            code = (f"        {{\n            const model_detail::{nm}_type layer = {{{P}input_zp, {P}alpha_zp, "
+                    f"{P}positive, {P}negative}};\n            layer.forward(@SRC@, {P}alpha, @DST@);\n        }}\n")
+        elif op == "Pad":
+            fields.append(BlobField(f"{nm}_pad_value", "i8", 1, int(g["PadValue"])))
+            typedef = _pad_typedef(g, nm)
+            code = (f"        {{\n            const model_detail::{nm}_type layer = {{{P}pad_value}};\n"
+                    f"            layer.forward(@SRC@, @DST@);\n        }}\n")
+        elif op in ("ReduceMax", "ArgMax"):
+            if op == "ReduceMax":
+                typedef = (f"typedef tinymind::QReduceMax<int8_t, {g['Outer']}, {g['Reduce']}, {g['Inner']}> "
+                           f"{nm}_type;")
+            else:
+                typedef = (f"typedef tinymind::QArgMax<int8_t, int8_t, {g['Outer']}, {g['Axis']}, {g['Inner']}> "
+                           f"{nm}_type;")
+            code = (f"        {{\n            const model_detail::{nm}_type layer = {{}};\n"
+                    f"            layer.forward(@SRC@, @DST@);\n        }}\n")
         elif op == "Concat":
             lines = []
             for k, (ctype, init, fs) in enumerate(_concat_slices(layer, nm)):
@@ -2206,7 +2292,10 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
                     ("Sigmoid", "qactivations.hpp"), ("Tanh", "qactivations.hpp"),
                     ("HardSwish", "qactivations.hpp"), ("HardSigmoid", "qactivations.hpp"),
                     ("Gelu", "qactivations.hpp"),
-                    ("Mul", "qmul.hpp"), ("Concat", "qconcat.hpp")):
+                    ("Mul", "qmul.hpp"), ("Concat", "qconcat.hpp"), ("Sub", "qadd.hpp"),
+                    ("Maximum", "qminmax.hpp"), ("Minimum", "qminmax.hpp"), ("ReduceMax", "qminmax.hpp"),
+                    ("ArgMax", "qminmax.hpp"), ("PRelu", "qprelu.hpp"), ("Pad", "qpad.hpp"),
+                    ("LeakyRelu", "qactivations.hpp")):
         if op in ops and hdr not in includes:
             includes.append(hdr)
     if any(l.op_type == "Dense" and l.per_channel for l in layers) and "qconv2d.hpp" not in includes:
@@ -2390,7 +2479,7 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
                 size_name = ("OutputLength" if bl.typedef.startswith(("typedef tinymind::QDense<",
                                                                       "typedef tinymind::QDensePalettized<"))
                              else "OutputSize")
-                if layer.op_type not in ("Add", "Softmax", "Mul"):
+                if layer.op_type not in ("Add", "Softmax", "Mul", "Sub", "Maximum", "Minimum", "PRelu"):
                     p.append(f"        static_assert({nm}_type::{size_name} == {n}, \"{nm}: output size\");\n")
             srcb = ptr(layer.sources[1], i) if len(layer.sources) > 1 else ""
             code = bl.code
@@ -2631,6 +2720,49 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
                 vals = [int(v) for v in layer.weight.reshape(-1)]
                 p.append(f"        constexpr int8_t {nm}_b[{len(vals)}] = {{{', '.join(str(v) for v in vals)}}};\n")
             body.append(f"        model_detail::{nm}_layer.forward({src}, {b}, {dst});\n")
+        elif layer.op_type == "Sub":
+            a = qadd_params(layer.input_scale, layer.input_b_scale, layer.output_scale)
+            p.append(f"        {_sub_typedef(g, nm, n)}\n")
+            p.append(f"        constexpr {nm}_type {nm}_layer = {{{layer.input_zp}, {layer.input_b_zp}, "
+                     f"{a['left_shift']}, {a['input_a_multiplier']}, {a['input_a_shift']}, "
+                     f"{a['input_b_multiplier']}, {a['input_b_shift']}, "
+                     f"{_rq(a['output_multiplier'], a['output_shift'], layer.output_zp, layer.act_min, layer.act_max)}}};\n")
+            b = ptr(layer.sources[1], i) if layer.weight is None else f"model_detail::{nm}_b"
+            if layer.weight is not None:
+                vals = [int(v) for v in layer.weight.reshape(-1)]
+                p.append(f"        constexpr int8_t {nm}_b[{len(vals)}] = {{{', '.join(str(v) for v in vals)}}};\n")
+            body.append(f"        model_detail::{nm}_layer.forward({src}, {b}, {dst});\n")
+        elif layer.op_type in ("Maximum", "Minimum"):
+            p.append(f"        {_minmax_typedef(layer, nm, n)}\n")
+            p.append(f"        constexpr {nm}_type {nm}_layer = {{}};\n")
+            b = ptr(layer.sources[1], i) if layer.weight is None else f"model_detail::{nm}_b"
+            if layer.weight is not None:
+                vals = [int(v) for v in layer.weight.reshape(-1)]
+                p.append(f"        constexpr int8_t {nm}_b[{len(vals)}] = {{{', '.join(str(v) for v in vals)}}};\n")
+            body.append(f"        model_detail::{nm}_layer.forward({src}, {b}, {dst});\n")
+        elif layer.op_type == "PRelu":
+            vals = [int(v) for v in layer.weight.reshape(-1)]
+            p.append(f"        typedef tinymind::QPRelu<int8_t, int8_t, {n}, {g['BroadcastSize']}> {nm}_type;\n")
+            p.append(f"        constexpr {nm}_type {nm}_layer = {{{layer.input_zp}, {layer.input_b_zp}, "
+                     f"{_rq(layer.multipliers[0], layer.shifts[0], layer.output_zp)}, "
+                     f"{_rq(layer.multipliers[1], layer.shifts[1], layer.output_zp)}}};\n")
+            p.append(f"        constexpr int8_t {nm}_alpha[{len(vals)}] = {{\n            "
+                     + _rows(vals, 16, str) + "\n        };\n")
+            body.append(f"        model_detail::{nm}_layer.forward({src}, model_detail::{nm}_alpha, {dst});\n")
+        elif layer.op_type == "Pad":
+            p.append(f"        {_pad_typedef(g, nm)}\n")
+            p.append(f"        constexpr {nm}_type {nm}_layer = {{{g['PadValue']}}};\n")
+            body.append(f"        model_detail::{nm}_layer.forward({src}, {dst});\n")
+        elif layer.op_type == "ReduceMax":
+            p.append(f"        typedef tinymind::QReduceMax<int8_t, {g['Outer']}, {g['Reduce']}, {g['Inner']}> "
+                     f"{nm}_type;\n")
+            p.append(f"        constexpr {nm}_type {nm}_layer = {{}};\n")
+            body.append(f"        model_detail::{nm}_layer.forward({src}, {dst});\n")
+        elif layer.op_type == "ArgMax":
+            p.append(f"        typedef tinymind::QArgMax<int8_t, int8_t, {g['Outer']}, {g['Axis']}, {g['Inner']}> "
+                     f"{nm}_type;\n")
+            p.append(f"        constexpr {nm}_type {nm}_layer = {{}};\n")
+            body.append(f"        model_detail::{nm}_layer.forward({src}, {dst});\n")
         elif layer.op_type == "Concat":
             for kk, (ctype, init, _) in enumerate(_concat_slices(layer, nm)):
                 ini = "{}" if init is None else f"{{{init[0]}, {_rq(*init[1])}}}"

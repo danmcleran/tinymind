@@ -156,6 +156,13 @@ apps/import_tflite/
 | `ADD` (same shapes) | `QAdd` |
 | `ADD` with a constant (scalar or channel vector) or a broadcast `[1, 1, 1, C]` operand | `QAddBroadcast` |
 | `MUL`: element-wise, by a constant scalar (Keras' `hard_sigmoid`), or by a `[1, 1, 1, C]` channel vector (a squeeze-excite gate) | `QMulBroadcast` |
+| `SUB`: element-wise, by a constant scalar or channel vector, or of a map from a `[1, 1, 1, C]` vector (fused NONE / RELU / RELU6) | `QSubBroadcast` (`Reversed` when the broadcast operand is the minuend): `ADD`'s parameters with the rescaled inputs subtracted |
+| `MAXIMUM`, `MINIMUM`: element-wise, or by a constant scalar or channel vector; every operand on the output's grid | `QMinMaxBroadcast` on the stored values |
+| `LEAKY_RELU` (any slope, negative included) | a 256-entry table of TFLM's results |
+| `PRELU` with an int8 slope per channel, per element or for the whole tensor | `QPRelu` |
+| `PAD`, `PADV2` (a constant pad value) over H, W and the channels | `QPad2D` with channel pads, filling with the zero point (or `PADV2`'s value) |
+| `REDUCE_MAX` over a contiguous run of axes (Keras' `GlobalMaxPooling2D`, or the channels) | `QReduceMax` |
+| `ARG_MAX` over one axis of at most 128 values, int32 or int64 indices (the model's output) | `QArgMax`, the lowest index among equal maxima; the indices are written to the int8 output, on the grid scale 1, zero point 0 |
 | `CONCATENATION` along the channel axis, or along an axis with only 1s before it (SSD's `[1, anchors, 4]` heads joined along the anchors); inputs on the output's grid, as TFLM requires | one `QConcatSlice` per input |
 | `TFLite_Detection_PostProcess` (custom; the model's last operator, after a `DEQUANTIZE` of each int8 head) | `QDetectionPostProcess`: box decoding and fast or regular non-maximum suppression into a `ModelDetections` (see below) |
 | `HARD_SWISH` | a 256-entry table of TFLM's int16 fixed-point results |
@@ -233,7 +240,7 @@ such, and `model.hpp` runs it on int16 activations, bit-exact with TFLM:
 
 The weights header holds the int64 (or int32) biases, and `model.hpp` takes
 `int16_t` input, output and arena. A 16x8 model's other operators are refused
-by name (`MUL`, `CONCATENATION`, `HARD_SWISH`, `GELU`, `TRANSPOSE_CONV`, `TFLite_Detection_PostProcess`, a broadcast
+by name (`MUL`, `SUB`, `MAXIMUM`, `MINIMUM`, `LEAKY_RELU`, `PRELU`, `PAD`, `REDUCE_MAX`, `ARG_MAX`, `CONCATENATION`, `HARD_SWISH`, `GELU`, `TRANSPOSE_CONV`, `TFLite_Detection_PostProcess`, a broadcast
 or constant `ADD`, a dilated or grouped convolution, a depth multiplier above
 1), as are a model that mixes int8 and int16 activations and the code
 generator's int8-only options (`int4_dense`, `int4_conv`, `palette_bits`,

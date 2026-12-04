@@ -1291,9 +1291,16 @@ def emit_weights_header(path: str,
             parts.append(f"    constexpr int32_t k{nm}_ActivationMax = {layer.act_max};\n")
         if layer.weight is None:
             continue
-        if layer.op_type == "Add":
-            # An Add's constant operand: int8 values on its own grid.
+        if layer.op_type in ("Add", "Sub", "Maximum", "Minimum"):
+            # A constant operand: int8 values on its own grid.
             parts.append(_fmt_int_array(f"k{nm}_Constant", layer.weight.reshape(-1).tolist(), "int8_t"))
+            continue
+        if layer.op_type == "PRelu":
+            # The slopes, on the InputB grid; the positive and the negative
+            # branch's multipliers and shifts.
+            parts.append(_fmt_int_array(f"k{nm}_Multipliers", layer.multipliers, "int32_t", per_line=6))
+            parts.append(_fmt_int_array(f"k{nm}_Shifts", layer.shifts, "int32_t"))
+            parts.append(_fmt_int_array(f"k{nm}_Alpha", layer.weight.reshape(-1).tolist(), "int8_t"))
             continue
         parts.append(f"    constexpr bool k{nm}_PerChannel = {'true' if layer.per_channel else 'false'};\n")
         if layer.per_channel:
