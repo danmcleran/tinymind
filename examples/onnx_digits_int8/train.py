@@ -219,6 +219,12 @@ def main(out_dir=HERE, seed=SEED):
     wide = cg.emit_model_header(os.path.join(out_dir, "model_int16x8.hpp"), NAMESPACE, layers, "weights.hpp",
                                 nested_namespace="int16x8", activation_bits=16)
     print(f"16x8: arena {wide.plan.arena_size} B, weights {wide.weight_bytes} B")
+    # The test-time adaptive model (cpp/qtta.hpp): the int8 model with its
+    # convolutions and depthwise layer recalibrated by forwardAdapted().
+    adapted = cg.emit_model_header(os.path.join(out_dir, "model_adapt.hpp"), NAMESPACE, layers, "weights.hpp",
+                                   nested_namespace="tta", adapt_pixel_step=4,
+                                   adapt=[l.name for l in layers if l.op_type in ("Conv", "DepthwiseConv")])
+    print(f"adaptive: {len(adapted.adapted)} layers adapted")
 
     # The input grid: pixel p in 0..16 is the float p / 16, which ONNX
     # Runtime's QuantizeLinear rounds half to even onto the int8 grid.

@@ -3514,8 +3514,9 @@ static void print(const char* tag)
 
 // stdin: calibration frame count, momentum shift, then the calibration
 // frames, then any number of stream frames. Prints "cal" (calibrate()) and
-// "fwd" (forward()) for each calibration frame, and "plain" (forward()) and
-// "adapted" (forwardAdapted()) for each stream frame.
+// "fwd" (forward()) for each calibration frame, and "plain" (forward()),
+// "frozen" (forwardAdapted() without observing) and "adapted"
+// (forwardAdapted()) for each stream frame.
 int main()
 {
     int calibrationFrames = 0;
@@ -3537,6 +3538,8 @@ int main()
     {
         @NS@::forward(input, output, arena);
         print("plain");
+        @NS@::forwardAdapted(adapt, input, output, arena, false);
+        print("frozen");
         @NS@::forwardAdapted(adapt, input, output, arena);
         print("adapted");
     }
@@ -3639,7 +3642,8 @@ class AdaptiveModels(unittest.TestCase):
         """Calibrated on 48 clean frames; then 150 frames under a gain of 0.6
         and an offset of 0.25 on the input, adapted with momentum 2^-3. Over
         the last 50, the adapted model's logits stay far closer to the clean
-        frames' logits than the shipped model's do."""
+        frames' logits than the shipped model's do, also when a frame runs
+        on the adapted parameters without being observed."""
         for per_channel in (True, False):
             with self.subTest(per_channel=per_channel):
                 layers, adapt = self.chain(per_channel, f"adp_drift_{int(per_channel)}")
@@ -3650,6 +3654,12 @@ class AdaptiveModels(unittest.TestCase):
                 rows = self.run_adapt(exe, calibration, drift, 3)
                 shipped = float(np.abs(rows["plain"][100:] - want[100:]).mean())
                 adapted = float(np.abs(rows["adapted"][100:] - want[100:]).mean())
+                frozen = float(np.abs(rows["frozen"][100:] - want[100:]).mean())
+                # Without observing, a frame runs on the parameters as the last
+                # observed frame left them: the shipped ones before any, and
+                # adapted ones (one frame behind) after.
+                np.testing.assert_array_equal(rows["frozen"][0], rows["plain"][0])
+                self.assertLess(frozen, 0.5 * shipped)
                 print(f"\n  drift per_channel={per_channel!s:5s}: mean |logit error| shipped {shipped:.2f}, "
                       f"adapted {adapted:.2f}")
                 self.assertGreater(shipped, 2.0)

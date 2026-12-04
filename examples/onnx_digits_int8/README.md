@@ -28,6 +28,13 @@ ONNX model that ONNX Runtime quantized:
   * `model_int16x8.hpp` is the same model with int16 activations and its
     int8 weights (TFLite's 16x8 scheme), in namespace `digits::int16x8`. It
     shares `weights.hpp` too.
+  * `model_adapt.hpp` is the int8 model with test-time adaptation
+    (`cpp/qtta.hpp`) of its three convolutions and its depthwise layer,
+    statistics from every fourth output pixel, in namespace `digits::tta`.
+    It shares `weights.hpp`. The driver calibrates it on the first 64 test
+    digits and checks that, before it observes a frame, `forwardAdapted()`
+    gives `forward()`'s logits on every digit;
+    `benchmarks/tier1_onboard` (`IMG=tta`) times it on drifted digits.
   * `reference.hpp` holds the input quantization tables; for each test
     digit, the class the float PyTorch model and ONNX Runtime's int8 model
     predict; and, for the first 256 digits, the logits of the int8-weight

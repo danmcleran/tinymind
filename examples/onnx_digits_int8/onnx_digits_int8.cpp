@@ -43,6 +43,7 @@
 #include "model_palette.hpp"
 #include "model_blob.hpp"
 #include "model_int16x8.hpp"
+#include "model_adapt.hpp"
 #include "reference.hpp"
 
 namespace
@@ -58,6 +59,11 @@ namespace
     // Two weight-blob slots, as a device keeps the bound blob and the update.
     uint8_t blobSlot[2][digits::blob::kModelBlobSize];
     digits::blob::ModelParams blobParams[2];
+
+    // The test-time adaptive model (model_adapt.hpp).
+    digits::tta::ModelCalibration ttaCalibration;
+    digits::tta::ModelAdaptationTargets ttaTargets;
+    digits::tta::ModelAdaptation ttaAdaptation;
 
     alignas(digits::kModelArenaAlignment) int8_t arena[digits::kModelArenaSize];
     alignas(digits::int16x8::kModelArenaAlignment) int16_t arena16[digits::int16x8::kModelArenaSize / sizeof(int16_t)];
@@ -273,6 +279,28 @@ int main(int argc, char* argv[])
     std::fclose(results);
     std::fclose(logitsCsv);
     const double referenceCount = static_cast<double>(digits::kReferenceLogitCount * digits::kModelOutputSize);
+
+    // The test-time adaptive model, calibrated on the first 64 digits. Until
+    // it observes a frame it runs on the shipped parameters, so its logits
+    // are forward()'s; benchmarks/tier1_onboard times it on drifted frames.
+    digits::tta::resetCalibration(ttaCalibration);
+    for (std::size_t n = 0; n < 64u; ++n)
+    {
+        digits::tta::calibrate(ttaCalibration, images[n], logits, arena);
+    }
+    digits::tta::calibrationTargets(ttaCalibration, ttaTargets);
+    digits::tta::initAdaptation(ttaAdaptation, ttaTargets, 3u);
+    for (std::size_t n = 0; n < digits::kTestCount; ++n)
+    {
+        int8_t adaptedLogits[digits::kModelOutputSize];
+        digits::forward(images[n], logits, arena);
+        digits::tta::forwardAdapted(ttaAdaptation, images[n], adaptedLogits, arena, false);
+        if (std::memcmp(logits, adaptedLogits, sizeof(logits)) != 0)
+        {
+            std::fprintf(stderr, "model_adapt.hpp: digit %zu differs from forward() before any frame is observed\n", n);
+            return 1;
+        }
+    }
 
     // The weight-blob model: bind the int8 model's blob (slot 0), then take
     // an update to the QAT model's weights in slot 1. A corrupted update is

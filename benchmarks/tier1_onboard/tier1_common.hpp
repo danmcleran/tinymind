@@ -34,6 +34,7 @@
 #include "model_int4.hpp"
 #include "model_palette.hpp"
 #include "model_int16x8.hpp"
+#include "model_adapt.hpp"
 #include "reference.hpp"
 // The trainable models of examples/int8_on_device_training (namespace adapt).
 #include "../../examples/int8_on_device_training/model_head.hpp"
@@ -214,6 +215,70 @@ inline uint32_t hashTrainer(const Trainer& trainer)
         h = fnv(h, trainer.centroid(k), kFeatures);
         const uint16_t c = trainer.learnCount(k);
         h = fnv(h, &c, 1);
+    }
+    return h;
+}
+
+// The adaptive digits model (model_adapt.hpp): calibration on a clean frame,
+// and forward() with the four convolutions recalibrated first.
+__attribute__((noinline)) inline void runDigitsCalibrate(digits::tta::ModelCalibration& calib, const int8_t* in,
+                                                         int8_t* out, int8_t* arena)
+{
+    digits::tta::calibrate(calib, in, out, arena);
+}
+
+// One copy of forwardAdapted() for both forms, so the L031K6 image fits:
+// observe false runs the adapted parameters as they are.
+__attribute__((noinline)) inline void runDigitsAdapted(digits::tta::ModelAdaptation& adapt, const int8_t* in,
+                                                       int8_t* out, int8_t* arena, bool observe)
+{
+    digits::tta::forwardAdapted(adapt, in, out, arena, observe);
+}
+
+// A drifted sensor: the pixel intensity x in [0, 1] read as 0.75 x + 0.1, on
+// the input grid (scale 1/255, zero point -128).
+inline void driftInput8(const int8_t* in, int8_t* out)
+{
+    for (size_t p = 0; p < digits::kModelInputSize; ++p)
+    {
+        const int32_t v = ((static_cast<int32_t>(in[p]) + 128) * 3 + 2) / 4 + 26 - 128;
+        out[p] = static_cast<int8_t>((v > 127) ? 127 : v);
+    }
+}
+
+// The clean-data targets: calibrate() over the kFrames clean frames.
+inline void calibrateDigits(const uint8_t (*pixels)[64], int8_t* arena, digits::tta::ModelCalibration& calib,
+                            digits::tta::ModelAdaptationTargets& targets)
+{
+    int8_t in[digits::kModelInputSize];
+    int8_t out[digits::kModelOutputSize];
+    digits::tta::resetCalibration(calib);
+    for (uint32_t s = 0; s < kFrames; ++s)
+    {
+        digitsInput8(pixels[s], in);
+        runDigitsCalibrate(calib, in, out, arena);
+    }
+    digits::tta::calibrationTargets(calib, targets);
+}
+
+// Start adapting toward the targets with momentum 2^-3, then hash
+// forwardAdapted()'s outputs over three passes of the drifted frames, every
+// other frame observed.
+inline uint32_t hashDigitsAdapted(const uint8_t (*pixels)[64], int8_t* arena,
+                                  const digits::tta::ModelAdaptationTargets& targets,
+                                  digits::tta::ModelAdaptation& adapt)
+{
+    int8_t in[digits::kModelInputSize];
+    int8_t drifted[digits::kModelInputSize];
+    int8_t out[digits::kModelOutputSize];
+    digits::tta::initAdaptation(adapt, targets, 3u);
+    uint32_t h = 0x811C9DC5u;
+    for (uint32_t s = 0; s < 3 * kFrames; ++s)
+    {
+        digitsInput8(pixels[s % kFrames], in);
+        driftInput8(in, drifted);
+        runDigitsAdapted(adapt, drifted, out, arena, s % 2u == 0u);
+        h = fnv(h, out, digits::kModelOutputSize);
     }
     return h;
 }

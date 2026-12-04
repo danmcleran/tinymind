@@ -33,6 +33,10 @@
 //   WORK_BLOB      the int8 model's code with every trained value bound from its
 //                  weight blob in flash (model_blob.hpp), and the bind itself
 //   WORK_16X8      the same model with int16 activations (16x8)
+//   WORK_TTA       the int8 model's test-time adaptation (model_adapt.hpp,
+//                  cpp/qtta.hpp, pixel step 4): forward() on drifted frames,
+//                  calibrate() on clean ones, and forwardAdapted() on drifted
+//                  ones, observing and not
 //   WORK_FEATURES  a 256-sample log-mel frame (32 bands) and its 13 MFCCs,
 //                  k-means and Gaussian anomaly scores (32 features), and one
 //                  k-means learning step
@@ -44,6 +48,8 @@
 //                  generated backward() (float deltas) for each method
 //
 // Prints one key=value line per workload over the ST-LINK virtual COM port.
+#include <string.h>
+
 #include "board.hpp"
 #include "tier1_common.hpp"
 #include "tables.h"
@@ -54,8 +60,8 @@
 
 #if !defined(WORK_INT8) && !defined(WORK_INT4) && !defined(WORK_PALETTE) && !defined(WORK_BLOB) && \
     !defined(WORK_MNV3) && !defined(WORK_16X8) && !defined(WORK_FEATURES) && !defined(WORK_DETECT) && \
-    !defined(WORK_TRAIN)
-#error "define one of WORK_INT8, WORK_INT4, WORK_PALETTE, WORK_BLOB, WORK_MNV3, WORK_16X8, WORK_FEATURES, WORK_DETECT, WORK_TRAIN"
+    !defined(WORK_TRAIN) && !defined(WORK_TTA)
+#error "define one of WORK_INT8, WORK_INT4, WORK_PALETTE, WORK_BLOB, WORK_MNV3, WORK_16X8, WORK_TTA, WORK_FEATURES, WORK_DETECT, WORK_TRAIN"
 #endif
 
 #if defined(WORK_MNV3)
@@ -441,6 +447,23 @@ void oneMel() { t1::runMel(kMel, gFrame, gLogMel, gWs); }
 void oneMfcc() { t1::runMfcc(kMfcc, gLogMel, gCoeffs); }
 void oneKMeans() { gSink = t1::runKMeans(kKMeans, gFeat[0]); }
 void oneGauss() { gSink = t1::runGaussian(kGauss, gFeat[0]); }
+#elif defined(WORK_TTA)
+alignas(digits::kModelArenaAlignment) int8_t gArena[digits::kModelArenaSize];
+int8_t gIn[t1::kFrames][digits::kModelInputSize];
+int8_t gDrift[t1::kFrames][digits::kModelInputSize];
+int8_t gOut[digits::kModelOutputSize];
+#if !defined(TTA_BOARD_SMALL)
+digits::tta::ModelCalibration gCalib;
+#endif
+digits::tta::ModelAdaptationTargets gTargets;
+digits::tta::ModelAdaptation gAdapt;
+
+#if !defined(TTA_BOARD_SMALL)
+void oneForward() { t1::runDigitsInt8(gDrift[0], gOut, gArena); }
+void oneCalibrate() { t1::runDigitsCalibrate(gCalib, gIn[0], gOut, gArena); }
+#endif
+void oneAdapted() { t1::runDigitsAdapted(gAdapt, gDrift[0], gOut, gArena, true); }
+void oneFrozen() { t1::runDigitsAdapted(gAdapt, gDrift[0], gOut, gArena, false); }
 #elif !defined(WORK_DETECT) && !defined(WORK_TRAIN)
 void oneModel() { runOne(0); }
 #endif
@@ -503,6 +526,64 @@ int main()
     timeDetect("detect_ssd_1917x90", kDetSsd, kDetSsdBoxEncodings, kDetSsdClassScores, t1::kDetSsdSets, oneSsd,
                HASH_DET_SSD);
 #endif
+#elif defined(WORK_TTA)
+    for (uint32_t s = 0; s < t1::kFrames; ++s)
+    {
+        t1::digitsInput8(kDigitPixels[s], gIn[s]);
+        t1::driftInput8(gIn[s], gDrift[s]);
+    }
+#if defined(TTA_BOARD_SMALL)
+    // The L031K6's flash holds forwardAdapted() alone: the targets come from
+    // the host's calibration, and IMG=int8 times forward() (which costs what
+    // digits_adapted_unobserved does).
+    memcpy(&gTargets, kTtaTargets, sizeof(gTargets));
+    const bool targetsMatch = true;
+#else
+    // The board's own calibration must reproduce the host's targets.
+    t1::calibrateDigits(kDigitPixels, gArena, gCalib, gTargets);
+    const bool targetsMatch = memcmp(&gTargets, kTtaTargets, sizeof(gTargets)) == 0;
+#endif
+    // The adapted outputs over three drifted passes, against the host's; the
+    // adaptation then carries on in the timed runs.
+    const bool match = targetsMatch &&
+                       (t1::hashDigitsAdapted(kDigitPixels, gArena, gTargets, gAdapt) == HASH_TTA);
+#if !defined(TTA_BOARD_SMALL)
+    oneForward();
+    for (int r = 0; r < REPS; ++r)
+    {
+        const uint32_t a = board_cycles();
+        t1::runDigitsInt8(gDrift[r % static_cast<int>(t1::kFrames)], gOut, gArena);
+        gT[r] = board_cycles() - a;
+    }
+    report("digits_int8", stackOf(oneForward), match);
+    for (int r = 0; r < REPS; ++r)
+    {
+        const uint32_t a = board_cycles();
+        t1::runDigitsCalibrate(gCalib, gIn[r % static_cast<int>(t1::kFrames)], gOut, gArena);
+        gT[r] = board_cycles() - a;
+    }
+    report("digits_calibrate", stackOf(oneCalibrate), match);
+#endif
+    for (int r = 0; r < REPS; ++r)
+    {
+        const uint32_t a = board_cycles();
+        t1::runDigitsAdapted(gAdapt, gDrift[r % static_cast<int>(t1::kFrames)], gOut, gArena, true);
+        gT[r] = board_cycles() - a;
+    }
+    report("digits_adapted", stackOf(oneAdapted), match);
+    for (int r = 0; r < REPS; ++r)
+    {
+        const uint32_t a = board_cycles();
+        t1::runDigitsAdapted(gAdapt, gDrift[r % static_cast<int>(t1::kFrames)], gOut, gArena, false);
+        gT[r] = board_cycles() - a;
+    }
+    report("digits_adapted_unobserved", stackOf(oneFrozen), match);
+    kv("adapt_ram", static_cast<uint32_t>(sizeof(gAdapt)));
+    kv("targets_ram", static_cast<uint32_t>(sizeof(gTargets)));
+#if !defined(TTA_BOARD_SMALL)
+    kv("calib_ram", static_cast<uint32_t>(sizeof(gCalib)));
+#endif
+    board_puts("\n");
 #elif !defined(WORK_FEATURES)
     for (uint32_t s = 0; s < t1::kFrames; ++s)
     {

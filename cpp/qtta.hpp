@@ -371,6 +371,97 @@ namespace tinymind {
             var_q8 = (meanSquare_q8 > squaredMean_q8) ? static_cast<int64_t>(meanSquare_q8 - squaredMean_q8) : 0;
         }
 
+        /**
+         * The adapted scale a = sqrt(target_var / running_var) in Q16, clamped
+         * to [2^12, 8 * 2^16] (1/16 to 8); 0 when the target variance is not
+         * positive (a dead channel keeps its source parameters).
+         */
+        inline uint64_t ttaScaleQ16(int64_t targetVar, int64_t runningVar)
+        {
+            const uint64_t minScale = static_cast<uint64_t>(1) << 12;
+            const uint64_t maxScale = static_cast<uint64_t>(8) << 16;
+            if (targetVar <= 0)
+            {
+                return 0u;
+            }
+            uint64_t num = static_cast<uint64_t>(targetVar);
+            uint64_t den = (runningVar > 0) ? static_cast<uint64_t>(runningVar) : 0u;
+            // Keep num << 32 inside uint64.
+            while (num >= (static_cast<uint64_t>(1) << 30))
+            {
+                num >>= 1;
+                den >>= 1;
+            }
+            // a >= 8: the clamp decides. This also rules out den == 0.
+            if (den <= (num >> 6))
+            {
+                return maxScale;
+            }
+            const uint64_t a = ttaSqrt(((num << 32) + den / 2u) / den);
+            return (a < minScale) ? minScale : ((a > maxScale) ? maxScale : a);
+        }
+
+        /**
+         * One channel's adapted requantizer and bias: the source multiplier
+         * times a (Q16), renormalized, and bias + target_mean / a -
+         * running_mean. Shared by every layer type: it depends on the
+         * requantizer type only, and is kept out of line so a model with
+         * several adapted layers holds one copy (on the L031K6 four inlined
+         * copies did not fit the flash).
+         */
+        template<typename RequantizerType>
+        TINYMIND_NOINLINE void ttaAdaptChannel(const RequantizerType& source, int32_t sourceBias, uint64_t a,
+                                    int64_t targetMean_q16, int64_t runningMean_q16,
+                                    RequantizerType& adapted, int32_t& bias)
+        {
+            adapted = source;
+            bias = sourceBias;
+            if ((a == 0u) || (source.multiplier <= 0))
+            {
+                return;
+            }
+
+            // multiplier * a, renormalized into [2^30, 2^31) with the shift
+            // adjusted to match: a Q16 product kept at 47 bits until the
+            // final rounding.
+            uint64_t product = static_cast<uint64_t>(source.multiplier) * a;
+            int32_t shift = source.shift;
+            while (product >= (static_cast<uint64_t>(1) << 47))
+            {
+                product = (product + 1u) >> 1;
+                --shift;
+            }
+            while (product < (static_cast<uint64_t>(1) << 46))
+            {
+                product <<= 1;
+                ++shift;
+            }
+            uint64_t multiplier = (product + (static_cast<uint64_t>(1) << 15)) >> 16;
+            if (multiplier == (static_cast<uint64_t>(1) << 31))
+            {
+                multiplier >>= 1;
+                --shift;
+            }
+            if (shift > 31)
+            {
+                adapted.multiplier = 0;
+                adapted.shift = 0;
+            }
+            else
+            {
+                adapted.multiplier = static_cast<int32_t>(multiplier);
+                adapted.shift = (shift < -31) ? -31 : shift;
+            }
+
+            // bias' = bias + target_mean / a - running_mean, all Q16 until the end.
+            const uint64_t tm = ttaMagnitude(targetMean_q16);
+            const uint64_t scaledMag = (tm / a) * 65536u + ((tm % a) * 65536u + a / 2u) / a;
+            const int64_t scaled_q16 = (targetMean_q16 < 0) ? -static_cast<int64_t>(scaledMag)
+                                                            : static_cast<int64_t>(scaledMag);
+            const int64_t delta = ttaShiftRound(scaled_q16 - runningMean_q16, 16u);
+            bias = ttaSaturate32(static_cast<int64_t>(sourceBias) + delta);
+        }
+
     } // namespace detail
 
     /**
@@ -523,26 +614,7 @@ namespace tinymind {
          */
         uint64_t scaleQ16(std::size_t c) const
         {
-            const int64_t target = targets->var_q8[c];
-            if (target <= 0)
-            {
-                return 0u;
-            }
-            uint64_t num = static_cast<uint64_t>(target);
-            uint64_t den = (var_q8[c] > 0) ? static_cast<uint64_t>(var_q8[c]) : 0u;
-            // Keep num << 32 inside uint64.
-            while (num >= (static_cast<uint64_t>(1) << 30))
-            {
-                num >>= 1;
-                den >>= 1;
-            }
-            // a >= 8: the clamp decides. This also rules out den == 0.
-            if (den <= (num >> 6))
-            {
-                return MaxScaleQ16;
-            }
-            const uint64_t a = detail::ttaSqrt(((num << 32) + den / 2u) / den);
-            return (a < MinScaleQ16) ? MinScaleQ16 : ((a > MaxScaleQ16) ? MaxScaleQ16 : a);
+            return detail::ttaScaleQ16(targets->var_q8[c], var_q8[c]);
         }
 
     private:
@@ -553,57 +625,8 @@ namespace tinymind {
 
         void updateChannel(std::size_t c)
         {
-            const RequantizerType& source = source_requantizers[c];
-            RequantizerType& adapted = requantizers[c];
-            adapted = source;
-            biases[c] = sourceBias(c);
-
-            const uint64_t a = scaleQ16(c);
-            if ((a == 0u) || (source.multiplier <= 0))
-            {
-                return;
-            }
-
-            // multiplier * a, renormalized into [2^30, 2^31) with the shift
-            // adjusted to match: a Q16 product kept at 47 bits until the
-            // final rounding.
-            uint64_t product = static_cast<uint64_t>(source.multiplier) * a;
-            int32_t shift = source.shift;
-            while (product >= (static_cast<uint64_t>(1) << 47))
-            {
-                product = (product + 1u) >> 1;
-                --shift;
-            }
-            while (product < (static_cast<uint64_t>(1) << 46))
-            {
-                product <<= 1;
-                ++shift;
-            }
-            uint64_t multiplier = (product + (static_cast<uint64_t>(1) << 15)) >> 16;
-            if (multiplier == (static_cast<uint64_t>(1) << 31))
-            {
-                multiplier >>= 1;
-                --shift;
-            }
-            if (shift > 31)
-            {
-                adapted.multiplier = 0;
-                adapted.shift = 0;
-            }
-            else
-            {
-                adapted.multiplier = static_cast<int32_t>(multiplier);
-                adapted.shift = (shift < -31) ? -31 : shift;
-            }
-
-            // bias' = bias + target_mean / a - running_mean, all Q16 until the end.
-            const int64_t targetMean = targets->mean_q16[c];
-            const uint64_t tm = detail::ttaMagnitude(targetMean);
-            const uint64_t scaledMag = (tm / a) * 65536u + ((tm % a) * 65536u + a / 2u) / a;
-            const int64_t scaled_q16 = (targetMean < 0) ? -static_cast<int64_t>(scaledMag)
-                                                        : static_cast<int64_t>(scaledMag);
-            const int64_t delta = detail::ttaShiftRound(scaled_q16 - mean_q16[c], 16u);
-            biases[c] = detail::ttaSaturate32(static_cast<int64_t>(sourceBias(c)) + delta);
+            detail::ttaAdaptChannel(source_requantizers[c], sourceBias(c), scaleQ16(c), targets->mean_q16[c],
+                                    mean_q16[c], requantizers[c], biases[c]);
         }
     };
 
