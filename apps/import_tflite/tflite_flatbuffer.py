@@ -131,6 +131,8 @@ _OPTION_FIELDS = {
     "LEAKY_RELU": [(0, "alpha", "f", 0.0)],
     "REDUCE_MAX": [(0, "keep_dims", "?", False)],
     "ARG_MAX": [(0, "output_type", "b", 0)],
+    "BATCH_MATMUL": [(0, "adj_x", "?", False), (1, "adj_y", "?", False),
+                     (2, "asymmetric_quantize_inputs", "?", False)],
     "RESIZE_BILINEAR": [(2, "align_corners", "?", False), (3, "half_pixel_centers", "?", False)],
     "RESIZE_NEAREST_NEIGHBOR": [(0, "align_corners", "?", False), (1, "half_pixel_centers", "?", False)],
     "CONCATENATION": [(0, "axis", "i", 0), (1, "fused_activation_function", "b", 0)],

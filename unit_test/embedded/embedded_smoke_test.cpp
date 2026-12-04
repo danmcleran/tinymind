@@ -93,6 +93,8 @@
 #include "qminmax.hpp"
 #include "qprelu.hpp"
 #include "qresize.hpp"
+#include "qlayout.hpp"
+#include "qbatchmatmul.hpp"
 #include "qbatchnorm.hpp"
 #include "qlayernorm.hpp"
 #include "qsoftmax.hpp"
@@ -1035,6 +1037,17 @@ bool exerciseQuantPipeline()
     const tinymind::QResizeBilinear2D<int8_t, 2, 4, 4, 3, 3, false, true> rs_bilinear = {};
     int8_t rs_out[3 * 3 * 4];
     rs_bilinear.forward(rs_up, rs_out);
+    // A slice, a transpose and a product of the two.
+    const tinymind::QSlice<int8_t, 3, 3, 4, 1, 2> ly_slice = {};
+    int8_t ly_a[3 * 2 * 4];
+    ly_slice.forward(rs_out, ly_a);
+    const tinymind::QTranspose<int8_t, 1, 3, 2, 4, 0, 3, 2, 1> ly_transpose = {};
+    int8_t ly_b[4 * 2 * 3];
+    ly_transpose.forward(ly_a, ly_b);
+    const tinymind::QBatchMatMul<int8_t, 1, 6, 4, 6, false, false> ly_matmul = {
+        0, 0, {1 << 30, 3, 0, -128, 127}};
+    int8_t ly_out[6 * 6];
+    ly_matmul.forward(ly_a, ly_b, ly_out);
     tinymind::Requantizer<int32_t, int8_t> wb_requantizer = {0, 0, 0, 0, 0};
     const bool wb_ok =
         tinymind::checkWeightBlob(wb, sizeof(wb), 0x12345678u, 12u, nullptr) == tinymind::WeightBlobStatus::Ok &&
@@ -1263,7 +1276,7 @@ bool exerciseQuantPipeline()
         && wb_ok && wb_requantizer.shift == 2
         && valueIsLive(cat_out[9])
         && valueIsLive(elt_reduced[3]) && valueIsLive(elt_index[0])
-        && valueIsLive(rs_out[35])
+        && valueIsLive(rs_out[35]) && valueIsLive(ly_out[35])
         && valueIsLive(gc_out[31])
         && valueIsLive(tc_out[127])
         && valueIsLive(out16x8[1]) && valueIsLive(act16)

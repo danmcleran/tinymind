@@ -655,6 +655,35 @@ def resize_ops():
     return tf.keras.Model(x, L.Dense(5)(L.Flatten()(y)))
 
 
+def layout_ops():
+    """SPLIT into equal pieces along the channels, SPLIT_V along H, TRANSPOSE (a 4-D one and one whose size-1 and adjacent
+    dimensions collapse it), and BATCH_MATMUL of two activations plain,
+    with adj_x, with adj_y, with a batch broadcast of the right operand, and
+    by a constant."""
+    L = tf.keras.layers
+    x = L.Input((8, 6, 4))
+    y = L.Conv2D(8, 3, padding="same")(x)                                            # 8 x 6 x 8
+    a, b = L.Lambda(lambda t: tf.split(t, 2, axis=-1))(y)                            # 8 x 6 x 4 each
+    top, c = L.Lambda(lambda t: tf.split(t, [3, 5], axis=1))(y)                      # 3 and 5 x 6 x 8
+    t = L.Lambda(lambda v: tf.transpose(v, [0, 2, 1, 3]))(a)                         # 6 x 8 x 4
+    q = L.Reshape((48, 4))(t)
+    k = L.Reshape((48, 4))(b)
+    s = L.Lambda(lambda v: tf.matmul(v[0], v[1], transpose_b=True))([q, k])          # 48 x 48
+    s = L.Lambda(lambda v: tf.matmul(v[0], v[1]))([s, k])                            # 48 x 4
+    g = L.Lambda(lambda v: tf.matmul(v[0], v[1], transpose_a=True))([s, q])          # 4 x 4
+    h = L.Reshape((5, 48))(c)
+    h = L.Lambda(lambda v: tf.transpose(v, [0, 2, 1]))(h)                            # 48 x 5
+    heads = L.Reshape((2, 24, 5))(h)
+    w = L.Reshape((1, 5, 4))(L.Dense(20)(L.Flatten()(g)))
+    m = L.Lambda(lambda v: tf.matmul(v[0], v[1]))([heads, w])                        # 2 x 24 x 4
+    # One constant matrix per head: no FULLY_CONNECTED can express it.
+    m = L.Lambda(lambda v: tf.matmul(v, tf.constant(np.linspace(-1, 1, 24, dtype=np.float32).reshape(2, 4, 3))))(m)
+    # An Add, not a concatenation: TFLite puts a concatenation's inputs on
+    # one grid, which would tie the convolution's (through the splits) to
+    # the matrix products' much wider one.
+    return tf.keras.Model(x, L.Add()([L.Dense(5)(L.Flatten()(m)), L.Dense(5)(L.Flatten()(top))]))
+
+
 def stream_time_h():
     """Time along H, frames of 5 x 3 values. One tensor (a) is read by
     windows of 3 and of 5 frames, so its history serves two offsets; a
@@ -962,7 +991,8 @@ class EndToEnd(unittest.TestCase):
         self.assertGreater(len(np.unique(want)), 2, "outputs are degenerate; the test proves little")
         self.assertTrue(all(l.bias is not None for l in layers
                             if l.weight is not None
-                            and l.op_type not in ("Mul", "Add", "Sub", "Maximum", "Minimum", "PRelu")),
+                            and l.op_type not in ("Mul", "Add", "Sub", "Maximum", "Minimum", "PRelu",
+                                                   "BatchMatMul")),
                         # their constants are no weights
                         "a weight layer has no bias; the bias path is untested")
         return layers, gen
@@ -1138,6 +1168,38 @@ class EndToEnd(unittest.TestCase):
             exe, _, _ = build_model(blob, d, "resizeblob", weights_blob=True)
             got = run_exe(exe, qs)
         np.testing.assert_array_equal(got, want)
+
+    def test_split_transpose_batch_matmul(self):
+        layers, _ = self.check(layout_ops(), 24, ["SPLIT", "SPLIT_V", "TRANSPOSE", "BATCH_MATMUL"])
+        kinds = [l.op_type for l in layers]
+        # Two pieces of the SPLIT and two of the SPLIT_V.
+        self.assertEqual(kinds.count("Slice"), 4)
+        mm = [l.geometry for l in layers if l.op_type == "BatchMatMul"]
+        self.assertTrue(any(g["AdjX"] for g in mm) and any(g["AdjY"] for g in mm))
+        self.assertTrue(any(g["RhsBroadcast"] for g in mm), "a right operand broadcast over the batch")
+        self.assertTrue(any(l.op_type == "BatchMatMul" and l.weight is not None for l in layers),
+                        "a constant right operand")
+        blob = convert(layout_ops(), seed=24)
+        qs = random_inputs(blob, 16, 24)
+        want = tflm_int8_outputs(blob, qs, False)
+        with tempfile.TemporaryDirectory() as d:
+            exe, _, _ = build_model(blob, d, "layoutblob", weights_blob=True)
+            got = run_exe(exe, qs)
+        np.testing.assert_array_equal(got, want)
+
+    def test_transpose_canonical_form(self):
+        """Dropping size-1 dimensions and merging adjacent ones changes no
+        element of the transpose, for every permutation of five dimensions
+        over shapes with and without 1s."""
+        rng = np.random.default_rng(5)
+        import itertools
+        for shape in ([2, 3, 4, 5, 6], [1, 3, 1, 5, 2], [4, 1, 1, 1, 3]):
+            x = rng.integers(-128, 128, size=shape)
+            for perm in itertools.permutations(range(5)):
+                dims, p = tt.transpose_canonical(shape, list(perm))
+                self.assertLessEqual(len(dims), 5)
+                got = np.transpose(x.reshape(dims), p).reshape(-1)
+                np.testing.assert_array_equal(got, np.transpose(x, perm).reshape(-1), (shape, perm))
 
     def test_dilated_and_grouped_convolutions(self):
         """Dilated, grouped and depth-multiplier convolutions, against
@@ -1885,6 +1947,26 @@ class Refusals(unittest.TestCase):
         y = L.Lambda(lambda t: tf.image.resize(t, (8, 8), method="nearest"))(L.Conv2D(4, 1)(x))
         self.refuses(tf.keras.Model(x, L.Dense(3)(L.Flatten()(y))),
                      "RESIZE_NEAREST_NEIGHBOR is not supported in a 16x8 model", sixteen=True)
+
+    def test_layout_limits(self):
+        L = tf.keras.layers
+        # Five dimensions that stay five: none of size 1, and no two
+        # neighbors kept together.
+        x = L.Input((4, 6, 1))
+        y = L.Lambda(lambda t: tf.transpose(tf.reshape(t, [2, 3, 2, 2, 5]), [4, 3, 2, 1, 0]))(L.Conv2D(5, 1)(x))
+        y = L.Lambda(lambda t: tf.reshape(t, [1, 120]))(y)
+        self.refuses(tf.keras.Model(x, L.Dense(3)(y)), "at most 4")
+        # Batches [2, 2] against [1, 2]: the right operand has some of the
+        # output's batch dimensions, not all of them or none.
+        x = L.Input((4, 6, 1))
+        a = L.Lambda(lambda t: tf.reshape(t, [2, 2, 4, 6]))(L.Conv2D(4, 1)(x))
+        b = L.Lambda(lambda t: tf.reshape(t, [1, 2, 6, 8]))(L.Conv2D(4, 1)(x))
+        m = L.Lambda(lambda v: tf.reshape(tf.matmul(v[0], v[1]), [1, 128]))([a, b])
+        self.refuses(tf.keras.Model(x, L.Dense(3)(m)), "broadcasting batch dimensions")
+        x = L.Input((4, 4, 3))
+        y = L.Lambda(lambda t: tf.split(t, 2, axis=1))(L.Conv2D(4, 1)(x))
+        self.refuses(tf.keras.Model(x, L.Dense(3)(L.Flatten()(y[0]))),
+                     "SPLIT is not supported in a 16x8 model", sixteen=True)
 
     def test_sixteen_by_eight_sub(self):
         L = tf.keras.layers

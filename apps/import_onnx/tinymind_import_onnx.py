@@ -1291,7 +1291,7 @@ def emit_weights_header(path: str,
             parts.append(f"    constexpr int32_t k{nm}_ActivationMax = {layer.act_max};\n")
         if layer.weight is None:
             continue
-        if layer.op_type in ("Add", "Sub", "Maximum", "Minimum"):
+        if layer.op_type in ("Add", "Sub", "Maximum", "Minimum", "BatchMatMul"):
             # A constant operand: int8 values on its own grid.
             parts.append(_fmt_int_array(f"k{nm}_Constant", layer.weight.reshape(-1).tolist(), "int8_t"))
             continue

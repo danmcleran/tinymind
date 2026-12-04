@@ -455,6 +455,10 @@ def output_size(layer, sizes: dict) -> int:
         return g["Outer"] * g["Inner"]
     if layer.op_type in RESIZE_OPS:
         return g["OutputHeight"] * g["OutputWidth"] * g["InputChannels"]
+    if layer.op_type == "Slice":
+        return g["Outer"] * g["Length"] * g["Inner"]
+    if layer.op_type == "BatchMatMul":
+        return g["Batches"] * g["M"] * g["N"]
     return sizes[layer.sources[0]]
 
 
@@ -514,6 +518,23 @@ def _resize_decls(layer, nm: str) -> tuple:
                       + _rows(idx, 16, str) + "\n        };\n")
     return (f"typedef tinymind::QResizeNearest2D<int8_t, {dims}> {nm}_type;", "".join(tables),
             f"{{model_detail::{nm}_rows, model_detail::{nm}_columns}}")
+
+
+def _layout_typedef(layer, nm: str) -> str:
+    """A Slice's or a Transpose's typedef."""
+    g = layer.geometry
+    if layer.op_type == "Slice":
+        return (f"typedef tinymind::QSlice<int8_t, {g['Outer']}, {g['AxisIn']}, {g['Inner']}, {g['Offset']}, "
+                f"{g['Length']}> {nm}_type;")
+    dims = ", ".join(str(g[f"D{k}"]) for k in range(4))
+    perm = ", ".join(str(g[f"P{k}"]) for k in range(4))
+    return f"typedef tinymind::QTranspose<int8_t, {dims}, {perm}> {nm}_type;"
+
+
+def _batch_matmul_typedef(g: dict, nm: str) -> str:
+    flags = ", ".join("true" if g[k] else "false" for k in ("AdjX", "AdjY", "LhsBroadcast", "RhsBroadcast"))
+    return (f"typedef tinymind::QBatchMatMul<int8_t, {g['Batches']}, {g['M']}, {g['K']}, {g['N']}, {flags}> "
+            f"{nm}_type;")
 
 
 def _sub_typedef(g: dict, nm: str, n) -> str:
@@ -918,6 +939,13 @@ def _out_shape(layer, shapes: dict) -> tuple:
         return (1, 1, g["Outer"] * g["Inner"])
     if layer.op_type in RESIZE_OPS:
         return (g["OutputHeight"], g["OutputWidth"], g["InputChannels"])
+    if layer.op_type == "Slice":
+        return (1, 1, g["Outer"] * g["Length"] * g["Inner"])
+    if layer.op_type == "Transpose":
+        d = [g[f"D{g[f'P{k}']}"] for k in range(4)]
+        return (d[0] * d[1], d[2], d[3])
+    if layer.op_type == "BatchMatMul":
+        return (g["Batches"], g["M"], g["N"])
     return shapes[layer.sources[0]]
 
 
@@ -1565,6 +1593,25 @@ def _blob_layers(layers, palette_bits: Optional[int] = None, palette_per_channel
                            f"{nm}_type;")
             code = (f"        {{\n            const model_detail::{nm}_type layer = {{}};\n"
                     f"            layer.forward(@SRC@, @DST@);\n        }}\n")
+        elif op in ("Slice", "Transpose"):
+            typedef = _layout_typedef(layer, nm)
+            code = (f"        {{\n            const model_detail::{nm}_type layer = {{}};\n"
+                    f"            layer.forward(@SRC@, @DST@);\n        }}\n")
+        elif op == "BatchMatMul":
+            g = layer.geometry
+            fields.append(BlobField(f"{nm}_lhs_zp", "i8", 1, int(layer.input_zp)))
+            fields.append(BlobField(f"{nm}_rhs_zp", "i8", 1, int(layer.input_b_zp)))
+            fields.append(BlobField(f"{nm}_requantizer", "rq", 1,
+                                    [_rq_tuple(layer.multipliers[0], layer.shifts[0], layer.output_zp,
+                                               layer.act_min, layer.act_max)]))
+            b = "@SRCB@"
+            if layer.weight is not None:
+                vals = [int(v) for v in np.asarray(layer.weight).reshape(-1)]
+                fields.append(BlobField(f"{nm}_rhs", "i8v", len(vals), vals))
+                b = f"{P}rhs"
+            typedef = _batch_matmul_typedef(g, nm)
+            code = (f"        {{\n            const model_detail::{nm}_type layer = {{{P}lhs_zp, {P}rhs_zp, "
+                    f"{P}requantizer}};\n            layer.forward(@SRC@, {b}, @DST@);\n        }}\n")
         elif op in RESIZE_OPS:
             typedef, decls, init = _resize_decls(layer, nm)
             if decls:
@@ -2353,7 +2400,8 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
                     ("Maximum", "qminmax.hpp"), ("Minimum", "qminmax.hpp"), ("ReduceMax", "qminmax.hpp"),
                     ("ArgMax", "qminmax.hpp"), ("PRelu", "qprelu.hpp"), ("Pad", "qpad.hpp"),
                     ("LeakyRelu", "qactivations.hpp"), ("ResizeNearest", "qresize.hpp"),
-                    ("ResizeBilinear", "qresize.hpp")):
+                    ("ResizeBilinear", "qresize.hpp"),
+                    ("Slice", "qlayout.hpp"), ("Transpose", "qlayout.hpp"), ("BatchMatMul", "qbatchmatmul.hpp")):
         if op in ops and hdr not in includes:
             includes.append(hdr)
     if any(l.op_type == "Dense" and l.per_channel for l in layers) and "qconv2d.hpp" not in includes:
@@ -2816,6 +2864,20 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
                      f"{nm}_type;\n")
             p.append(f"        constexpr {nm}_type {nm}_layer = {{}};\n")
             body.append(f"        model_detail::{nm}_layer.forward({src}, {dst});\n")
+        elif layer.op_type in ("Slice", "Transpose"):
+            p.append(f"        {_layout_typedef(layer, nm)}\n")
+            p.append(f"        constexpr {nm}_type {nm}_layer = {{}};\n")
+            body.append(f"        model_detail::{nm}_layer.forward({src}, {dst});\n")
+        elif layer.op_type == "BatchMatMul":
+            p.append(f"        {_batch_matmul_typedef(g, nm)}\n")
+            p.append(f"        constexpr {nm}_type {nm}_layer = {{{layer.input_zp}, {layer.input_b_zp}, "
+                     f"{_rq(layer.multipliers[0], layer.shifts[0], layer.output_zp, layer.act_min, layer.act_max)}}};\n")
+            b = ptr(layer.sources[1], i) if layer.weight is None else f"model_detail::{nm}_rhs"
+            if layer.weight is not None:
+                vals = [int(v) for v in layer.weight.reshape(-1)]
+                p.append(f"        constexpr int8_t {nm}_rhs[{len(vals)}] = {{\n            "
+                         + _rows(vals, 16, str) + "\n        };\n")
+            body.append(f"        model_detail::{nm}_layer.forward({src}, {b}, {dst});\n")
         elif layer.op_type in RESIZE_OPS:
             typedef, decls, init = _resize_decls(layer, nm)
             p.append(f"        {typedef}\n{decls}")
