@@ -63,6 +63,13 @@ biases, batch 1):
     RESIZE_NEAREST_NEIGHBOR -> QResizeNearest2D with TFLite's float32 index
                            tables, computed on the host
     RESIZE_BILINEAR     -> QResizeBilinear2D, TFLite's integer kernel
+    SPLIT / SPLIT_V     -> one QSlice per output
+    TRANSPOSE           -> QTranspose, up to five dimensions once size-1
+                           dimensions are dropped and dimensions that stay
+                           together are merged (at most four remain)
+    BATCH_MATMUL        -> QBatchMatMul: two activations, or an activation
+                           and a constant right operand; adj_x / adj_y, and a
+                           batch of one broadcast
     REDUCE_MAX          -> QReduceMax over a contiguous run of axes
     ARG_MAX             -> QArgMax over one axis of at most 128 values, as the
                            model's output (int8 indices on scale 1, zero point 0)
@@ -547,6 +554,7 @@ _NAME_STEM = {"CONV_2D": "conv", "DEPTHWISE_CONV_2D": "dwconv", "FULLY_CONNECTED
               "CUSTOM:TFLite_Detection_PostProcess": "detection", "SUB": "sub", "MAXIMUM": "max",
               "MINIMUM": "min", "LEAKY_RELU": "leakyrelu", "PRELU": "prelu", "PAD": "pad", "PADV2": "pad",
               "RESIZE_NEAREST_NEIGHBOR": "resize", "RESIZE_BILINEAR": "resize",
+              "SPLIT": "split", "SPLIT_V": "split", "TRANSPOSE": "transpose", "BATCH_MATMUL": "matmul",
               "REDUCE_MAX": "reducemax", "ARG_MAX": "argmax"}
 
 
@@ -1422,6 +1430,117 @@ def parse_tflite_model(model) -> list:
                 output_zp=z_out, output_name=T[y].name, geometry=geometry, sources=[source(x, label)]))
             continue
 
+        if op.op in ("SPLIT", "SPLIT_V"):
+            refuse_wide(label, op.op)
+            if op.op == "SPLIT":
+                ax, x = op.inputs[0], op.inputs[1]
+            else:
+                x, ax = op.inputs[0], op.inputs[2]
+            s_in, z_in = qparams(x, label)
+            if T[ax].data is None:
+                raise ValueError(f"{label}: the axis is not a constant")
+            shape = list(T[x].shape)
+            axis = int(np.asarray(T[ax].data).reshape(-1)[0]) % len(shape)
+            outer, inner = int(np.prod(shape[:axis])), int(np.prod(shape[axis + 1:]))
+            offset = 0
+            for k, y in enumerate(op.outputs):
+                s_out, z_out = qparams(y, label)
+                if np.float32(s_in) != np.float32(s_out) or z_in != z_out:
+                    raise ValueError(f"{label}: a split that changes the grid is not supported")
+                oshape = list(T[y].shape)
+                if len(oshape) != len(shape) or oshape[:axis] + oshape[axis + 1:] != shape[:axis] + shape[axis + 1:]:
+                    raise ValueError(f"{label}: output {k} has shape {oshape}, from {shape} split along {axis}")
+                length = oshape[axis]
+                origin[y] = len(layers)
+                layers.append(ti.OnnxQuantizedLayer(
+                    op_type="Slice", name=f"{name}_{k}", input_name=T[x].name, input_scale=s_in,
+                    input_zp=z_in, output_scale=s_out, output_zp=z_out, output_name=T[y].name,
+                    geometry={"Outer": outer, "AxisIn": shape[axis], "Inner": inner, "Offset": offset,
+                              "Length": length},
+                    sources=[source(x, label)]))
+                offset += length
+            if offset != shape[axis]:
+                raise ValueError(f"{label}: the outputs cover {offset} of the axis's {shape[axis]} values")
+            continue
+
+        if op.op == "TRANSPOSE":
+            refuse_wide(label, op.op)
+            x, tp, y = op.inputs[0], op.inputs[1], op.outputs[0]
+            s_in, z_in = qparams(x, label)
+            s_out, z_out = qparams(y, label)
+            if np.float32(s_in) != np.float32(s_out) or z_in != z_out:
+                raise ValueError(f"{label}: a transpose that changes the grid is not supported")
+            if T[tp].data is None:
+                raise ValueError(f"{label}: the permutation is not a constant")
+            dims, perm = transpose_canonical(list(T[x].shape), [int(v) for v in np.asarray(T[tp].data).reshape(-1)])
+            if len(dims) > 4:
+                raise ValueError(f"{label}: a transpose that still has {len(dims)} dimensions after dropping "
+                                 "the size-1 ones and merging the ones that stay together is not supported "
+                                 "(at most 4)")
+            pad = 4 - len(dims)
+            dims4 = [1] * pad + dims
+            perm4 = list(range(pad)) + [p + pad for p in perm]
+            geometry = {f"D{k}": dims4[k] for k in range(4)}
+            geometry.update({f"P{k}": perm4[k] for k in range(4)})
+            add_record(op, ti.OnnxQuantizedLayer(
+                op_type="Transpose", name=name, input_name=T[x].name, input_scale=s_in, input_zp=z_in,
+                output_scale=s_out, output_zp=z_out, output_name=T[y].name, geometry=geometry,
+                sources=[source(x, label)]))
+            continue
+
+        if op.op == "BATCH_MATMUL":
+            refuse_wide(label, op.op)
+            lhs, rhs, y = op.inputs[0], op.inputs[1], op.outputs[0]
+            if T[lhs].data is not None:
+                raise ValueError(f"{label}: a constant left operand is not supported")
+            constant = T[rhs].data is not None
+            if constant and T[rhs].type != fb.INT8:
+                raise ValueError(f"{label}: the constant right operand is not int8")
+            sl, zl = qparams(lhs, label)
+            if constant:
+                if len(T[rhs].scales) != 1 or len(T[rhs].zero_points) != 1:
+                    raise ValueError(f"{label}: the constant right operand is not quantized per tensor")
+                sr, zr = float(T[rhs].scales[0]), int(T[rhs].zero_points[0])
+            else:
+                sr, zr = qparams(rhs, label)
+            so, zo = qparams(y, label)
+            adj_x, adj_y = bool(o.get("adj_x", False)), bool(o.get("adj_y", False))
+            ls, rs, ys = list(T[lhs].shape), list(T[rhs].shape), list(T[y].shape)
+            if len(ls) < 2 or len(rs) < 2:
+                raise ValueError(f"{label}: operands of shapes {ls} and {rs} are not matrices")
+            m, kl = (ls[-1], ls[-2]) if adj_x else (ls[-2], ls[-1])
+            kr, n = (rs[-1], rs[-2]) if adj_y else (rs[-2], rs[-1])
+            if kl != kr:
+                raise ValueError(f"{label}: inner dimensions {kl} and {kr} differ")
+            rank = max(len(ls), len(rs))
+            lb = [1] * (rank - len(ls)) + ls[:-2]
+            rb = [1] * (rank - len(rs)) + rs[:-2]
+            ob = [max(a, b) for a, b in zip(lb, rb)]
+            batches = int(np.prod(ob)) if ob else 1
+            flags = {}
+            for side, b in (("Lhs", lb), ("Rhs", rb)):
+                if b == ob:
+                    flags[f"{side}Broadcast"] = False
+                elif int(np.prod(b)) == 1:
+                    flags[f"{side}Broadcast"] = True
+                else:
+                    raise ValueError(f"{label}: broadcasting batch dimensions {lb} and {rb} is supported only "
+                                     "when each operand has all of them or none")
+            if int(np.prod(ys)) != batches * m * n:
+                raise ValueError(f"{label}: computed {batches} x {m} x {n} outputs, the model says {ys}")
+            if kl > 33025:
+                raise ValueError(f"{label}: an inner dimension of {kl} could overflow the int32 sum")
+            q, sh = quantize_multiplier_tflite(sl * sr / so)
+            add_record(op, ti.OnnxQuantizedLayer(
+                op_type="BatchMatMul", name=name, input_name=T[lhs].name, input_scale=sl, input_zp=zl,
+                output_scale=so, output_zp=zo, output_name=T[y].name, input_b_name=T[rhs].name,
+                input_b_scale=sr, input_b_zp=zr,
+                weight=(np.asarray(T[rhs].data).astype(np.int8).reshape(-1) if constant else None),
+                multipliers=[q], shifts=[-sh],
+                geometry={"Batches": batches, "M": m, "K": kl, "N": n, "AdjX": adj_x, "AdjY": adj_y, **flags},
+                sources=[source(lhs, label)] + ([] if constant else [source(rhs, label)])))
+            continue
+
         if op.op in ("REDUCE_MAX", "ARG_MAX"):
             refuse_wide(label, op.op)
             x, ax, y = op.inputs[0], op.inputs[1], op.outputs[0]
@@ -1479,6 +1598,29 @@ def parse_tflite_model(model) -> list:
     elif model_out not in origin or origin[model_out] != len(layers) - 1:
         raise ValueError("the model's output is not written by its last layer")
     return layers
+
+
+def transpose_canonical(shape: list, perm: list) -> tuple[list, list]:
+    """The same transpose with the size-1 dimensions dropped and the
+    dimensions that stay adjacent and in order merged: (dims, perm) of the
+    smallest equivalent rank. The copy is the same element for element."""
+    if sorted(perm) != list(range(len(shape))):
+        raise ValueError(f"TRANSPOSE: {perm} is not a permutation of {len(shape)} dimensions")
+    keep = [d for d in range(len(shape)) if shape[d] != 1]
+    renum = {d: i for i, d in enumerate(keep)}
+    dims = [shape[d] for d in keep]
+    p = [renum[d] for d in perm if d in renum]
+    # Merge output positions k, k + 1 that read input dimensions j, j + 1.
+    groups = []
+    for d in p:
+        if groups and groups[-1][-1] + 1 == d:
+            groups[-1].append(d)
+        else:
+            groups.append([d])
+    order = sorted(range(len(groups)), key=lambda g: groups[g][0])
+    new_dims = [int(np.prod([dims[d] for d in groups[g]])) for g in order]
+    rank_of = {g: i for i, g in enumerate(order)}
+    return new_dims, [rank_of[g] for g in range(len(groups))]
 
 
 def model_io(model) -> dict:
