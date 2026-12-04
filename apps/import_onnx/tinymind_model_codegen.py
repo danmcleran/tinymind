@@ -459,6 +459,8 @@ def output_size(layer, sizes: dict) -> int:
         return g["Outer"] * g["Length"] * g["Inner"]
     if layer.op_type == "BatchMatMul":
         return g["Batches"] * g["M"] * g["N"]
+    if layer.op_type == "LSTMSequence":
+        return g["TimeSteps"] * g["NumHidden"]
     return sizes[layer.sources[0]]
 
 
@@ -535,6 +537,33 @@ def _batch_matmul_typedef(g: dict, nm: str) -> str:
     flags = ", ".join("true" if g[k] else "false" for k in ("AdjX", "AdjY", "LhsBroadcast", "RhsBroadcast"))
     return (f"typedef tinymind::QBatchMatMul<int8_t, {g['Batches']}, {g['M']}, {g['K']}, {g['N']}, {flags}> "
             f"{nm}_type;")
+
+
+def _lstm_typedef(g: dict, nm: str) -> str:
+    return (f"typedef tinymind::QLSTMSequence<int8_t, {g['NumInputs']}, {g['NumHidden']}, {g['TimeSteps']}> "
+            f"{nm}_type;")
+
+
+def _lstm_init(layer, weights: str, recurrent: str, biases: str, scalar) -> str:
+    """QLSTMSequence's aggregate initializer; scalar(key, k) spells
+    geometry[key][k] (k None for a scalar) as the generated code reads it."""
+    def arr(key):
+        return "{" + ", ".join(scalar(key, k) for k in range(4)) + "}"
+    ones = ", ".join(scalar(k, None) for k in ("ForgetCellMultiplier", "ForgetCellShift", "InputCellMultiplier",
+                                               "InputCellShift", "CellTanhMultiplier", "CellTanhShift"))
+    return (f"{{{weights}, {recurrent}, {biases}, {scalar('InputZeroPoint', None)}, "
+            f"{scalar('HiddenZeroPoint', None)}, {arr('InputMultipliers')}, {arr('InputShifts')}, "
+            f"{arr('RecurrentMultipliers')}, {arr('RecurrentShifts')}, {ones}, {scalar('OutputMultiplier', None)}, "
+            f"{scalar('OutputShift', None)}, {scalar('CellClip', None)}}}")
+
+
+def _lstm_values(layer) -> dict:
+    """Every QLSTMSequence parameter by name: the geometry's, the zero points
+    and the output rescale."""
+    v = dict(layer.geometry)
+    v.update({"InputZeroPoint": layer.input_zp, "HiddenZeroPoint": layer.output_zp,
+              "OutputMultiplier": layer.multipliers[0], "OutputShift": layer.shifts[0]})
+    return v
 
 
 def _sub_typedef(g: dict, nm: str, n) -> str:
@@ -625,6 +654,12 @@ def input_size(layer) -> Optional[int]:
         return g["NumInputs"]
     if "InputHeight" in g:
         return g["InputHeight"] * g["InputWidth"] * g["InputChannels"]
+    if layer.op_type == "LSTMSequence":
+        return g["TimeSteps"] * g["NumInputs"]
+    if layer.op_type == "Slice":
+        return g["Outer"] * g["AxisIn"] * g["Inner"]
+    if layer.op_type == "Transpose":
+        return g["D0"] * g["D1"] * g["D2"] * g["D3"]
     return None
 
 
@@ -946,6 +981,8 @@ def _out_shape(layer, shapes: dict) -> tuple:
         return (d[0] * d[1], d[2], d[3])
     if layer.op_type == "BatchMatMul":
         return (g["Batches"], g["M"], g["N"])
+    if layer.op_type == "LSTMSequence":
+        return (1, g["TimeSteps"], g["NumHidden"])
     return shapes[layer.sources[0]]
 
 
@@ -1612,6 +1649,30 @@ def _blob_layers(layers, palette_bits: Optional[int] = None, palette_per_channel
             typedef = _batch_matmul_typedef(g, nm)
             code = (f"        {{\n            const model_detail::{nm}_type layer = {{{P}lhs_zp, {P}rhs_zp, "
                     f"{P}requantizer}};\n            layer.forward(@SRC@, {b}, @DST@);\n        }}\n")
+        elif op == "LSTMSequence":
+            g = layer.geometry
+            vals = _lstm_values(layer)
+            n_in = 4 * g["NumHidden"] * g["NumInputs"]
+            w = [int(v) for v in np.asarray(layer.weight).reshape(-1)]
+            fields.append(BlobField(f"{nm}_weights", "i8v", n_in, w[:n_in]))
+            fields.append(BlobField(f"{nm}_recurrent", "i8v", len(w) - n_in, w[n_in:]))
+            fields.append(BlobField(f"{nm}_biases", "i32a", 4 * g["NumHidden"], [int(b) for b in layer.bias]))
+            wbytes = len(w)
+            ranges = {"InputZeroPoint": (-128, 127), "HiddenZeroPoint": (-128, 127), "CellClip": (0, 32767),
+                      "CellTanhMultiplier": (1, 32767), "CellTanhShift": (0, 30)}
+            for key in ("InputZeroPoint", "HiddenZeroPoint", "InputMultipliers", "InputShifts",
+                        "RecurrentMultipliers", "RecurrentShifts", "ForgetCellMultiplier", "ForgetCellShift",
+                        "InputCellMultiplier", "InputCellShift", "CellTanhMultiplier", "CellTanhShift",
+                        "OutputMultiplier", "OutputShift", "CellClip"):
+                lo, hi = ranges.get(key, (0, INT32_MAX) if "Multiplier" in key else (-31, 31))
+                for k, v in enumerate(vals[key] if isinstance(vals[key], list) else [vals[key]]):
+                    suffix = f"_{k}" if isinstance(vals[key], list) else ""
+                    fields.append(BlobField(f"{nm}_{key}{suffix}", "i32", 1, int(v), lo, hi))
+            typedef = _lstm_typedef(g, nm)
+            init = _lstm_init(layer, f"{P}weights", f"{P}recurrent", f"{P}biases",
+                              lambda key, k: f"{P}{key}" + ("" if k is None else f"_{k}"))
+            code = (f"        {{\n            const model_detail::{nm}_type layer = {init};\n"
+                    f"            layer.forward(@SRC@, @DST@);\n        }}\n")
         elif op in RESIZE_OPS:
             typedef, decls, init = _resize_decls(layer, nm)
             if decls:
@@ -2401,7 +2462,8 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
                     ("ArgMax", "qminmax.hpp"), ("PRelu", "qprelu.hpp"), ("Pad", "qpad.hpp"),
                     ("LeakyRelu", "qactivations.hpp"), ("ResizeNearest", "qresize.hpp"),
                     ("ResizeBilinear", "qresize.hpp"),
-                    ("Slice", "qlayout.hpp"), ("Transpose", "qlayout.hpp"), ("BatchMatMul", "qbatchmatmul.hpp")):
+                    ("Slice", "qlayout.hpp"), ("Transpose", "qlayout.hpp"), ("BatchMatMul", "qbatchmatmul.hpp"),
+                    ("LSTMSequence", "qlstmsequence.hpp")):
         if op in ops and hdr not in includes:
             includes.append(hdr)
     if any(l.op_type == "Dense" and l.per_channel for l in layers) and "qconv2d.hpp" not in includes:
@@ -2878,6 +2940,13 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
                 p.append(f"        constexpr int8_t {nm}_rhs[{len(vals)}] = {{\n            "
                          + _rows(vals, 16, str) + "\n        };\n")
             body.append(f"        model_detail::{nm}_layer.forward({src}, {b}, {dst});\n")
+        elif layer.op_type == "LSTMSequence":
+            vals = _lstm_values(layer)
+            p.append(f"        {_lstm_typedef(g, nm)}\n")
+            init = _lstm_init(layer, f"{k}_Weights", f"{k}_RecurrentWeights", f"{k}_Biases",
+                              lambda key, kk: str(vals[key] if kk is None else vals[key][kk]))
+            p.append(f"        constexpr {nm}_type {nm}_layer = {init};\n")
+            body.append(f"        model_detail::{nm}_layer.forward({src}, {dst});\n")
         elif layer.op_type in RESIZE_OPS:
             typedef, decls, init = _resize_decls(layer, nm)
             p.append(f"        {typedef}\n{decls}")

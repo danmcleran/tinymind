@@ -150,6 +150,7 @@ Per-channel scales for `QDepthwiseConv2D` are mandatory in TFLite for accuracy r
 | Header | Layer | Notes |
 |---|---|---|
 | [`qlstm.hpp`](https://github.com/danmcleran/tinymind/blob/master/cpp/qlstm.hpp) | `QLSTMCell` | Four gates (i, f, g, o) in TFLite ordering. Each gate carries two rescalers into a shared LUT input scale, routes the pre-activation int32 through the sigmoid / tanh LUTs. Cell-state storage `int8_t` (deployable default) or `int16_t` (long unroll horizons, gate `TINYMIND_ENABLE_INT16_ACCUM=1`) |
+| [`qlstmsequence.hpp`](https://github.com/danmcleran/tinymind/blob/master/cpp/qlstmsequence.hpp) | `QLSTMSequence` | TensorFlow Lite Micro's integer LSTM (`UNIDIRECTIONAL_SEQUENCE_LSTM`): int16 Q3.12 gates through TFLM's int16 sigmoid and tanh, an int16 cell state on a power-of-two scale with an optional clip, int8 hidden state; a whole sequence, or one `step()` at a time |
 | [`qgru.hpp`](https://github.com/danmcleran/tinymind/blob/master/cpp/qgru.hpp) | `QGRUCell` | Three gates (r, z, n) in canonical ordering. Reset-before-multiply formulation. `(1 - z)` computed exactly in the sigmoid grid as `-z` |
 | [`qcfc.hpp`](https://github.com/danmcleran/tinymind/blob/master/cpp/qcfc.hpp) | `QCfCCell` | Closed-form continuous-time (liquid) cell. Backbone trunk + two tanh heads + a sigmoid time-gate + the `(1 - t) * ff1 + t * ff2` interpolation. Regular-sampling deployable form: the elapsed time `ts` is folded into the time-gate-A requantizer and the combined time bias at calibration. Reuses the QGRU `(1 - t) == 128 - t` sigmoid-grid identity |
 

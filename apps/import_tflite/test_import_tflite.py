@@ -73,6 +73,15 @@ try:
 except ImportError:  # pragma: no cover - exercised only without the deps
     HAVE_STACK = False
 
+try:
+    # TFLiteConverter fuses a Keras 2 LSTM into UNIDIRECTIONAL_SEQUENCE_LSTM;
+    # a Keras 3 one becomes a WHILE loop, whose int8 calibration crashes in
+    # TensorFlow 2.21.
+    import tf_keras
+    HAVE_TF_KERAS = HAVE_STACK
+except ImportError:  # pragma: no cover - exercised only without the dep
+    HAVE_TF_KERAS = False
+
 GXX = shutil.which("g++")
 
 
@@ -684,6 +693,34 @@ def layout_ops():
     return tf.keras.Model(x, L.Add()([L.Dense(5)(L.Flatten()(m)), L.Dense(5)(L.Flatten()(top))]))
 
 
+def lstm_ops():
+    """Two stacked LSTMs (Keras 2: see HAVE_TF_KERAS) with a STRIDED_SLICE
+    and a SLICE between them; the second, without return_sequences, reads
+    its last time step through another STRIDED_SLICE."""
+    K = tf_keras
+    x = K.Input((12, 6), batch_size=1)
+    y = K.layers.LSTM(10, return_sequences=True)(x)
+    y = K.layers.Lambda(lambda t: t[:, 2:, :])(y)
+    y = K.layers.Lambda(lambda t: tf.slice(t, [0, 0, 1], [1, -1, 8]))(y)
+    y = K.layers.LSTM(8)(y)
+    return K.Model(x, K.layers.Dense(5)(y))
+
+
+def edit_lstm(blob, change):
+    """The model with change(model, subgraph, operator) applied to each
+    UNIDIRECTIONAL_SEQUENCE_LSTM, repacked."""
+    import flatbuffers
+    m = schema.ModelT.InitFromObj(schema.Model.GetRootAsModel(blob, 0))
+    sg = m.subgraphs[0]
+    for op in sg.operators:
+        oc = m.operatorCodes[op.opcodeIndex]
+        if max(oc.builtinCode, oc.deprecatedBuiltinCode) == schema.BuiltinOperator.UNIDIRECTIONAL_SEQUENCE_LSTM:
+            change(m, sg, op)
+    b = flatbuffers.Builder(1024)
+    b.Finish(m.Pack(b), file_identifier=b"TFL3")
+    return bytes(b.Output())
+
+
 def stream_time_h():
     """Time along H, frames of 5 x 3 values. One tensor (a) is read by
     windows of 3 and of 5 frames, so its history serves two offsets; a
@@ -846,7 +883,8 @@ class FlatbufferReader(unittest.TestCase):
 
     def test_reader_matches_tensorflow(self):
         for build, seed in ((residual_cnn, 1), (gap_sigmoid, 2), (mlp_tanh, 3), (global_avgpool_relu, 4),
-                            (elementwise_ops, 21), (constant_operands, 22), (resize_ops, 23)):
+                            (elementwise_ops, 21), (constant_operands, 22), (resize_ops, 23),
+                            (layout_ops, 24)) + (((lstm_ops, 30),) if HAVE_TF_KERAS else ()):
             blob = convert(build(), seed=seed)
             self.check(blob)
         self.check(convert(mlp_tanh(), seed=5, int_io=False))
@@ -1187,6 +1225,31 @@ class EndToEnd(unittest.TestCase):
             got = run_exe(exe, qs)
         np.testing.assert_array_equal(got, want)
 
+    @unittest.skipUnless(HAVE_TF_KERAS, "needs tf_keras")
+    def test_sequence_lstm(self):
+        """Two stacked LSTMs and the slices between them, in both code
+        forms, and again with a cell clip small enough to change outputs."""
+        layers, _ = self.check(lstm_ops(), 30, ["UNIDIRECTIONAL_SEQUENCE_LSTM", "STRIDED_SLICE", "SLICE"])
+        kinds = [l.op_type for l in layers]
+        self.assertEqual(kinds.count("LSTMSequence"), 2)
+        self.assertEqual(kinds.count("Slice"), 3)
+        blob = convert(lstm_ops(), seed=30)
+        qs = random_inputs(blob, 24, 30)
+        unclipped = tflm_int8_outputs(blob, qs, False)
+
+        def clip(m, sg, op):
+            op.builtinOptions.cellClip = 0.25
+        clipped = edit_lstm(blob, clip)
+        want = tflm_int8_outputs(clipped, qs, False)
+        self.assertGreater(int((want != unclipped).sum()), 0, "the clip changes no output; it proves nothing")
+        with tempfile.TemporaryDirectory() as d:
+            for tag, model, kw in (("lstmblob", blob, {"weights_blob": True}), ("lstmclip", clipped, {}),
+                                   ("lstmclipblob", clipped, {"weights_blob": True})):
+                exe, layers, _ = build_model(model, d, tag, **kw)
+                got = run_exe(exe, qs)
+                np.testing.assert_array_equal(got, unclipped if model is blob else want, tag)
+        self.assertTrue(all(l.geometry["CellClip"] > 0 for l in layers if l.op_type == "LSTMSequence"))
+
     def test_transpose_canonical_form(self):
         """Dropping size-1 dimensions and merging adjacent ones changes no
         element of the transpose, for every permutation of five dimensions
@@ -1384,6 +1447,34 @@ class MLPerfTinyModels(unittest.TestCase):
         self.assertEqual((sp.frames[-1], sp.frame_size[-1], sp.receptive_frames), (30, 40, 30))
         self.assertEqual(gen_s.weight_bytes, gen_w.weight_bytes)
         self.assertGreater(len(np.unique(want)), 10, name)
+
+
+TFLM_DIR = os.environ.get("TINYMIND_TFLM_DIR", os.path.join(os.path.dirname(REPO), "mcu-nn-bench", "tflite-micro"))
+TFLM_LSTM_MODELS = ("tensorflow/lite/micro/examples/mnist_lstm/trained_lstm_int8.tflite",
+                    "third_party/xtensa/examples/micro_speech_lstm/micro_speech_lstm.tflite")
+
+
+@unittest.skipUnless(HAVE_STACK, "needs tensorflow and tflite-micro")
+@unittest.skipIf(GXX is None, "needs g++")
+@unittest.skipUnless(all(os.path.exists(os.path.join(TFLM_DIR, f)) for f in TFLM_LSTM_MODELS),
+                     "a TensorFlow Lite Micro source tree (set TINYMIND_TFLM_DIR)")
+class TflmLstmModels(unittest.TestCase):
+    """The trained int8 LSTMs TensorFlow Lite Micro ships (an MNIST row
+    reader, with a cell clip, and an Xtensa keyword spotter), imported with
+    no hand-written code, compute TFLM's outputs bit for bit."""
+
+    def test_shipped_models(self):
+        for name in TFLM_LSTM_MODELS:
+            with open(os.path.join(TFLM_DIR, name), "rb") as f:
+                blob = f.read()
+            qs = random_inputs(blob, 12, 3)
+            want = tflm_int8_outputs(blob, qs, False)
+            with tempfile.TemporaryDirectory() as d:
+                exe, layers, _ = build_model(blob, d, "tflmlstm")
+                got = run_exe(exe, qs)
+            self.assertIn("LSTMSequence", [l.op_type for l in layers], name)
+            self.assertEqual(int((got != want).sum()), 0, name)
+            self.assertGreater(len(np.unique(want)), 4, name)
 
 
 @unittest.skipUnless(HAVE_STACK and GXX, "needs tensorflow, tflite-micro and g++")
@@ -1967,6 +2058,31 @@ class Refusals(unittest.TestCase):
         y = L.Lambda(lambda t: tf.split(t, 2, axis=1))(L.Conv2D(4, 1)(x))
         self.refuses(tf.keras.Model(x, L.Dense(3)(L.Flatten()(y[0]))),
                      "SPLIT is not supported in a 16x8 model", sixteen=True)
+
+    @unittest.skipUnless(HAVE_TF_KERAS, "needs tf_keras")
+    def test_lstm_limits(self):
+        K = tf_keras
+        for cut, pattern in ((lambda t: t[:, 1:5, 2:6], "one at most"), (lambda t: t[:, ::2, :], "strides")):
+            x = K.Input((8, 3), batch_size=1)
+            y = K.layers.Lambda(cut)(K.layers.LSTM(8, return_sequences=True)(x))
+            self.refuses(K.Model(x, K.layers.LSTM(4)(y)), pattern)
+        x = K.Input((6, 3), batch_size=1)
+        blob = convert(K.Model(x, K.layers.LSTM(4)(x)), seed=3)
+
+        def relu(m, sg, op):
+            op.builtinOptions.fusedActivationFunction = fb.ACT_RELU
+
+        def scale(m, sg, op):
+            sg.tensors[op.inputs[19]].quantization.scale = [0.0003]
+
+        def peephole(m, sg, op):
+            ins = [int(v) for v in op.inputs]
+            ins[9] = ins[12]
+            op.inputs = ins
+        for change, pattern in ((relu, "only TANH"), (scale, "not a power of two"),
+                                (peephole, "peephole connections")):
+            with self.assertRaisesRegex(ValueError, pattern):
+                tt.parse_tflite_model(edit_lstm(blob, change))
 
     def test_sixteen_by_eight_sub(self):
         L = tf.keras.layers

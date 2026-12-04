@@ -70,6 +70,14 @@ biases, batch 1):
     BATCH_MATMUL        -> QBatchMatMul: two activations, or an activation
                            and a constant right operand; adj_x / adj_y, and a
                            batch of one broadcast
+    UNIDIRECTIONAL_SEQUENCE_LSTM -> QLSTMSequence, TFLM's integer LSTM:
+                           int16 gates (Q3.12) and cell state (a power-of-two
+                           scale), TFLM's int16 sigmoid and tanh, an optional
+                           cell clip; no peephole, projection, layer norm or
+                           CIFG, a batch of one sequence
+    STRIDED_SLICE / SLICE along one axis, strides of 1, on one grid
+                        -> QSlice (a Keras LSTM without return_sequences
+                           reads its last step this way)
     REDUCE_MAX          -> QReduceMax over a contiguous run of axes
     ARG_MAX             -> QArgMax over one axis of at most 128 values, as the
                            model's output (int8 indices on scale 1, zero point 0)
@@ -555,7 +563,8 @@ _NAME_STEM = {"CONV_2D": "conv", "DEPTHWISE_CONV_2D": "dwconv", "FULLY_CONNECTED
               "MINIMUM": "min", "LEAKY_RELU": "leakyrelu", "PRELU": "prelu", "PAD": "pad", "PADV2": "pad",
               "RESIZE_NEAREST_NEIGHBOR": "resize", "RESIZE_BILINEAR": "resize",
               "SPLIT": "split", "SPLIT_V": "split", "TRANSPOSE": "transpose", "BATCH_MATMUL": "matmul",
-              "REDUCE_MAX": "reducemax", "ARG_MAX": "argmax"}
+              "REDUCE_MAX": "reducemax", "ARG_MAX": "argmax", "STRIDED_SLICE": "slice", "SLICE": "slice",
+              "UNIDIRECTIONAL_SEQUENCE_LSTM": "lstm"}
 
 
 def _as_4d(shape: list, label: str, what: str) -> list:
@@ -1539,6 +1548,148 @@ def parse_tflite_model(model) -> list:
                 multipliers=[q], shifts=[-sh],
                 geometry={"Batches": batches, "M": m, "K": kl, "N": n, "AdjX": adj_x, "AdjY": adj_y, **flags},
                 sources=[source(lhs, label)] + ([] if constant else [source(rhs, label)])))
+            continue
+
+        if op.op in ("STRIDED_SLICE", "SLICE"):
+            refuse_wide(label, op.op)
+            x, y = op.inputs[0], op.outputs[0]
+            s_in, z_in = qparams(x, label)
+            s_out, z_out = qparams(y, label)
+            if np.float32(s_in) != np.float32(s_out) or z_in != z_out:
+                raise ValueError(f"{label}: a slice that changes the grid is not supported")
+            if any(T[t].data is None for t in op.inputs[1:]):
+                raise ValueError(f"{label}: the slice bounds are not constants")
+            shape = list(T[x].shape)
+            rank = len(shape)
+            begin = [int(v) for v in np.asarray(T[op.inputs[1]].data).reshape(-1)]
+            spans = []
+            if op.op == "SLICE":
+                size = [int(v) for v in np.asarray(T[op.inputs[2]].data).reshape(-1)]
+                for d in range(rank):
+                    b = begin[d]
+                    spans.append((b, shape[d] if size[d] < 0 else b + size[d]))
+            else:
+                end = [int(v) for v in np.asarray(T[op.inputs[2]].data).reshape(-1)]
+                strides = [int(v) for v in np.asarray(T[op.inputs[3]].data).reshape(-1)]
+                if o.get("ellipsis_mask", 0) or o.get("new_axis_mask", 0) or o.get("offset", False):
+                    raise ValueError(f"{label}: ellipsis, new-axis and offset slices are not supported")
+                if any(v != 1 for v in strides):
+                    raise ValueError(f"{label}: strides {strides} are not supported (only 1)")
+                for d in range(rank):
+                    n = shape[d]
+
+                    def bound(v):
+                        v = v + n if v < 0 else v
+                        return min(max(v, 0), n)
+                    b = 0 if (o["begin_mask"] >> d) & 1 else bound(begin[d])
+                    if (o["shrink_axis_mask"] >> d) & 1:
+                        e = b + 1
+                    else:
+                        e = n if (o["end_mask"] >> d) & 1 else bound(end[d])
+                    spans.append((b, e))
+            if any(not 0 <= b < e <= n for (b, e), n in zip(spans, shape)):
+                raise ValueError(f"{label}: an empty or out-of-range slice {spans} of {shape}")
+            cut = [d for d in range(rank) if spans[d] != (0, shape[d])]
+            if len(cut) > 1:
+                raise ValueError(f"{label}: a slice along {len(cut)} axes is not supported (one at most)")
+            axis = cut[0] if cut else 0
+            b, e = spans[axis]
+            if int(np.prod(T[y].shape)) != int(np.prod(shape[:axis])) * (e - b) * int(np.prod(shape[axis + 1:])):
+                raise ValueError(f"{label}: the output {T[y].shape} is not the slice {spans} of {shape}")
+            add_record(op, ti.OnnxQuantizedLayer(
+                op_type="Slice", name=name, input_name=T[x].name, input_scale=s_in, input_zp=z_in,
+                output_scale=s_out, output_zp=z_out, output_name=T[y].name,
+                geometry={"Outer": int(np.prod(shape[:axis])), "AxisIn": shape[axis],
+                          "Inner": int(np.prod(shape[axis + 1:])), "Offset": b, "Length": e - b},
+                sources=[source(x, label)]))
+            continue
+
+        if op.op == "UNIDIRECTIONAL_SEQUENCE_LSTM":
+            refuse_wide(label, op.op)
+            ins = list(op.inputs) + [-1] * (24 - len(op.inputs))
+            x, y = ins[0], op.outputs[0]
+            if any(ins[k] < 0 for k in range(1, 9)):
+                raise ValueError(f"{label}: an LSTM without an input gate (CIFG) is not supported")
+            for ks, what in (((9, 10, 11), "peephole connections"), ((16, 17), "a projection layer"),
+                             ((20, 21, 22, 23), "layer normalization")):
+                if any(ins[k] >= 0 for k in ks):
+                    raise ValueError(f"{label}: an LSTM with {what} is not supported")
+            if o.get("fused_activation_function", 0) != fb.ACT_TANH:
+                raise ValueError(f"{label}: an LSTM whose cell activation is "
+                                 f"{fb.ACT_NAMES.get(o.get('fused_activation_function'), '?')} is not supported "
+                                 "(only TANH)")
+            hs, cs = ins[18], ins[19]
+            if hs < 0 or cs < 0:
+                raise ValueError(f"{label}: the LSTM has no hidden or cell state tensor")
+            s_x, z_x = qparams(x, label)
+            s_y, z_y = qparams(y, label)
+            s_h, z_h = qparams(hs, label)
+            if np.float32(s_h) != np.float32(s_y) or z_h != z_y:
+                raise ValueError(f"{label}: the hidden state and the output are on different grids")
+            cell = T[cs]
+            if cell.type != fb.INT16 or len(cell.scales) != 1 or int(cell.zero_points[0]) != 0:
+                raise ValueError(f"{label}: the cell state is not int16 with one scale and zero point 0")
+            s_c = float(cell.scales[0])
+            pot, power = checked_log2(s_c)
+            if not pot:
+                raise ValueError(f"{label}: the cell state scale {s_c} is not a power of two")
+            left = 12 + power
+            cell_tanh = (3 << left, 0) if left >= 0 else (3, -left)
+            if cell_tanh[0] > 32767 or cell_tanh[1] > 30:
+                raise ValueError(f"{label}: a cell state scale of 2^{power} is out of range")
+            xs = list(T[x].shape)
+            if len(xs) != 3:
+                raise ValueError(f"{label}: the input {xs} is not [batch, time, features]")
+            batch, steps = (xs[1], xs[0]) if o.get("time_major", False) else (xs[0], xs[1])
+            if batch != 1:
+                raise ValueError(f"{label}: a batch of {batch} sequences is not supported (batch 1)")
+            n_in, n_hid = xs[2], T[hs].shape[-1]
+            wx, wh, bs, im, ish, rm, rsh = [], [], [], [], [], [], []
+            for g in range(4):     # TFLite's tensor order is the gate order i, f, g (cell), o
+                for t, lst, cols, scales_m, scales_s, s_act in ((ins[1 + g], wx, n_in, im, ish, s_x),
+                                                                (ins[5 + g], wh, n_hid, rm, rsh, s_h)):
+                    wq, ws, _ = weights(t, label)
+                    if list(wq.shape) != [n_hid, cols] or len(ws) != 1:
+                        raise ValueError(f"{label}: gate weights {T[t].name!r} are {list(wq.shape)} with "
+                                         f"{len(ws)} scales, expected [{n_hid}, {cols}] per tensor")
+                    lst.append(np.asarray(wq).astype(np.int8))
+                    # TFLM's FULLY_CONNECTED preparation: a float32 product,
+                    # into the gates' Q3.12 (scale 2^-12).
+                    q, sh = quantize_multiplier_tflite(float(np.float32(s_act) * np.float32(ws[0])) / 2.0 ** -12)
+                    scales_m.append(q)
+                    scales_s.append(-sh)
+                bt = T[ins[12 + g]]
+                if bt.data is None or bt.type != fb.INT32 or bt.data.size != n_hid:
+                    raise ValueError(f"{label}: gate bias {bt.name!r} is not {n_hid} int32 constants")
+                bs.append(bt.data.reshape(-1).astype(np.int32))
+            sc = float(np.float32(s_c))
+
+            def inter(a: float, b: float, out: float) -> tuple[int, int]:
+                q, sh = quantize_multiplier_tflite(a * b / out)
+                return q, -sh
+            fc_m, fc_s = inter(2.0 ** -15, sc, sc)
+            ig_m, ig_s = inter(2.0 ** -15, 2.0 ** -15, sc)
+            out_m, out_s = inter(2.0 ** -15, 2.0 ** -15, float(np.float32(s_h)))
+            clip = 0
+            cell_clip = float(np.float32(o.get("cell_clip", 0.0)))
+            if cell_clip > 0:
+                clip = int(min(max(cell_clip / sc, -32768.0), 32767.0))   # static_cast<int16_t>: truncates
+                if clip <= 0:
+                    raise ValueError(f"{label}: a cell clip of {cell_clip} rounds to 0 on the cell state's grid")
+            add_record(op, ti.OnnxQuantizedLayer(
+                op_type="LSTMSequence", name=name, input_name=T[x].name, input_scale=s_x, input_zp=z_x,
+                output_scale=s_y, output_zp=z_y, output_name=T[y].name,
+                weight=np.concatenate([np.stack(wx).reshape(-1), np.stack(wh).reshape(-1)]).astype(np.int8),
+                weight_scale=float(T[ins[1]].scales[0]), weight_scales=[float(T[ins[1]].scales[0])],
+                bias=np.concatenate(bs).astype(np.int32), multipliers=[out_m], shifts=[out_s],
+                geometry={"NumInputs": n_in, "NumHidden": n_hid, "TimeSteps": steps,
+                          "InputMultipliers": im, "InputShifts": ish,
+                          "RecurrentMultipliers": rm, "RecurrentShifts": rsh,
+                          "ForgetCellMultiplier": fc_m, "ForgetCellShift": fc_s,
+                          "InputCellMultiplier": ig_m, "InputCellShift": ig_s,
+                          "CellTanhMultiplier": cell_tanh[0], "CellTanhShift": cell_tanh[1],
+                          "CellClip": clip},
+                sources=[source(x, label)]))
             continue
 
         if op.op in ("REDUCE_MAX", "ARG_MAX"):

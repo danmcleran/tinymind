@@ -166,6 +166,8 @@ apps/import_tflite/
 | `SPLIT`, `SPLIT_V` along any axis; outputs on the input's grid | one `QSlice` per output |
 | `TRANSPOSE` of up to five dimensions, if at most four remain once the size-1 dimensions are dropped and the dimensions that stay together are merged | `QTranspose` (four dimensions, a permutation as template parameters) |
 | `BATCH_MATMUL` of two activations, or of an activation by a constant right operand (TFLiteConverter writes a single constant matrix as `FULLY_CONNECTED`; a constant with a batch dimension stays `BATCH_MATMUL`); `adj_x`, `adj_y`; batch dimensions that each operand has all of or none of | `QBatchMatMul`: the exact int32 sum and one `Requantizer`, as TFLM computes it |
+| `UNIDIRECTIONAL_SEQUENCE_LSTM`: int8 input, hidden state and output, per-tensor int8 weights, an int16 cell state on a power-of-two scale, the TANH cell activation, an optional cell clip, a batch of one sequence (time-major or not) | `QLSTMSequence`: TFLM's integer LSTM (gates in Q3.12 through TFLM's int16 sigmoid and tanh, the cell state in int16), every step's hidden state as the output |
+| `STRIDED_SLICE` (strides of 1) and `SLICE` along one axis, on one grid; a Keras `LSTM` without `return_sequences` reads its last step this way | `QSlice` |
 | `REDUCE_MAX` over a contiguous run of axes (Keras' `GlobalMaxPooling2D`, or the channels) | `QReduceMax` |
 | `ARG_MAX` over one axis of at most 128 values, int32 or int64 indices (the model's output) | `QArgMax`, the lowest index among equal maxima; the indices are written to the int8 output, on the grid scale 1, zero point 0 |
 | `CONCATENATION` along the channel axis, or along an axis with only 1s before it (SSD's `[1, anchors, 4]` heads joined along the anchors); inputs on the output's grid, as TFLM requires | one `QConcatSlice` per input |
@@ -183,6 +185,16 @@ apps/import_tflite/
 
 TFLite flattens in NHWC order, as tinymind does, so a dense layer after a
 convolution needs no column permutation.
+
+TFLiteConverter fuses an LSTM into `UNIDIRECTIONAL_SEQUENCE_LSTM` only when it
+comes from Keras 2 (the `tf_keras` package, with a fixed batch size of 1): a
+Keras 3 `LSTM` converts to a `WHILE` loop, whose int8 calibration crashes in
+TensorFlow 2.21. An LSTM with peephole connections, a projection, layer
+normalization or no input gate (CIFG) is refused, as is a cell scale that is
+not a power of two, which TFLM requires too. `QLSTMSequence::forward()`
+starts each call from TFLM's initial state (hidden state at its zero point,
+cell state 0), which is what a fresh TFLM interpreter computes; `step()`
+advances caller-owned state one time step.
 
 A Keras dilated convolution is the one place where tinymind and TFLM part:
 the converter writes it as `SPACE_TO_BATCH_ND` -> convolution ->
@@ -245,7 +257,7 @@ such, and `model.hpp` runs it on int16 activations, bit-exact with TFLM:
 
 The weights header holds the int64 (or int32) biases, and `model.hpp` takes
 `int16_t` input, output and arena. A 16x8 model's other operators are refused
-by name (`MUL`, `SUB`, `MAXIMUM`, `MINIMUM`, `LEAKY_RELU`, `PRELU`, `PAD`, `RESIZE_NEAREST_NEIGHBOR`, `RESIZE_BILINEAR`, `SPLIT`, `SPLIT_V`, `TRANSPOSE`, `BATCH_MATMUL`, `REDUCE_MAX`, `ARG_MAX`, `CONCATENATION`, `HARD_SWISH`, `GELU`, `TRANSPOSE_CONV`, `TFLite_Detection_PostProcess`, a broadcast
+by name (`MUL`, `SUB`, `MAXIMUM`, `MINIMUM`, `LEAKY_RELU`, `PRELU`, `PAD`, `RESIZE_NEAREST_NEIGHBOR`, `RESIZE_BILINEAR`, `SPLIT`, `SPLIT_V`, `TRANSPOSE`, `BATCH_MATMUL`, `UNIDIRECTIONAL_SEQUENCE_LSTM`, `STRIDED_SLICE`, `SLICE`, `REDUCE_MAX`, `ARG_MAX`, `CONCATENATION`, `HARD_SWISH`, `GELU`, `TRANSPOSE_CONV`, `TFLite_Detection_PostProcess`, a broadcast
 or constant `ADD`, a dilated or grouped convolution, a depth multiplier above
 1), as are a model that mixes int8 and int16 activations and the code
 generator's int8-only options (`int4_dense`, `int4_conv`, `palette_bits`,
