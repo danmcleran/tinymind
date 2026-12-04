@@ -240,6 +240,16 @@ namespace tinymind {
             }
         }
 
+        // int16 values, two bytes each (an SVDF's int16 time weights).
+        TINYMIND_NOINLINE inline void readInt16s(const uint8_t* p, std::size_t n, int16_t* out)
+        {
+            for (std::size_t i = 0; i < n; ++i)
+            {
+                const uint32_t u = readLE16(p + 2u * i);
+                out[i] = static_cast<int16_t>(static_cast<int32_t>(u) - (((u & 0x8000u) != 0u) ? 65536 : 0));
+            }
+        }
+
         TINYMIND_NOINLINE inline bool readInt32(const uint8_t* p, int32_t lo, int32_t hi, int32_t& out)
         {
             out = readLE32Signed(p);

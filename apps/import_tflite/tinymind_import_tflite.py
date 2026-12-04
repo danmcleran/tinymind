@@ -75,6 +75,10 @@ biases, batch 1):
                            scale), TFLM's int16 sigmoid and tanh, an optional
                            cell clip; no peephole, projection, layer norm or
                            CIFG, a batch of one sequence
+    SVDF                -> QSVDF, TFLM's integer kernel: int8 or int16 time
+                           weights and state, one frame per call, the state
+                           kept by the caller between calls (ModelState);
+                           TFLM's int8 kernel applies no fused activation
     STRIDED_SLICE / SLICE along one axis, strides of 1, on one grid
                         -> QSlice (a Keras LSTM without return_sequences
                            reads its last step this way)
@@ -564,7 +568,7 @@ _NAME_STEM = {"CONV_2D": "conv", "DEPTHWISE_CONV_2D": "dwconv", "FULLY_CONNECTED
               "RESIZE_NEAREST_NEIGHBOR": "resize", "RESIZE_BILINEAR": "resize",
               "SPLIT": "split", "SPLIT_V": "split", "TRANSPOSE": "transpose", "BATCH_MATMUL": "matmul",
               "REDUCE_MAX": "reducemax", "ARG_MAX": "argmax", "STRIDED_SLICE": "slice", "SLICE": "slice",
-              "UNIDIRECTIONAL_SEQUENCE_LSTM": "lstm"}
+              "UNIDIRECTIONAL_SEQUENCE_LSTM": "lstm", "SVDF": "svdf"}
 
 
 def _as_4d(shape: list, label: str, what: str) -> list:
@@ -1601,6 +1605,67 @@ def parse_tflite_model(model) -> list:
                 output_scale=s_out, output_zp=z_out, output_name=T[y].name,
                 geometry={"Outer": int(np.prod(shape[:axis])), "AxisIn": shape[axis],
                           "Inner": int(np.prod(shape[axis + 1:])), "Offset": b, "Length": e - b},
+                sources=[source(x, label)]))
+            continue
+
+        if op.op == "SVDF":
+            refuse_wide(label, op.op)
+            if len(op.inputs) != 5 or min(op.inputs) < 0:
+                raise ValueError(f"{label}: an SVDF needs its input, feature and time weights, bias and state "
+                                 "(TFLM refuses one without a bias)")
+            x, wf_t, wt_t, b_t, st_t = op.inputs
+            y = op.outputs[0]
+            if o.get("asymmetric_quantize_inputs", False):
+                raise ValueError(f"{label}: a hybrid (float input) SVDF is not supported")
+            s_x, z_x = qparams(x, label)
+            s_y, z_y = qparams(y, label)
+            xs, ys = list(T[x].shape), list(T[y].shape)
+            if len(xs) != 2 or xs[0] != 1:
+                raise ValueError(f"{label}: the input {xs} is not [1, features] (a batch of one frame)")
+            wf, wf_scales, _ = weights(wf_t, label)
+            if wf.ndim != 2 or wf.shape[1] != xs[1] or len(wf_scales) != 1:
+                raise ValueError(f"{label}: feature weights {list(wf.shape)} with {len(wf_scales)} scales, "
+                                 f"expected [filters, {xs[1]}] per tensor")
+            n_filter = wf.shape[0]
+            rank = int(o.get("rank", 0))
+            if rank <= 0 or n_filter % rank:
+                raise ValueError(f"{label}: rank {rank} does not divide {n_filter} filters")
+            n_unit = n_filter // rank
+            wt, st = T[wt_t], T[st_t]
+            if wt.data is None or wt.type not in (fb.INT8, fb.INT16) or len(wt.scales) != 1 \
+                    or int(wt.zero_points[0]) != 0 or wt.data.ndim != 2 or wt.data.shape[0] != n_filter:
+                raise ValueError(f"{label}: time weights {wt.name!r} are not [{n_filter}, memory] int8 or int16 "
+                                 "constants with one scale and zero point 0")
+            n_mem = wt.data.shape[1]
+            if st.type != wt.type:
+                raise ValueError(f"{label}: the state is {st.type_name} and the time weights {wt.type_name}; "
+                                 "TFLM keeps both in one type")
+            if not st.is_variable or st.data is not None or len(st.scales) != 1 \
+                    or int(np.prod(st.shape)) != n_filter * n_mem:
+                raise ValueError(f"{label}: the state {st.name!r} is not a variable tensor of "
+                                 f"{n_filter * n_mem} values with one scale")
+            bt = T[b_t]
+            if bt.data is None or bt.type != fb.INT32 or bt.data.size != n_unit:
+                raise ValueError(f"{label}: bias {bt.name!r} is not {n_unit} int32 constants")
+            if ys != [1, n_unit]:
+                raise ValueError(f"{label}: the output {ys} is not [1, {n_unit}]")
+            s_s, z_s = float(st.scales[0]), int(st.zero_points[0])
+            # TFLM's preparation: each float32 scale widened to double, the
+            # product and quotient taken in double, then QuantizeMultiplier.
+            # TFLM before tflite-micro #3274 (2026-10-13) took them in float32,
+            # which rounds some ratios one multiplier step differently.
+            m1, sh1 = quantize_multiplier_tflite(float(s_x) * float(wf_scales[0]) / float(s_s))
+            m2, sh2 = quantize_multiplier_tflite(float(s_s) * float(wt.scales[0]) / float(s_y))
+            state_bits = 16 if wt.type == fb.INT16 else 8
+            add_record(op, ti.OnnxQuantizedLayer(
+                op_type="SVDF", name=name, input_name=T[x].name, input_scale=s_x, input_zp=z_x,
+                output_scale=s_y, output_zp=z_y, output_name=T[y].name,
+                weight=np.asarray(wf).astype(np.int8), weight_scale=wf_scales[0], weight_scales=[wf_scales[0]],
+                bias=bt.data.reshape(-1).astype(np.int32), multipliers=[m2], shifts=[-sh2],
+                time_weight=np.asarray(wt.data).astype(np.int16 if state_bits == 16 else np.int8),
+                geometry={"NumInputs": xs[1], "NumUnits": n_unit, "Rank": rank, "MemorySize": n_mem,
+                          "StateBits": state_bits, "StateZeroPoint": z_s,
+                          "FeatureMultiplier": m1, "FeatureShift": -sh1},
                 sources=[source(x, label)]))
             continue
 

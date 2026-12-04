@@ -96,6 +96,7 @@
 #include "qlayout.hpp"
 #include "qbatchmatmul.hpp"
 #include "qlstmsequence.hpp"
+#include "qsvdf.hpp"
 #include "qbatchnorm.hpp"
 #include "qlayernorm.hpp"
 #include "qsoftmax.hpp"
@@ -1070,6 +1071,25 @@ bool exerciseQuantPipeline()
         1 << 30, 14, 1 << 30, 18, 6, 0, 1 << 30, 22, 0};
     int8_t lstm_out[6 * 3];
     lstm.forward(ly_out, lstm_out);
+    // An SVDF over the LSTM's six outputs, one frame of three at a time (TFLite's SVDF, int16 state).
+    int8_t svdf_wf[4 * 3];
+    int16_t svdf_wt[4 * 3];
+    for (int i = 0; i < 4 * 3; ++i)
+    {
+        svdf_wf[i] = static_cast<int8_t>((i * 41) % 239 - 119);
+        svdf_wt[i] = static_cast<int16_t>((i * 7919) % 60001 - 30000);
+    }
+    const int32_t svdf_b[2] = {120, -340};
+    typedef tinymind::QSVDF<int8_t, int16_t, 3, 2, 2, 3> SmokeSVDF;
+    const SmokeSVDF svdf = {svdf_wf, svdf_wt, svdf_b, -3, 0, -20,
+        1 << 30, 2, 1 << 30, 20};
+    int16_t svdf_state[SmokeSVDF::StateSize];
+    svdf.reset(svdf_state);
+    int8_t svdf_out[6 * 2];
+    for (int t = 0; t < 6; ++t)
+    {
+        svdf.forward(lstm_out + 3 * t, svdf_state, svdf_out + 2 * t);
+    }
     tinymind::Requantizer<int32_t, int8_t> wb_requantizer = {0, 0, 0, 0, 0};
     const bool wb_ok =
         tinymind::checkWeightBlob(wb, sizeof(wb), 0x12345678u, 12u, nullptr) == tinymind::WeightBlobStatus::Ok &&
@@ -1298,7 +1318,7 @@ bool exerciseQuantPipeline()
         && wb_ok && wb_requantizer.shift == 2
         && valueIsLive(cat_out[9])
         && valueIsLive(elt_reduced[3]) && valueIsLive(elt_index[0])
-        && valueIsLive(rs_out[35]) && valueIsLive(ly_out[35]) && valueIsLive(lstm_out[17])
+        && valueIsLive(rs_out[35]) && valueIsLive(ly_out[35]) && valueIsLive(lstm_out[17]) && valueIsLive(svdf_out[11])
         && valueIsLive(gc_out[31])
         && valueIsLive(tc_out[127])
         && valueIsLive(out16x8[1]) && valueIsLive(act16)

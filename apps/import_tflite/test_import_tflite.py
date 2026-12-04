@@ -427,6 +427,131 @@ def run_stream(exe, frames, fill=0x11):
     return np.array(streamed), np.array(whole), hooks
 
 
+STATE_DRIVER = r"""
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include "@HEADER@"
+
+// A model with a state (SVDF) runs one frame per forward(), keeping its
+// state between calls; forwardLayer() over a second state must agree, and
+// reset() must start a new stream (the first frame again gives the first
+// output, printed last after "R").
+int main()
+{
+    typedef @NS@::ModelActivationType T;
+    static T input[@NS@::kModelInputSize];
+    static T first[@NS@::kModelInputSize];
+    static T output[@NS@::kModelOutputSize];
+    static T output_layers[@NS@::kModelOutputSize];
+    static @NS@::ModelState state;
+    static @NS@::ModelState state_layers;
+    alignas(@NS@::kModelArenaAlignment) static T arena[@NS@::kModelArenaSize > 0 ? @NS@::kModelArenaSize : 1];
+    // Garbage in the states: reset() must write every byte the model reads.
+    std::memset(&state, 0x5A, sizeof(state));
+    std::memset(&state_layers, 0xA5, sizeof(state_layers));
+    @NS@::reset(@P@state);
+    @NS@::reset(@P@state_layers);
+    bool have_first = false;
+    for (;;)
+    {
+        std::memset(arena, 0x5A, sizeof(arena));
+        for (std::size_t i = 0; i < @NS@::kModelInputSize; ++i)
+        {
+            int v;
+            if (std::scanf("%d", &v) != 1)
+            {
+                if (!have_first) { return 2; }
+                @NS@::reset(@P@state);
+                @NS@::forward(@P@first, output, state, arena);
+                std::printf("R");
+                for (std::size_t j = 0; j < @NS@::kModelOutputSize; ++j)
+                {
+                    std::printf(" %d", static_cast<int>(output[j]));
+                }
+                std::printf("\n");
+                return 0;
+            }
+            input[i] = static_cast<T>(v);
+        }
+        if (!have_first)
+        {
+            std::memcpy(first, input, sizeof(input));
+            have_first = true;
+        }
+        @NS@::forward(@P@input, output, state, arena);
+        std::memset(arena, 0xA5, sizeof(arena));
+        for (std::size_t layer = 0; layer < @NS@::kModelLayerCount; ++layer)
+        {
+            @NS@::forwardLayer(layer, @P@input, output_layers, state_layers, arena);
+        }
+        if (std::memcmp(output, output_layers, sizeof(output)) != 0)
+        {
+            std::printf("forwardLayer differs from forward\n");
+            return 1;
+        }
+        for (std::size_t i = 0; i < @NS@::kModelOutputSize; ++i)
+        {
+            std::printf("%d ", static_cast<int>(output[i]));
+        }
+        std::printf("\n");
+    }
+}
+"""
+
+
+def build_state_model(blob, workdir, tag, **kwargs):
+    """Generate and compile a model with a state (see STATE_DRIVER)."""
+    path = os.path.join(workdir, f"{tag}.tflite")
+    with open(path, "wb") as f:
+        f.write(blob)
+    header = os.path.join(workdir, f"{tag}_model.hpp")
+    layers, gen = tt.import_tflite_model_with_code(path, os.path.join(workdir, f"{tag}_weights.hpp"), header,
+                                                   tag, **kwargs)
+    driver = STATE_DRIVER.replace("@HEADER@", os.path.basename(header)).replace("@NS@", tag)
+    if gen.blob is not None:
+        data = ", ".join(str(b) for b in gen.blob.data)
+        driver = driver.replace("int main()\n{\n",
+                                f"static const uint8_t kBlob[] = {{{data}}};\n\nint main()\n{{\n"
+                                f"    static {tag}::ModelParams params;\n"
+                                f"    if ({tag}::bindWeights(kBlob, sizeof(kBlob), params) != "
+                                "tinymind::WeightBlobStatus::Ok) { return 3; }\n", 1)
+        driver = driver.replace("forwardLayer(layer, @P@", "forwardLayer(layer, params, ").replace("@P@", "params, ")
+    else:
+        driver = driver.replace("@P@", "")
+    src = os.path.join(workdir, f"{tag}_driver.cpp")
+    with open(src, "w") as f:
+        f.write(driver)
+    exe = os.path.join(workdir, f"{tag}_driver")
+    subprocess.run([GXX, "-std=c++14", "-O1", "-Wall", "-Wextra", "-Werror", "-Wpedantic",
+                    "-DTINYMIND_ENABLE_QUANTIZATION=1", "-DTINYMIND_ENABLE_FLOAT=0", "-DTINYMIND_ENABLE_STD=0",
+                    "-I" + os.path.join(REPO, "cpp"), "-I" + os.path.join(REPO, "cpp", "include"),
+                    "-I" + workdir, src, "-o", exe], check=True)
+    return exe, layers, gen
+
+
+def run_state(exe, frames):
+    """The outputs for a stream of frames, and the output after reset() for
+    the first frame again."""
+    text = "\n".join(" ".join(str(int(v)) for v in f.reshape(-1)) for f in frames) + "\n"
+    lines = subprocess.run([exe], input=text, capture_output=True, text=True, check=True).stdout.splitlines()
+    assert lines[-1].startswith("R"), lines[-1]
+    return np.array([[int(v) for v in l.split()] for l in lines[:-1]]), [int(v) for v in lines[-1].split()[1:]]
+
+
+def tflm_stream(blob, frames):
+    """TFLM's outputs for a stream of frames through one interpreter, whose
+    variable tensors carry the state from one Invoke() to the next."""
+    it = tflm_runtime.Interpreter.from_bytes(blob)
+    shape = fb.read_tflite(blob).tensors[fb.read_tflite(blob).inputs[0]].shape
+    outs = []
+    for f in frames:
+        it.set_input(f.reshape(shape).astype(np.int8), 0)
+        it.invoke()
+        outs.append(np.array(it.get_output(0)).astype(np.int64).reshape(-1))
+    return np.array(outs)
+
+
 def run_exe(exe, q_inputs):
     stdin = "".join(" ".join(str(int(v)) for v in q.reshape(-1)) + "\n" for q in q_inputs)
     out = subprocess.run([exe], input=stdin, capture_output=True, text=True, check=True).stdout
@@ -717,6 +842,116 @@ def edit_lstm(blob, change):
         if max(oc.builtinCode, oc.deprecatedBuiltinCode) == schema.BuiltinOperator.UNIDIRECTIONAL_SEQUENCE_LSTM:
             change(m, sg, op)
     b = flatbuffers.Builder(1024)
+    b.Finish(m.Pack(b), file_identifier=b"TFL3")
+    return bytes(b.Output())
+
+
+def svdf_net(specs, inputs=12, in_scale=0.05, in_zp=-3, seed=0, batch=1):
+    """An int8 model of SVDF and FULLY_CONNECTED operators written straight
+    into the flatbuffer (TensorFlow has no SVDF layer to convert). Each spec
+    is ("svdf", options) or ("fc", options); an SVDF's options are
+    state_bits (8 or 16), rank, units, memory, state_scale, state_zp,
+    out_scale, out_zp and bias (False leaves the bias out)."""
+    import flatbuffers
+    rng = np.random.default_rng(seed)
+    I8, I16, I32 = schema.TensorType.INT8, schema.TensorType.INT16, schema.TensorType.INT32
+    m = schema.ModelT()
+    m.version = 3
+    codes = {}
+    bufs = [schema.BufferT()]
+    tensors, ops = [], []
+
+    def code(builtin):
+        if builtin not in codes:
+            oc = schema.OperatorCodeT()
+            oc.builtinCode = oc.deprecatedBuiltinCode = builtin
+            oc.version = 1
+            codes[builtin] = len(codes)
+        return codes[builtin]
+
+    def tensor(name, shape, ttype, scale, zp, data=None, var=False):
+        t = schema.TensorT()
+        t.name, t.shape, t.type, t.isVariable = name, np.array(shape, np.int32), ttype, var
+        t.buffer = 0
+        if data is not None:
+            b = schema.BufferT()
+            b.data = np.frombuffer(data.tobytes(), dtype=np.uint8)
+            bufs.append(b)
+            t.buffer = len(bufs) - 1
+        q = schema.QuantizationParametersT()
+        q.scale, q.zeroPoint = np.array([scale], np.float32), np.array([zp], np.int64)
+        t.quantization = q
+        tensors.append(t)
+        return len(tensors) - 1
+
+    x = tensor("x", [batch, inputs], I8, in_scale, in_zp)
+    n, s_in = inputs, in_scale
+    for k, (kind, o) in enumerate(specs):
+        op = schema.OperatorT()
+        if kind == "svdf":
+            bits, rank, units, memory = o.get("state_bits", 16), o.get("rank", 2), o.get("units", 5), o.get("memory", 6)
+            nf = units * rank
+            st = I16 if bits == 16 else I8
+            lim = 32767 if bits == 16 else 127
+            wt_scale = 2e-5 if bits == 16 else 0.01
+            s_s = o.get("state_scale", 0.0004 if bits == 16 else 0.06)
+            s_out = o.get("out_scale", 0.02 if bits == 16 else 0.5)
+            wf = tensor(f"wf{k}", [nf, n], I8, 0.004, 0, rng.integers(-127, 128, (nf, n)).astype(np.int8))
+            wt = tensor(f"wt{k}", [nf, memory], st, wt_scale, 0,
+                        rng.integers(-lim, lim + 1, (nf, memory)).astype(np.int16 if bits == 16 else np.int8))
+            b = tensor(f"b{k}", [units], I32, float(np.float32(s_s) * np.float32(wt_scale)), 0,
+                       rng.integers(-2000, 2000, units).astype(np.int32))
+            state = tensor(f"state{k}", [batch, nf * memory], st, s_s, o.get("state_zp", 0), var=True)
+            y = tensor(f"y{k}", [batch, units], I8, s_out, o.get("out_zp", -20))
+            op.opcodeIndex = code(schema.BuiltinOperator.SVDF)
+            op.inputs = np.array([x, wf, wt, b if o.get("bias", True) else -1, state], np.int32)
+            op.builtinOptionsType = schema.BuiltinOptions.SVDFOptions
+            op.builtinOptions = schema.SVDFOptionsT()
+            op.builtinOptions.rank = rank
+            op.builtinOptions.fusedActivationFunction = fb.ACT_RELU
+            n_out = units
+        else:
+            units, w_scale = o.get("units", 8), 0.01
+            s_out = o.get("out_scale", 0.1)
+            w = tensor(f"w{k}", [units, n], I8, w_scale, 0, rng.integers(-127, 128, (units, n)).astype(np.int8))
+            b = tensor(f"b{k}", [units], I32, float(np.float32(s_in) * np.float32(w_scale)), 0,
+                       rng.integers(-500, 500, units).astype(np.int32))
+            y = tensor(f"y{k}", [batch, units], I8, s_out, o.get("out_zp", 3))
+            op.opcodeIndex = code(schema.BuiltinOperator.FULLY_CONNECTED)
+            op.inputs = np.array([x, w, b], np.int32)
+            op.builtinOptionsType = schema.BuiltinOptions.FullyConnectedOptions
+            op.builtinOptions = schema.FullyConnectedOptionsT()
+            n_out = units
+        op.outputs = np.array([y], np.int32)
+        ops.append(op)
+        x, n, s_in = y, n_out, s_out
+    g = schema.SubGraphT()
+    g.tensors, g.operators = tensors, ops
+    g.inputs, g.outputs = np.array([0], np.int32), np.array([x], np.int32)
+    m.subgraphs, m.buffers = [g], bufs
+    m.operatorCodes = [None] * len(codes)
+    for builtin, idx in codes.items():
+        oc = schema.OperatorCodeT()
+        oc.builtinCode = oc.deprecatedBuiltinCode = builtin
+        oc.version = 1
+        m.operatorCodes[idx] = oc
+    m.description = "svdf"
+    out = flatbuffers.Builder(1 << 16)
+    out.Finish(m.Pack(out), file_identifier=b"TFL3")
+    return bytes(out.Output())
+
+
+def edit_ops(blob, builtin, change):
+    """The model with change(model, subgraph, operator) applied to each
+    operator of one builtin kind, repacked."""
+    import flatbuffers
+    m = schema.ModelT.InitFromObj(schema.Model.GetRootAsModel(blob, 0))
+    sg = m.subgraphs[0]
+    for op in sg.operators:
+        oc = m.operatorCodes[op.opcodeIndex]
+        if max(oc.builtinCode, oc.deprecatedBuiltinCode) == builtin:
+            change(m, sg, op)
+    b = flatbuffers.Builder(1 << 20)
     b.Finish(m.Pack(b), file_identifier=b"TFL3")
     return bytes(b.Output())
 
@@ -1317,6 +1552,93 @@ class EndToEnd(unittest.TestCase):
 
 @unittest.skipUnless(HAVE_STACK, "needs tensorflow and tflite-micro")
 @unittest.skipIf(GXX is None, "needs g++")
+class Stateful(unittest.TestCase):
+    """SVDF: TFLM keeps each SVDF's state in a variable tensor between
+    Invoke() calls; the generated model keeps it in the caller's ModelState
+    between forward() calls, and computes TFLM's outputs bit for bit over a
+    whole stream of frames."""
+
+    CASES = (
+        ("svdf16", [("svdf", {"state_bits": 16})]),
+        ("svdf8", [("svdf", {"state_bits": 8, "state_zp": -50})]),        # the int8 state wraps
+        ("svdf8r1", [("svdf", {"state_bits": 8, "state_zp": 40, "rank": 1, "units": 7})]),
+        ("svdf16r3", [("svdf", {"state_bits": 16, "rank": 3, "units": 4, "memory": 10})]),
+        ("svdfchain", [("svdf", {"state_bits": 16, "units": 8}), ("fc", {"units": 10}),
+                       ("svdf", {"state_bits": 8, "state_zp": -50, "units": 6, "memory": 4}), ("fc", {"units": 3})]),
+    )
+
+    def test_streams_match_tflm(self):
+        rng = np.random.default_rng(8)
+        with tempfile.TemporaryDirectory() as d:
+            for seed, (tag, specs) in enumerate(self.CASES):
+                blob = svdf_net(specs, seed=seed)
+                frames = [rng.integers(-128, 128, 12) for _ in range(30)]
+                want = tflm_stream(blob, frames)
+                self.assertGreater(len({tuple(r) for r in want}), 20, f"{tag}: TFLM's outputs barely move")
+                for form, kw in (("", {}), ("blob", {"weights_blob": True})):
+                    exe, layers, gen = build_state_model(blob, d, tag + form, **kw)
+                    self.assertTrue(gen.stateful)
+                    got, again = run_state(exe, frames)
+                    np.testing.assert_array_equal(got, want, tag + form)
+                    self.assertEqual(again, list(want[0]), f"{tag}{form}: reset() does not restart the stream")
+                self.assertEqual([l.op_type for l in layers],
+                                 ["SVDF" if k == "svdf" else "Dense" for k, _ in specs])
+
+    def test_double_rescales(self):
+        """TFLM computes an SVDF's two rescales in double from the float32
+        scales (tflite-micro #3274; before it the products and quotients were
+        taken in float32). A bias whose output rescale rounds differently
+        under the two, fed frames at the input's zero point (so the bias alone
+        reaches the output), shows which one TFLM uses; the feature rescale is
+        checked against the same double formula."""
+        blob = svdf_net([("svdf", {"units": 2, "rank": 1, "memory": 3, "out_scale": 0.0037})], seed=3, inputs=4)
+        T = fb.read_tflite(blob).tensors
+        sx, sw, st, ss, sy = (float(T[k].scales[0]) for k in (0, 1, 2, 4, 5))
+        f32 = np.float32
+        single = tt.quantize_multiplier_tflite(float(f32(ss) * f32(st) / f32(sy)))
+        double = tt.quantize_multiplier_tflite(ss * st / sy)
+        self.assertNotEqual(single, double)
+        mb = tt.multiply_by_quantized_multiplier
+        b = next(b for b in range(1, 1 << 24) if mb(b, *single) != mb(b, *double))
+        self.assertLess(abs(mb(b, *double)) + 20, 128)
+
+        def bias(m, sg, op):
+            m.buffers[sg.tensors[op.inputs[3]].buffer].data = np.frombuffer(
+                np.array([b, -b], np.int32).tobytes(), np.uint8)
+        blob = edit_ops(blob, schema.BuiltinOperator.SVDF, bias)
+        layer = tt.parse_tflite_model(blob)[0]
+        self.assertEqual((layer.multipliers[0], -layer.shifts[0]), double)
+        self.assertEqual((layer.geometry["FeatureMultiplier"], -layer.geometry["FeatureShift"]),
+                         tt.quantize_multiplier_tflite(sx * sw / ss))
+        frames = [np.full(4, int(T[0].zero_points[0]))] * 3
+        want = tflm_stream(blob, frames)
+        self.assertEqual(list(want[0]), [mb(b, *double) - 20, mb(-b, *double) - 20])
+        with tempfile.TemporaryDirectory() as d:
+            exe, _, _ = build_state_model(blob, d, "svdfscale")
+            got, _ = run_state(exe, frames)
+        np.testing.assert_array_equal(got, want)
+
+    def test_reader_and_state_layout(self):
+        blob = svdf_net(self.CASES[-1][1])
+        m = fb.read_tflite(blob)
+        svdf = [o for o in m.operators if o.op == "SVDF"]
+        self.assertEqual([o.options["rank"] for o in svdf], [2, 2])
+        self.assertTrue(all(m.tensors[o.inputs[4]].is_variable for o in svdf))
+        self.assertFalse(any(m.tensors[o.inputs[0]].is_variable for o in svdf))
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "s.tflite")
+            with open(path, "wb") as f:
+                f.write(blob)
+            tt.import_tflite_model_with_code(path, os.path.join(d, "w.hpp"), os.path.join(d, "m.hpp"), "s")
+            with open(os.path.join(d, "m.hpp")) as f:
+                text = f.read()
+        self.assertIn("int16_t svdf0[96];", text)      # 8 units x rank 2 x memory 6
+        self.assertIn("int8_t svdf2[48];", text)       # 6 units x rank 2 x memory 4
+        self.assertIn("ModelState& state", text)
+
+
+@unittest.skipUnless(HAVE_STACK, "needs tensorflow and tflite-micro")
+@unittest.skipIf(GXX is None, "needs g++")
 class Streaming(unittest.TestCase):
     """A streaming model.hpp, fed one frame per step(), gives the newest frame
     of the whole-window model's output for the window ending at that frame,
@@ -1450,6 +1772,8 @@ class MLPerfTinyModels(unittest.TestCase):
 
 
 TFLM_DIR = os.environ.get("TINYMIND_TFLM_DIR", os.path.join(os.path.dirname(REPO), "mcu-nn-bench", "tflite-micro"))
+TFLM_SVDF_MODELS = ("tensorflow/lite/micro/models/keyword_scrambled.tflite",
+                    "tensorflow/lite/micro/models/keyword_scrambled_8bit.tflite")
 TFLM_LSTM_MODELS = ("tensorflow/lite/micro/examples/mnist_lstm/trained_lstm_int8.tflite",
                     "third_party/xtensa/examples/micro_speech_lstm/micro_speech_lstm.tflite")
 
@@ -1475,6 +1799,52 @@ class TflmLstmModels(unittest.TestCase):
             self.assertIn("LSTMSequence", [l.op_type for l in layers], name)
             self.assertEqual(int((got != want).sum()), 0, name)
             self.assertGreater(len(np.unique(want)), 4, name)
+
+
+@unittest.skipUnless(HAVE_STACK, "needs tensorflow and tflite-micro")
+@unittest.skipIf(GXX is None, "needs g++")
+@unittest.skipUnless(all(os.path.exists(os.path.join(TFLM_DIR, f)) for f in TFLM_SVDF_MODELS),
+                     "a TensorFlow Lite Micro source tree (set TINYMIND_TFLM_DIR)")
+class TflmSvdfModels(unittest.TestCase):
+    """TFLM's keyword benchmark models (six SVDFs between fully connected
+    layers, with int16 and with int8 states), cut where their int8 path ends
+    (before the int16 softmax) and at each SVDF, match TFLM over a stream."""
+
+    @staticmethod
+    def cut(blob, out_tensor):
+        import flatbuffers
+        m = schema.ModelT.InitFromObj(schema.Model.GetRootAsModel(blob, 0))
+        g = m.subgraphs[0]
+
+        def kind(op):
+            oc = m.operatorCodes[op.opcodeIndex]
+            return max(oc.builtinCode, oc.deprecatedBuiltinCode)
+        ops = [op for op in g.operators if kind(op) in (schema.BuiltinOperator.SVDF,
+                                                        schema.BuiltinOperator.FULLY_CONNECTED)]
+        ops = ops[:next(k for k, op in enumerate(ops) if out_tensor in list(op.outputs)) + 1]
+        g.operators = ops
+        g.inputs = np.array([ops[0].inputs[0]], np.int32)
+        g.outputs = np.array([out_tensor], np.int32)
+        b = flatbuffers.Builder(1 << 20)
+        b.Finish(m.Pack(b), file_identifier=b"TFL3")
+        return bytes(b.Output())
+
+    def test_shipped_models(self):
+        rng = np.random.default_rng(4)
+        moving = 0
+        with tempfile.TemporaryDirectory() as d:
+            for name in TFLM_SVDF_MODELS:
+                with open(os.path.join(TFLM_DIR, name), "rb") as f:
+                    full = f.read()
+                for out in (5, 13, 29, 42, 50):
+                    blob = self.cut(full, out)
+                    frames = [rng.integers(-128, 128, 96) for _ in range(24)]
+                    want = tflm_stream(blob, frames)
+                    exe, layers, _ = build_state_model(blob, d, f"kw{out}")
+                    got, _ = run_state(exe, frames)
+                    np.testing.assert_array_equal(got, want, f"{name} cut at {out}")
+                    moving += len({tuple(r) for r in want}) > 4
+        self.assertGreaterEqual(moving, 4, "too few of the cut models' outputs move to prove anything")
 
 
 @unittest.skipUnless(HAVE_STACK and GXX, "needs tensorflow, tflite-micro and g++")
@@ -2083,6 +2453,41 @@ class Refusals(unittest.TestCase):
                                 (peephole, "peephole connections")):
             with self.assertRaisesRegex(ValueError, pattern):
                 tt.parse_tflite_model(edit_lstm(blob, change))
+
+    def test_svdf_limits(self):
+        good = [("svdf", {"state_bits": 8, "state_zp": -50})]
+        cases = [(svdf_net([("svdf", {"bias": False})]), "TFLM refuses one without a bias"),
+                 (svdf_net(good, batch=2), "a batch of one frame")]
+
+        def per_channel(m, sg, op):
+            sg.tensors[op.inputs[1]].quantization.scale = np.full(10, 0.004, np.float32)
+            sg.tensors[op.inputs[1]].quantization.zeroPoint = np.zeros(10, np.int64)
+
+        def odd_rank(m, sg, op):
+            op.builtinOptions.rank = 3
+
+        def mixed_state(m, sg, op):
+            sg.tensors[op.inputs[4]].type = schema.TensorType.INT16
+
+        def not_variable(m, sg, op):
+            sg.tensors[op.inputs[4]].isVariable = False
+
+        def hybrid(m, sg, op):
+            op.builtinOptions.asymmetricQuantizeInputs = True
+        for change, pattern in ((per_channel, "per tensor"), (odd_rank, "does not divide"),
+                                (mixed_state, "keeps both in one type"), (not_variable, "not a variable tensor"),
+                                (hybrid, "hybrid")):
+            cases.append((edit_ops(svdf_net(good), schema.BuiltinOperator.SVDF, change), pattern))
+        for blob, pattern in cases:
+            with self.assertRaisesRegex(ValueError, pattern):
+                tt.parse_tflite_model(blob)
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "s.tflite")
+            with open(path, "wb") as f:
+                f.write(svdf_net(good))
+            with self.assertRaisesRegex(ValueError, "keeps a state between calls"):
+                tt.import_tflite_model_with_code(path, os.path.join(d, "w.hpp"), os.path.join(d, "m.hpp"), "s",
+                                                 streaming=True)
 
     def test_sixteen_by_eight_sub(self):
         L = tf.keras.layers

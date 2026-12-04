@@ -104,6 +104,15 @@ BOOST_AUTO_TEST_CASE(qweightblob_readers)
     BOOST_TEST(tinymind::weight_blob::readInt32(a, 0, INT32_MAX, v));
     BOOST_TEST(v == 0x12345678);
     BOOST_TEST(!tinymind::weight_blob::readInt32(minus1, 0, 10, v));
+    int16_t h[2] = {0, 0};
+    tinymind::weight_blob::readInt16s(intMin + 2, 1, h);
+    BOOST_TEST(h[0] == -32768);
+    tinymind::weight_blob::readInt16s(a, 2, h);
+    BOOST_TEST(h[0] == 0x5678);
+    BOOST_TEST(h[1] == 0x1234);
+    tinymind::weight_blob::readInt16s(intMax, 2, h);
+    BOOST_TEST(h[0] == -1);
+    BOOST_TEST(h[1] == 32767);
     int8_t s = 0;
     BOOST_TEST(tinymind::weight_blob::readInt8(minus1, s));
     BOOST_TEST(s == -1);
