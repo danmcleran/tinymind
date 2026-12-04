@@ -45,6 +45,9 @@ apps/import_onnx/
 | `Resize` with `mode=linear`, `half_pixel`, `pytorch_half_pixel`, `align_corners` or `asymmetric`, in QDQ form | a `ResizeBilinear` record for `QResizeBilinear2D`, TFLite's integer kernel, within one step of ONNX Runtime's float interpolation. In QOperator form ONNX Runtime interpolates the int8 tensor and truncates toward zero, a bias that grows through the layers after it, so it is refused there |
 | `Split`, `Slice` along one axis with step 1 | a `Slice` record per output, for `QSlice` |
 | `Transpose` | a `Transpose` record for `QTranspose`, after dropping size-1 axes and merging the ones that stay together (at most 4 remain) |
+| `MatMul` of two activations (QDQ), `QLinearMatMul` whose B is an activation | a `BatchMatMul` record for `QBatchMatMul`, TFLite's integer BATCH_MATMUL, within one step of ONNX Runtime; batch dimensions that each operand has all of or none of. A 4-D operand with more than one channel is moved from NHWC to ONNX's NCHW by a `Transpose` record first, and the result back |
+| `ReduceMax` over axes adjacent in NHWC order (H and W, C, W, ...) | a `ReduceMax` record for `QReduceMax` on the input's grid; ONNX Runtime leaves it in float and quantizes the result onto a grid of its own, so a `Lookup` table follows. Quantizing keeps the order of two values, so this equals ONNX Runtime |
+| `ArgMax` over one axis, as the model's output (`select_last_index=0`) | an `ArgMax` record for `QArgMax`, whose int8 output holds indices up to 127; equal to ONNX Runtime |
 | `Concat` / `QLinearConcat` along the channel axis (axis 1) of 4D maps | a `Concat` record: one `QConcatSlice` per input, or `QConcatSliceRequantized` for an input on another grid |
 | `HardSigmoid`, `HardSwish` (between a DequantizeLinear and a QuantizeLinear, as ONNX Runtime quantizes them) | a 256-entry table of the float formula ONNX Runtime evaluates, rounded half to even |
 | `Gelu` (opset 20; `approximate` `none` or `tanh`; between a DequantizeLinear and a QuantizeLinear) | a 256-entry table from `gelu_lut`, the mirror of `buildQGeluLUT`: the table TensorFlow Lite's int8 GELU kernel builds, which equals ONNX Runtime's DequantizeLinear -> Gelu -> QuantizeLinear for every input in the tests. Below opset 20 torch exports GELU as `Erf` or `Tanh` arithmetic, which is refused |
@@ -83,7 +86,12 @@ trivial (one channel, or one pixel). In QOperator form ONNX Runtime leaves
 `Slice` in float and quantizes its result onto a grid of its own, and a
 chain of such ops (a `Slice` feeding a `Transpose`) stays in float until
 one QuantizeLinear; the importer moves the int8 values on the input's grid
-and appends a `Lookup` table that requantizes them, which is exact.
+and appends a `Lookup` table that requantizes them, which is exact. A
+`ReduceMax` joins such a chain the same way, and one whose result is
+flattened for a `Gemm` is followed through the float `Flatten`. A reduction
+or ArgMax result of rank below 4 must keep its axes in ONNX's order (a
+`ReduceMax` over W of an NCHW map without `keepdims` would be held as
+[H, C] and is refused; with `keepdims` it stays a map).
 
 `quantize_static` leaves an `LSTM` in float (ONNX Runtime
 quantizes one only dynamically, which a static int8 model cannot express),
@@ -466,6 +474,20 @@ LSB of ONNX Runtime (84% to 94% exactly) for `half_pixel`,
 `pytorch_half_pixel`, `align_corners` and `asymmetric`, and refused in
 QOperator form. A reflect pad, a strided slice, a slice along two axes and
 a slice of a flattened map are refused.
+
+An attention-style torch model (a map times the transpose of another, then
+times a one-channel map broadcast over the channels, then a `ReduceMax`
+over H and W flattened into a `Gemm`) matches ONNX Runtime within 1 LSB
+(98% exactly) in QDQ and QOperator form. Hand-built `MatMul` and
+`QLinearMatMul` graphs on two grids, a map with channels times its own
+transpose and times a one-channel slice, are within 1 LSB for every output
+(99.5% exactly). `ReduceMax` over C, over H and W and over W, with and
+without `keepdims`, onto the input's grid and onto another, and `ArgMax`
+over C, H and W, in QDQ and QOperator form, equal ONNX Runtime. Leaving the
+operands in NHWC, not moving the result back, a 2% rescale error and a
+reduction placed by ONNX axis instead of memory axis each fail them. A
+`ReduceMax` over C and H, one over W without `keepdims`, an `ArgMax` with
+`select_last_index` and an `ArgMax` a later op reads are refused.
 
 Three models cover the element-wise ops ONNX Runtime leaves in float: a `Sub`
 of two maps on different grids and a `Max` of two operands on other grids

@@ -690,6 +690,10 @@ def input_size(layer) -> Optional[int]:
         return g["Outer"] * g["AxisIn"] * g["Inner"]
     if layer.op_type == "Transpose":
         return g["D0"] * g["D1"] * g["D2"] * g["D3"]
+    if layer.op_type == "ReduceMax":
+        return g["Outer"] * g["Reduce"] * g["Inner"]
+    if layer.op_type == "ArgMax":
+        return g["Outer"] * g["Axis"] * g["Inner"]
     if "Size" in g and layer.sources:
         # An element-wise layer: Size values in its first operand,
         # BroadcastSize in its second.

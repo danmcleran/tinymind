@@ -612,6 +612,27 @@ if HAVE_STACK:
             h = self.c[2](h[:, :, 2:11, :].permute(0, 1, 3, 2))
             return self.f(self.c[3](h).flatten(1))
 
+    class AttentionReduce(nn.Module):
+        """MatMul of two activations, as attention scores (q @ k^T over
+        each channel's H x W map, with an explicit transpose), a second
+        MatMul against a one-channel map broadcast over the channels, and a
+        ReduceMax over H and W (ONNX Runtime leaves it in float and
+        quantizes the result onto a grid of its own)."""
+
+        def __init__(self):
+            super().__init__()
+            self.q = nn.Conv2d(3, 4, 3, padding=1)
+            self.k = nn.Conv2d(3, 4, 1)
+            self.v = nn.Conv2d(3, 1, 1)
+            self.c = nn.Conv2d(4, 6, 1)
+            self.f = nn.Linear(6, 5)
+
+        def forward(self, x):
+            s = self.q(x) @ self.k(x).transpose(2, 3)
+            s = s @ self.v(x)
+            h = self.c(s).amax(dim=(2, 3), keepdim=True)
+            return self.f(h.flatten(1))
+
     class ElementwiseOps(nn.Module):
         """The element-wise ops ONNX Runtime leaves in float (Sub, Max, Min,
         PRelu), each between DequantizeLinear inputs and the QuantizeLinear
@@ -1268,7 +1289,17 @@ class GraphModels(unittest.TestCase):
                 self.assertEqual(kinds.count(kind), count, f"{fmt} {kind}: {kinds}")
             self.assertGreaterEqual(kinds.count("Slice"), 4, kinds)
 
-    def layout_graph(self, tag, in_shape, build, qop, out_grid=None):
+    def test_matmul_and_reduce_max(self):
+        for fmt in ("QDQ", "QOperator"):
+            torch.manual_seed(9)
+            layers = self.check_against_ort(AttentionReduce(), (1, 3, 6, 5), f"attention_{fmt}", fmt)
+            kinds = [l.op_type for l in layers]
+            self.assertEqual(kinds.count("BatchMatMul"), 2, kinds)
+            self.assertEqual(kinds.count("ReduceMax"), 1, kinds)
+            broadcast = [l for l in layers if l.op_type == "BatchMatMul" and l.geometry["RhsBroadcast"]]
+            self.assertEqual(len(broadcast), 1, "the one-channel operand")
+
+    def layout_graph(self, tag, in_shape, build, qop, out_grid=None, quantize_output=True):
         """A model of one float input of in_shape, quantized to int8 at
         (0.05, -3), then the op build(nodes, inits, x) appends: in QDQ form
         (qop False) on the dequantized tensor, its result quantized onto
@@ -1282,7 +1313,12 @@ class GraphModels(unittest.TestCase):
                  numpy_helper.from_array(np.array(s_out, np.float32), "s_out"),
                  numpy_helper.from_array(np.array(z_out, np.int8), "z_out")]
         nodes = [helper.make_node("QuantizeLinear", ["input", "s_in", "z_in"], ["xq"])]
-        if qop:
+        if not quantize_output:     # the op writes the output itself (ArgMax's indices)
+            if not qop:
+                nodes.append(helper.make_node("DequantizeLinear", ["xq", "s_in", "z_in"], ["xf"]))
+            y = build(nodes, inits, "xq" if qop else "xf")
+            nodes.append(helper.make_node("Identity", [y], ["out"]))
+        elif qop:
             y = build(nodes, inits, "xq")
             nodes.append(helper.make_node("DequantizeLinear", [y, "s_in", "z_in"], ["out"]))
         else:
@@ -1291,7 +1327,9 @@ class GraphModels(unittest.TestCase):
             nodes.append(helper.make_node("QuantizeLinear", [y, "s_out", "z_out"], ["yq"]))
             nodes.append(helper.make_node("DequantizeLinear", ["yq", "s_out", "z_out"], ["out"]))
         graph = helper.make_graph(nodes, tag, [helper.make_tensor_value_info("input", TensorProto.FLOAT, in_shape)],
-                                  [helper.make_tensor_value_info("out", TensorProto.FLOAT, None)], inits)
+                                  [helper.make_tensor_value_info(
+                                      "out", TensorProto.FLOAT if quantize_output else TensorProto.INT64, None)],
+                                  inits)
         model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 18)])
         model.ir_version = 9
         path = os.path.join(self.workdir, f"{tag}.onnx")
@@ -1469,6 +1507,158 @@ class GraphModels(unittest.TestCase):
             self.assertGreater(float(np.mean(diff == 0)), 0.6, transform)
             path = self.layout_graph(f"{tag}_qop", [1, 2] + list(in_hw), build, qop=True)
             with self.assertRaisesRegex(ValueError, "QOperator", msg=transform):
+                ti.parse_onnx_model(path)
+
+    def test_reduce_max_and_argmax_are_exact(self):
+        """ReduceMax over C, over H and W, over W and over C without keepdims,
+        onto the input's grid and onto another (a requantizing table
+        follows), and ArgMax over C, H and W, in QDQ and QOperator form:
+        comparisons only, so the model equals ONNX Runtime."""
+        from onnx import helper
+
+        def reduce_max(axes, keepdims):
+            def build(nodes, inits, x):
+                nodes.append(helper.make_node("ReduceMax", [x], ["r"], axes=axes, keepdims=keepdims))
+                return "r"
+            return build
+
+        def argmax(axis, keepdims):
+            def build(nodes, inits, x):
+                nodes.append(helper.make_node("ArgMax", [x], ["a"], axis=axis, keepdims=keepdims))
+                return "a"
+            return build
+        shape = [1, 4, 5, 6]
+        k = 0
+        for axes, keepdims in (([1], 1), ([2, 3], 1), ([3], 1), ([1], 0), ([2, 3], 0)):
+            for qop, grid in ((False, None), (False, (0.031, 40)), (True, None)):
+                k += 1
+                tag = f"reduce_max_{k}"
+                # ReduceMax is in float in both of ONNX Runtime's forms; the
+                # QOperator case reduces the int8 tensor directly.
+                path = self.layout_graph(tag, shape, reduce_max(axes, keepdims), qop, out_grid=grid)
+                path = self.opset13(path)
+                layers, want, got = self.run_layout(path, tag)
+                self.assertEqual(layers[0].op_type, "ReduceMax")
+                self.assertEqual(len(layers), 2 if grid else 1)
+                np.testing.assert_array_equal(got, want, f"{axes} keepdims={keepdims} grid={grid} qop={qop}")
+        for axis, keepdims in ((1, 0), (1, 1), (2, 1), (3, 1)):
+            for qop in (False, True):
+                tag = f"argmax_{axis}_{keepdims}_{int(qop)}"
+                path = self.layout_graph(tag, shape, argmax(axis, keepdims), qop, quantize_output=False)
+                layers, want, got = self.run_layout(path, tag)
+                self.assertEqual([l.op_type for l in layers], ["ArgMax"])
+                self.assertGreater(len(np.unique(want)), 2)
+                np.testing.assert_array_equal(got, want, tag)
+
+    def opset13(self, path):
+        """The model at opset 13, where ReduceMax takes its axes as an
+        attribute (at 18 they are an input)."""
+        model = onnx.load(path)
+        model.opset_import[0].version = 13
+        onnx.save(model, path)
+        return path
+
+    def test_activation_matmul_tracks_onnx_runtime(self):
+        """A MatMul of two activations on different grids, as QDQ and as
+        QLinearMatMul: a map with channels times its own transpose (both
+        moved to NCHW and the result back), and times a one-channel slice
+        broadcast over the channels. TFLite's integer kernel is within one
+        step of ONNX Runtime's."""
+        from onnx import helper, numpy_helper
+
+        def build(broadcast, qop):
+            def body(nodes, inits, x):
+                inits.extend([numpy_helper.from_array(np.array(v, dt), n) for n, v, dt in (
+                    ("sb", 0.071, np.float32), ("zb", 9, np.int8), ("sy", 0.43, np.float32), ("zy", -7, np.int8),
+                    ("st", [0], np.int64), ("en", [1], np.int64), ("ax", [1], np.int64))])
+                # B: the input moved in float (a Slice, or a Transpose) and
+                # quantized onto another grid.
+                if qop:
+                    nodes.append(helper.make_node("DequantizeLinear", [x, "s_in", "z_in"], ["xf_b"]))
+                    src = "xf_b"
+                else:
+                    src = x
+                if broadcast:
+                    nodes.append(helper.make_node("Slice", [src, "st", "en", "ax"], ["sl"]))
+                    src = "sl"
+                else:
+                    nodes.append(helper.make_node("Transpose", [src], ["tr"], perm=[0, 1, 3, 2]))
+                    src = "tr"
+                nodes.append(helper.make_node("QuantizeLinear", [src, "sb", "zb"], ["bq"]))
+                if qop:
+                    nodes.append(helper.make_node("QLinearMatMul", [x, "s_in", "z_in", "bq", "sb", "zb", "sy",
+                                                                    "zy"], ["mq"]))
+                    nodes.append(helper.make_node("DequantizeLinear", ["mq", "sy", "zy"], ["m_out"]))
+                    nodes.append(helper.make_node("QuantizeLinear", ["m_out", "s_out", "z_out"], ["m_q2"]))
+                    return "m_q2"
+                nodes.append(helper.make_node("DequantizeLinear", ["bq", "sb", "zb"], ["bf"]))
+                nodes.append(helper.make_node("MatMul", [x, "bf"], ["m"]))
+                return "m"
+            return body
+        for broadcast in (False, True):
+            for qop in (False, True):
+                tag = f"act_matmul_{int(broadcast)}_{int(qop)}"
+                shape = [1, 3, 5, 5]
+                if qop:
+                    path = self.qop_matmul_graph(tag, shape, build(broadcast, True))
+                else:
+                    path = self.layout_graph(tag, shape, build(broadcast, False), False, out_grid=(0.43, -7))
+                layers, want, got = self.run_layout(path, tag, n_samples=8)
+                mm = [l for l in layers if l.op_type == "BatchMatMul"]
+                self.assertEqual(len(mm), 1, [l.op_type for l in layers])
+                self.assertEqual(mm[0].geometry["RhsBroadcast"], broadcast)
+                diff = np.abs(want - got)
+                print(f"\n  {tag}: max |ort - tinymind| = {diff.max()} LSB, {100 * np.mean(diff == 0):.1f}% exact")
+                self.assertLessEqual(int(diff.max()), 1, tag)
+                self.assertGreater(float(np.mean(diff == 0)), 0.8, tag)
+                self.assertGreater(len(np.unique(want)), 50, tag)
+
+    def qop_matmul_graph(self, tag, in_shape, body):
+        """A QOperator model: the int8 input, the QLinearMatMul body builds,
+        and its result dequantized."""
+        from onnx import TensorProto, helper, numpy_helper
+        inits = [numpy_helper.from_array(np.array(0.05, np.float32), "s_in"),
+                 numpy_helper.from_array(np.array(-3, np.int8), "z_in"),
+                 numpy_helper.from_array(np.array(0.43, np.float32), "s_out"),
+                 numpy_helper.from_array(np.array(-7, np.int8), "z_out")]
+        nodes = [helper.make_node("QuantizeLinear", ["input", "s_in", "z_in"], ["xq"])]
+        y = body(nodes, inits, "xq")
+        nodes.append(helper.make_node("DequantizeLinear", [y, "s_out", "z_out"], ["out"]))
+        graph = helper.make_graph(nodes, tag, [helper.make_tensor_value_info("input", TensorProto.FLOAT, in_shape)],
+                                  [helper.make_tensor_value_info("out", TensorProto.FLOAT, None)], inits)
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 18)])
+        model.ir_version = 9
+        path = os.path.join(self.workdir, f"{tag}.onnx")
+        onnx.save(model, path)
+        return path
+
+    def test_reduce_and_argmax_refusals(self):
+        """A ReduceMax over C and H (not adjacent in NHWC), a ReduceMax over
+        W without keepdims (its result would be held as [H, C], ONNX's is
+        [C, H]), an ArgMax with select_last_index, and an ArgMax whose
+        indices a later op reads are refused."""
+        from onnx import helper
+
+        def node(op, out, **kw):
+            def build(nodes, inits, x):
+                nodes.append(helper.make_node(op, [x], [out], **kw))
+                return out
+            return build
+
+        def argmax_then_cast(nodes, inits, x):
+            nodes.append(helper.make_node("ArgMax", [x], ["a"], axis=1))
+            nodes.append(helper.make_node("Cast", ["a"], ["c"], to=1))
+            return "c"
+        cases = (("reduce_ch", node("ReduceMax", "r", axes=[1, 2], keepdims=1), True, "not adjacent"),
+                 ("reduce_w_flat", node("ReduceMax", "r", axes=[3], keepdims=0), True, "another order"),
+                 ("argmax_last", node("ArgMax", "a", axis=1, select_last_index=1), False, "select_last_index"),
+                 ("argmax_read", argmax_then_cast, None, "model's output"))
+        for name, build, quantized, pattern in cases:
+            path = self.layout_graph(f"refuse_{name}", [1, 3, 5, 6], build, False,
+                                     quantize_output=bool(quantized))
+            if quantized:
+                path = self.opset13(path)
+            with self.assertRaisesRegex(ValueError, pattern, msg=name):
                 ti.parse_onnx_model(path)
 
     def test_layout_refusals(self):
