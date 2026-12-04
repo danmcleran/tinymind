@@ -1434,14 +1434,7 @@ def parse_tflite_model(model) -> list:
                     raise ValueError(f"{label}: align_corners and half_pixel_centers cannot both be set "
                                      "(TFLite Micro refuses it too)")
                 for i, o in ((shape[1], oshape[1]), (shape[2], oshape[2])):
-                    # TFLite does not clamp the lower tap; refuse the sizes
-                    # where it would read past the input.
-                    if align and o > 1:
-                        sc = ((1 << 10) * (i - 1) + (o - 1) // 2) // (o - 1)
-                    else:
-                        sc = ((1 << 10) * i + o // 2) // o
-                    last = (o - 1) * sc + ((sc // 2 - (1 << 9)) if half else 0)
-                    if int(np.trunc(last / (1 << 10))) > i - 1:
+                    if ti.bilinear_reads_past_input(i, o, align, half):
                         raise ValueError(f"{label}: resizing {i} to {o} reads past the input in TFLite's kernel")
             geometry = {"InputHeight": shape[1], "InputWidth": shape[2], "InputChannels": shape[3],
                         "OutputHeight": oshape[1], "OutputWidth": oshape[2], "AlignCorners": align,
@@ -1826,28 +1819,7 @@ def parse_tflite_model(model) -> list:
     return layers
 
 
-def transpose_canonical(shape: list, perm: list) -> tuple[list, list]:
-    """The same transpose with the size-1 dimensions dropped and the
-    dimensions that stay adjacent and in order merged: (dims, perm) of the
-    smallest equivalent rank. The copy is the same element for element."""
-    if sorted(perm) != list(range(len(shape))):
-        raise ValueError(f"TRANSPOSE: {perm} is not a permutation of {len(shape)} dimensions")
-    keep = [d for d in range(len(shape)) if shape[d] != 1]
-    renum = {d: i for i, d in enumerate(keep)}
-    dims = [shape[d] for d in keep]
-    p = [renum[d] for d in perm if d in renum]
-    # Merge output positions k, k + 1 that read input dimensions j, j + 1.
-    groups = []
-    for d in p:
-        if groups and groups[-1][-1] + 1 == d:
-            groups[-1].append(d)
-        else:
-            groups.append([d])
-    order = sorted(range(len(groups)), key=lambda g: groups[g][0])
-    new_dims = [int(np.prod([dims[d] for d in groups[g]])) for g in order]
-    rank_of = {g: i for i, g in enumerate(order)}
-    return new_dims, [rank_of[g] for g in range(len(groups))]
-
+transpose_canonical = ti.transpose_canonical
 
 def model_io(model) -> dict:
     """The tensors at the model's boundary: whether the input / output are

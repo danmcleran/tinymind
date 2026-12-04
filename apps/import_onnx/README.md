@@ -40,6 +40,11 @@ apps/import_onnx/
 | `Max`, `Min` of two operands (float, as `Sub`), a constant (scalar, `[1, C, 1, 1]` or full) or a broadcast `[1, C, 1, 1]` activation | a `Maximum` / `Minimum` record for `QMinMaxBroadcast` on the output's grid, behind a `Lookup` table for each activation on another grid; quantizing keeps the order of two values, so this equals ONNX Runtime for every input |
 | `PRelu` (float, as `Sub`) with a constant slope, a scalar or one per channel | a `PRelu` record for `QPRelu`, TFLite's integer PRELU, the slope quantized to int8, within one step of ONNX Runtime |
 | `LeakyRelu` / `QLinearLeakyRelu` | a 256-entry table of ONNX Runtime's float evaluation, rounded half to even: ONNX Runtime fuses DequantizeLinear -> LeakyRelu -> QuantizeLinear into `QLinearLeakyRelu`, whose table is the same |
+| `Pad` with `mode=constant` (pads and value constant, or shape arithmetic on constants and static shapes, which the importer folds) | a `Pad` record for `QPad`; the pads of a 4-D map's H, W and C axes, not its batch |
+| `Resize` with `mode=nearest`, any `coordinate_transformation_mode` but `tf_crop_and_resize` and `half_pixel_symmetric`, any `nearest_mode`, from `sizes` or `scales` | a `ResizeNearest` record for `QResizeNearest2D` with ONNX Runtime's input index for each output row and column, computed as it computes them in float32; equal to ONNX Runtime |
+| `Resize` with `mode=linear`, `half_pixel`, `pytorch_half_pixel`, `align_corners` or `asymmetric`, in QDQ form | a `ResizeBilinear` record for `QResizeBilinear2D`, TFLite's integer kernel, within one step of ONNX Runtime's float interpolation. In QOperator form ONNX Runtime interpolates the int8 tensor and truncates toward zero, a bias that grows through the layers after it, so it is refused there |
+| `Split`, `Slice` along one axis with step 1 | a `Slice` record per output, for `QSlice` |
+| `Transpose` | a `Transpose` record for `QTranspose`, after dropping size-1 axes and merging the ones that stay together (at most 4 remain) |
 | `Concat` / `QLinearConcat` along the channel axis (axis 1) of 4D maps | a `Concat` record: one `QConcatSlice` per input, or `QConcatSliceRequantized` for an input on another grid |
 | `HardSigmoid`, `HardSwish` (between a DequantizeLinear and a QuantizeLinear, as ONNX Runtime quantizes them) | a 256-entry table of the float formula ONNX Runtime evaluates, rounded half to even |
 | `Gelu` (opset 20; `approximate` `none` or `tanh`; between a DequantizeLinear and a QuantizeLinear) | a 256-entry table from `gelu_lut`, the mirror of `buildQGeluLUT`: the table TensorFlow Lite's int8 GELU kernel builds, which equals ONNX Runtime's DequantizeLinear -> Gelu -> QuantizeLinear for every input in the tests. Below opset 20 torch exports GELU as `Erf` or `Tanh` arithmetic, which is refused |
@@ -69,7 +74,18 @@ computation with no int8 tensor between them, and are refused, as is such an
 op whose result is the model's output, a `Max` or `Min` of more than two
 inputs and a `PRelu` whose slope is not a constant. The `Lookup` record is a
 256-entry int8 table from one grid to another: a requantization, or a `Sub`
-of a scalar. `quantize_static` leaves an `LSTM` in float (ONNX Runtime
+of a scalar. Pad, Resize, Split, Slice and Transpose move values without arithmetic
+(but for a linear Resize), so they keep the input's grid. The axes of a 4-D
+tensor are mapped from ONNX's NCHW to tinymind's NHWC; a flattened map,
+which tinymind holds in H, W, C order while ONNX indexes it in C, H, W
+order, may be padded, split or sliced only when one of the orders is
+trivial (one channel, or one pixel). In QOperator form ONNX Runtime leaves
+`Slice` in float and quantizes its result onto a grid of its own, and a
+chain of such ops (a `Slice` feeding a `Transpose`) stays in float until
+one QuantizeLinear; the importer moves the int8 values on the input's grid
+and appends a `Lookup` table that requantizes them, which is exact.
+
+`quantize_static` leaves an `LSTM` in float (ONNX Runtime
 quantizes one only dynamically, which a static int8 model cannot express),
 so an ONNX LSTM is refused; ONNX has no SVDF operator.
 
@@ -430,6 +446,26 @@ matches ONNX Runtime to within 1 LSB (99% exactly) in QDQ and QOperator form.
 A model of three transposed convolutions (3x3 at stride 2 with padding 1 and
 `output_padding` 1, 2x2 at stride 2, 3x3 at strides 1 and 2) matches ONNX
 Runtime exactly in QDQ form; its QOperator form is refused.
+
+A torch model with a pad of H and W and one of the channels (exported as
+shape arithmetic the importer folds), a nearest resize to a size, a
+bilinear 2x resize (QDQ form only), a channel split recombined in reverse,
+a slice along H and a transpose of H and W matches ONNX Runtime within
+2 LSB in QDQ form and 1 LSB in QOperator form, its weight-blob build equal
+to its `constexpr` build. Hand-built graphs check the moves exactly, on
+random int8 inputs in QDQ and QOperator form: pads of H and W, of the
+channels and with a value; splits along C, H and W; slices along W (from a
+negative start) and C; transposes of H and W, to NHWC and back; a slice and
+a transpose in float quantized once onto another grid; and 80 nearest
+resizes, every coordinate transformation and rounding mode, up and down by
+whole and fractional ratios, from sizes and from scales, all equal to ONNX
+Runtime. Swapping the pads, transposing to the wrong memory order, rounding
+ties up in `round_prefer_floor`, an off-by-one negative slice start and an
+off-by-one requantization table each fail it. Linear resizes are within 1
+LSB of ONNX Runtime (84% to 94% exactly) for `half_pixel`,
+`pytorch_half_pixel`, `align_corners` and `asymmetric`, and refused in
+QOperator form. A reflect pad, a strided slice, a slice along two axes and
+a slice of a flattened map are refused.
 
 Three models cover the element-wise ops ONNX Runtime leaves in float: a `Sub`
 of two maps on different grids and a `Max` of two operands on other grids
