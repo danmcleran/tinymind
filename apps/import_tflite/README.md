@@ -209,10 +209,12 @@ int8 kernel ignores a fused activation, and so does the generated code. An
 SVDF without a bias (which TFLM refuses), with a float (hybrid) input or with
 per-channel feature weights is refused, and a model with an SVDF cannot be
 generated with `activation_bits=16`, streaming, `--train` or a detection head.
-The two rescales are computed in double from the float32 scales, as TFLM
-has done since tflite-micro #3274 (October 2026); a TFLM built before that
-change took them in float32, which rounds an occasional multiplier one step
-differently.
+
+The importer follows the TFLM of tflite-micro #3274 (October 2026) and
+later, which computes the rescales of `SVDF`, `LEAKY_RELU` and the LSTM's
+gates in double from the float32 scales. A TFLM built before that change took
+them in float32, so its output can differ from the generated model's by one
+step on an occasional input.
 
 A Keras dilated convolution is the one place where tinymind and TFLM part:
 the converter writes it as `SPACE_TO_BATCH_ND` -> convolution ->
@@ -411,6 +413,15 @@ make test PY=.venv/bin/python
     shows that TFLM uses the double one. Clamping the int8 state instead of
     wrapping it, or taking the rescales in float32, fails them; the SVDFs
     TFLM or the generator refuses are refused.
+  * Double-precision rescales: for `LEAKY_RELU`, scale pairs where the
+    double and float32 multipliers give different tables (one on the
+    identity side, one on the alpha side, for a negative and a positive
+    slope) are written into the model, and TFLM's output for every int8
+    input equals the importer's table and not the float32 one. For the LSTM,
+    a 32-unit LSTM whose whole output sequence is the model's output is
+    built with the importer's multipliers and with float32 ones and run on
+    10,000 inputs; on every input where the two builds differ, TFLM agrees
+    with the importer's. Taking either op's rescales in float32 fails them.
   * Refusals: an unsupported op raises `ValueError`, and so do a stride or
     padding along time, a single-frame input and a model that starts with a
     dense layer when streaming.

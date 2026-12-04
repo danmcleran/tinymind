@@ -448,19 +448,28 @@ def leaky_relu_lut(input_scale: float, input_zero_point: int, output_scale: floa
                    alpha: float) -> list:
     """TFLM's int8 LEAKY_RELU (reference_ops::QuantizeLeakyRelu with the
     parameters LeakyReluPrepare computes) for every int8 input; entry k is the
-    output for input k - 128. The alpha multiplier's ratio is taken in float,
-    as there, and a negative alpha's multiplier is made positive and the
-    product negated, as the kernel does."""
+    output for input k - 128. The multipliers' ratios are taken in double
+    from the float32 scales and alpha, as TFLM has done since tflite-micro
+    #3274 (2026-10-13; it took them in float32 before)."""
     f = np.float32
-    alpha_mult, alpha_shift = quantize_multiplier_tflite(float(f(f(f(input_scale) * f(alpha)) / f(output_scale))))
-    ident_mult, ident_shift = quantize_multiplier_tflite(float(f(f(input_scale) / f(output_scale))))
+    s_in, s_out, a = float(f(input_scale)), float(f(output_scale)), float(f(alpha))
+    return leaky_relu_table(input_zero_point, output_zero_point, quantize_multiplier_tflite(s_in * a / s_out),
+                            quantize_multiplier_tflite(s_in / s_out))
+
+
+def leaky_relu_table(input_zero_point: int, output_zero_point: int, alpha_multiplier: tuple,
+                     identity_multiplier: tuple) -> list:
+    """QuantizeLeakyRelu for every int8 input, given the alpha and identity
+    (multiplier, shift) pairs: a negative alpha's multiplier is made positive
+    and the product negated, as the kernel does."""
+    alpha_mult, alpha_shift = alpha_multiplier
     negative = alpha_mult < 0
     alpha_mult = -alpha_mult if negative else alpha_mult
     lut = []
     for q in range(-128, 128):
         x = q - input_zero_point
         if x >= 0:
-            out = output_zero_point + multiply_by_quantized_multiplier(x, ident_mult, ident_shift)
+            out = output_zero_point + multiply_by_quantized_multiplier(x, *identity_multiplier)
         else:
             v = multiply_by_quantized_multiplier(x, alpha_mult, alpha_shift)
             out = output_zero_point + (-v if negative else v)
@@ -1718,9 +1727,10 @@ def parse_tflite_model(model) -> list:
                         raise ValueError(f"{label}: gate weights {T[t].name!r} are {list(wq.shape)} with "
                                          f"{len(ws)} scales, expected [{n_hid}, {cols}] per tensor")
                     lst.append(np.asarray(wq).astype(np.int8))
-                    # TFLM's FULLY_CONNECTED preparation: a float32 product,
-                    # into the gates' Q3.12 (scale 2^-12).
-                    q, sh = quantize_multiplier_tflite(float(np.float32(s_act) * np.float32(ws[0])) / 2.0 ** -12)
+                    # TFLM's FULLY_CONNECTED preparation into the gates' Q3.12
+                    # (scale 2^-12): the float32 scales' product in double,
+                    # since tflite-micro #3274 (2026-10-13; float32 before).
+                    q, sh = quantize_multiplier_tflite(float(s_act) * float(ws[0]) / 2.0 ** -12)
                     scales_m.append(q)
                     scales_s.append(-sh)
                 bt = T[ins[12 + g]]
