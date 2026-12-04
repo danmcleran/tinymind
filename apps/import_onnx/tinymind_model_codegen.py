@@ -515,9 +515,11 @@ def _resize_decls(layer, nm: str) -> tuple:
         flags = f"{'true' if g['AlignCorners'] else 'false'}, {'true' if g['HalfPixelCenters'] else 'false'}"
         return f"typedef tinymind::QResizeBilinear2D<int8_t, {dims}, {flags}> {nm}_type;", "", "{}"
     tables = []
-    for axis, (i, o) in (("rows", (g["InputHeight"], g["OutputHeight"])),
-                         ("columns", (g["InputWidth"], g["OutputWidth"]))):
-        idx = nearest_indices(i, o, g["AlignCorners"], g["HalfPixelCenters"])
+    for axis, key, (i, o) in (("rows", "RowIndices", (g["InputHeight"], g["OutputHeight"])),
+                              ("columns", "ColumnIndices", (g["InputWidth"], g["OutputWidth"]))):
+        # An ONNX Resize carries its own tables (ONNX Runtime's coordinate
+        # transformations and rounding modes); a TFLite one has TFLite's.
+        idx = list(g[key]) if key in g else nearest_indices(i, o, g["AlignCorners"], g["HalfPixelCenters"])
         tables.append(f"        constexpr uint16_t {nm}_{axis}[{o}] = {{\n            "
                       + _rows(idx, 16, str) + "\n        };\n")
     return (f"typedef tinymind::QResizeNearest2D<int8_t, {dims}> {nm}_type;", "".join(tables),

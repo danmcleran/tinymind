@@ -394,7 +394,7 @@ class EndToEnd(unittest.TestCase):
 
         class AbsNet(PadPoolNet):
             def forward(self, x):
-                return self.c(torch.abs(self.c(x)[:, :2]))
+                return torch.abs(self.c(x))
         # (PadPoolNet's padded max pool is imported now; see
         # GraphModels.test_padded_pools.)
         # (A ceil_mode max pool, and an average pool with count_include_pad=0,
@@ -586,6 +586,31 @@ if HAVE_STACK:
             h = self.pw(h)
             h = nn.functional.adaptive_avg_pool2d(h, 1) + h
             return self.f(nn.functional.adaptive_avg_pool2d(torch.relu(h), 1).flatten(1))
+
+    class LayoutOps(nn.Module):
+        """The ops that move values: a pad of H and W, then of the channels
+        (both exported by torch as shape arithmetic the importer folds), a
+        nearest resize to a size (more shape arithmetic), a bilinear 2x
+        resize (QDQ only), a channel split recombined in reverse, a slice
+        along H and a transpose of H and W."""
+
+        def __init__(self, bilinear):
+            super().__init__()
+            self.bilinear = bilinear
+            self.a = nn.Conv2d(3, 6, 3, padding=1)
+            self.c = nn.ModuleList([nn.Conv2d(6, 6, 1), nn.Conv2d(6, 6, 1), nn.Conv2d(6, 6, 1),
+                                    nn.Conv2d(6, 6, 3)])
+            self.f = nn.LazyLinear(5)
+
+        def forward(self, x):
+            h = nn.functional.pad(self.a(x), (1, 2, 0, 1))
+            h = self.c[0](nn.functional.pad(h, (0, 0, 0, 0, 1, 1))[:, 1:7])
+            h = nn.functional.interpolate(h, size=(13, 6), mode="nearest")
+            if self.bilinear:
+                h = nn.functional.interpolate(h, scale_factor=2, mode="bilinear", align_corners=False)
+            h = self.c[1](torch.cat(torch.split(h, [2, 4], dim=1)[::-1], 1))
+            h = self.c[2](h[:, :, 2:11, :].permute(0, 1, 3, 2))
+            return self.f(self.c[3](h).flatten(1))
 
     class ElementwiseOps(nn.Module):
         """The element-wise ops ONNX Runtime leaves in float (Sub, Max, Min,
@@ -1230,6 +1255,256 @@ class GraphModels(unittest.TestCase):
         self.assertLessEqual(int(diff.max()), 1)
         self.assertGreater(float(np.mean(diff == 0)), 0.9)
         self.assertGreater(len(np.unique(want)), 50)
+
+    def test_layout_ops(self):
+        for fmt in ("QDQ", "QOperator"):
+            torch.manual_seed(7)
+            net = LayoutOps(bilinear=fmt == "QDQ")
+            net(torch.zeros(SE_INPUT_SHAPE))
+            layers = self.check_against_ort(net, SE_INPUT_SHAPE, f"layout_{fmt}", fmt)
+            kinds = [l.op_type for l in layers]
+            want = {"Pad": 2, "ResizeNearest": 1, "ResizeBilinear": int(fmt == "QDQ"), "Transpose": 1}
+            for kind, count in want.items():
+                self.assertEqual(kinds.count(kind), count, f"{fmt} {kind}: {kinds}")
+            self.assertGreaterEqual(kinds.count("Slice"), 4, kinds)
+
+    def layout_graph(self, tag, in_shape, build, qop, out_grid=None):
+        """A model of one float input of in_shape, quantized to int8 at
+        (0.05, -3), then the op build(nodes, inits, x) appends: in QDQ form
+        (qop False) on the dequantized tensor, its result quantized onto
+        out_grid (the input's by default) and dequantized; in QOperator
+        form on the int8 tensor, its result dequantized. Returns the path."""
+        from onnx import TensorProto, helper, numpy_helper
+        s_in, z_in = 0.05, -3
+        s_out, z_out = out_grid or (s_in, z_in)
+        inits = [numpy_helper.from_array(np.array(s_in, np.float32), "s_in"),
+                 numpy_helper.from_array(np.array(z_in, np.int8), "z_in"),
+                 numpy_helper.from_array(np.array(s_out, np.float32), "s_out"),
+                 numpy_helper.from_array(np.array(z_out, np.int8), "z_out")]
+        nodes = [helper.make_node("QuantizeLinear", ["input", "s_in", "z_in"], ["xq"])]
+        if qop:
+            y = build(nodes, inits, "xq")
+            nodes.append(helper.make_node("DequantizeLinear", [y, "s_in", "z_in"], ["out"]))
+        else:
+            nodes.append(helper.make_node("DequantizeLinear", ["xq", "s_in", "z_in"], ["xf"]))
+            y = build(nodes, inits, "xf")
+            nodes.append(helper.make_node("QuantizeLinear", [y, "s_out", "z_out"], ["yq"]))
+            nodes.append(helper.make_node("DequantizeLinear", ["yq", "s_out", "z_out"], ["out"]))
+        graph = helper.make_graph(nodes, tag, [helper.make_tensor_value_info("input", TensorProto.FLOAT, in_shape)],
+                                  [helper.make_tensor_value_info("out", TensorProto.FLOAT, None)], inits)
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 18)])
+        model.ir_version = 9
+        path = os.path.join(self.workdir, f"{tag}.onnx")
+        onnx.save(model, path)
+        return path
+
+    def run_layout(self, path, tag, n_samples=6):
+        """ONNX Runtime's output on the last layer's grid, in tinymind's
+        memory order (NHWC for a 4-D result), and the generated model's, on
+        random int8 inputs."""
+        layers = ti.parse_onnx_model(path)
+        exe, _ = compile_model(layers, self.workdir, tag)
+        sess = ort.InferenceSession(path, providers=["CPUExecutionProvider"])
+        shape = [d.dim_value for d in onnx.load(path).graph.input[0].type.tensor_type.shape.dim]
+        rng = np.random.default_rng(11)
+        last = layers[-1]
+        want, got = [], []
+        for _ in range(n_samples):
+            q_in = rng.integers(-128, 128, size=shape)
+            x = ((q_in + 3) * np.float32(0.05)).astype(np.float32)
+            ref = sess.run(None, {"input": x})[0]
+            if ref.ndim == 4:
+                ref = np.transpose(ref, (0, 2, 3, 1))
+            want.append(np.rint(ref.reshape(-1) / np.float32(last.output_scale)).astype(np.int64) + last.output_zp)
+            q_nhwc = np.transpose(q_in, (0, 2, 3, 1)) if q_in.ndim == 4 else q_in
+            out = subprocess.run([exe], input="\n".join(str(v) for v in q_nhwc.reshape(-1)) + "\n",
+                                 capture_output=True, text=True, check=True).stdout
+            got.append(np.array([int(v) for v in out.split()], dtype=np.int64))
+        return layers, np.concatenate(want), np.concatenate(got)
+
+    def test_layout_ops_are_exact(self):
+        """Pad, nearest Resize, Split, Slice and Transpose move int8 values
+        without arithmetic, so the model equals ONNX Runtime for every
+        input, in QDQ form and on the int8 tensor (QOperator form)."""
+        from onnx import helper, numpy_helper
+
+        def const(inits, name, values, dtype=np.int64):
+            inits.append(numpy_helper.from_array(np.array(values, dtype), name))
+            return name
+
+        def pad(pads, value=None):
+            def build(nodes, inits, x):
+                ins = [x, const(inits, "pads", pads)]
+                if value is not None:
+                    ins.append(const(inits, "value", value, np.int8 if x == "xq" else np.float32))
+                nodes.append(helper.make_node("Pad", ins, ["p"]))
+                return "p"
+            return build
+
+        def split_reversed(axis, parts):
+            def build(nodes, inits, x):
+                outs = [f"s{k}" for k in range(len(parts))]
+                nodes.append(helper.make_node("Split", [x, const(inits, "split", parts)], outs, axis=axis))
+                if x == "xf":   # QDQ: each part quantized and dequantized on its way to the Concat
+                    for o in outs:
+                        nodes.append(helper.make_node("QuantizeLinear", [o, "s_in", "z_in"], [f"{o}_q"]))
+                        nodes.append(helper.make_node("DequantizeLinear", [f"{o}_q", "s_in", "z_in"], [f"{o}_dq"]))
+                    outs = [f"{o}_dq" for o in outs]
+                nodes.append(helper.make_node("Concat", outs[::-1], ["c"], axis=axis))
+                return "c"
+            return build
+
+        def split_one(axis, parts, k):
+            def build(nodes, inits, x):
+                outs = [f"s{j}" for j in range(len(parts))]
+                nodes.append(helper.make_node("Split", [x, const(inits, "split", parts)], outs, axis=axis))
+                return outs[k]
+            return build
+
+        def slice_(starts, ends, axes):
+            def build(nodes, inits, x):
+                nodes.append(helper.make_node("Slice", [x, const(inits, "st", starts), const(inits, "en", ends),
+                                                        const(inits, "ax", axes)], ["sl"]))
+                return "sl"
+            return build
+
+        def transpose(perm):
+            def build(nodes, inits, x):
+                nodes.append(helper.make_node("Transpose", [x], ["t"], perm=perm))
+                return "t"
+            return build
+        shape = [1, 3, 5, 6]
+        cases = [("pad_hw", pad([0, 0, 1, 2, 0, 0, 2, 1])),
+                 ("pad_c", pad([0, 1, 0, 0, 0, 2, 0, 0])),
+                 ("pad_value", pad([0, 0, 1, 1, 0, 0, 1, 1], 0.7)),
+                 ("split_c", split_reversed(1, [1, 2])),
+                 ("split_h", split_one(2, [2, 3], 1)),
+                 ("split_w", split_one(3, [4, 2], 0)),
+                 ("slice_w", slice_([-4], [5], [3])),
+                 ("slice_c", slice_([1], [3], [1])),
+                 ("transpose_hw", transpose([0, 1, 3, 2])),
+                 ("transpose_nhwc", transpose([0, 2, 3, 1])),
+                 ("transpose_chw", transpose([0, 3, 1, 2]))]
+        for name, build in cases:
+            for qop in (False, True):
+                if name in ("pad_value", "split_c") and qop:
+                    continue    # a float pad value; a plain Concat of int8 tensors (QOperator has QLinearConcat)
+                tag = f"lay_{name}_{int(qop)}"
+                path = self.layout_graph(tag, shape, build, qop)
+                layers, want, got = self.run_layout(path, tag)
+                np.testing.assert_array_equal(got, want, tag)
+        # A slice and a transpose in float, as ONNX Runtime leaves them in
+        # QOperator form, quantized once onto another grid: both move values
+        # on the input's grid, and a requantizing table follows.
+        def chain(nodes, inits, x):
+            slice_([1], [4], [2])(nodes, inits, x)
+            nodes.append(helper.make_node("Transpose", ["sl"], ["t"], perm=[0, 3, 1, 2]))
+            return "t"
+        tag = "lay_chain"
+        path = self.layout_graph(tag, shape, chain, False, out_grid=(0.031, 40))
+        layers, want, got = self.run_layout(path, tag)
+        self.assertEqual([l.op_type for l in layers], ["Slice", "Transpose", "Lookup"])
+        np.testing.assert_array_equal(got, want, tag)
+        # A grid change (ONNX Runtime ran the op in float): a requantizing
+        # table follows the move.
+        tag = "lay_slice_requantized"
+        path = self.layout_graph(tag, shape, slice_([1], [4], [2]), False, out_grid=(0.031, 40))
+        layers, want, got = self.run_layout(path, tag)
+        self.assertEqual([l.op_type for l in layers], ["Slice", "Lookup"])
+        np.testing.assert_array_equal(got, want, tag)
+
+    def test_nearest_resize_matches_onnx_runtime(self):
+        """ONNX Runtime's index for every coordinate transformation and
+        rounding mode, upsampling and downsampling by whole and fractional
+        ratios, from sizes and from scales: the model equals ONNX Runtime."""
+        from onnx import helper, numpy_helper
+        transforms = ("half_pixel", "pytorch_half_pixel", "align_corners", "asymmetric", "tf_half_pixel_for_nn")
+        modes = ("round_prefer_floor", "round_prefer_ceil", "floor", "ceil")
+        k = 0
+        for in_hw, out_hw in (((5, 6), (13, 9)), ((7, 9), (3, 4)), ((4, 4), (8, 12)), ((6, 5), (1, 7))):
+            for transform in transforms:
+                for mode in modes:
+                    k += 1
+                    use_scales = in_hw == (4, 4)
+
+                    def build(nodes, inits, x, out_hw=out_hw, in_hw=in_hw, transform=transform, mode=mode,
+                              use_scales=use_scales):
+                        if use_scales:
+                            inits.append(numpy_helper.from_array(
+                                np.array([1, 1, out_hw[0] / in_hw[0], out_hw[1] / in_hw[1]], np.float32), "sc"))
+                            ins = [x, "", "sc"]
+                        else:
+                            inits.append(numpy_helper.from_array(np.array([1, 2] + list(out_hw), np.int64), "sz"))
+                            ins = [x, "", "", "sz"]
+                        nodes.append(helper.make_node("Resize", ins, ["r"], mode="nearest",
+                                                      coordinate_transformation_mode=transform, nearest_mode=mode))
+                        return "r"
+                    tag = f"nearest_{k}"
+                    path = self.layout_graph(tag, [1, 2] + list(in_hw), build, qop=k % 2 == 0)
+                    layers, want, got = self.run_layout(path, tag, n_samples=2)
+                    self.assertEqual(layers[0].op_type, "ResizeNearest")
+                    np.testing.assert_array_equal(got, want, f"{in_hw}->{out_hw} {transform} {mode}")
+
+    def test_bilinear_resize_tracks_onnx_runtime(self):
+        """A linear Resize runs TFLite's integer bilinear kernel; ONNX
+        Runtime interpolates in float and rounds once, so the model is
+        within one step of it, and mostly equal, for half_pixel,
+        align_corners and asymmetric. In QOperator form, where ONNX Runtime
+        truncates the int8 interpolation toward zero, it is refused."""
+        from onnx import helper, numpy_helper
+        for transform, in_hw, out_hw in (("half_pixel", (5, 6), (10, 12)), ("align_corners", (5, 6), (13, 9)),
+                                         ("asymmetric", (4, 6), (8, 18)), ("pytorch_half_pixel", (6, 4), (12, 8))):
+            def build(nodes, inits, x, out_hw=out_hw, transform=transform):
+                inits.append(numpy_helper.from_array(np.array([1, 2] + list(out_hw), np.int64), "sz"))
+                nodes.append(helper.make_node("Resize", [x, "", "", "sz"], ["r"], mode="linear",
+                                              coordinate_transformation_mode=transform))
+                return "r"
+            tag = f"bilinear_{transform}"
+            path = self.layout_graph(tag, [1, 2] + list(in_hw), build, qop=False)
+            layers, want, got = self.run_layout(path, tag, n_samples=8)
+            diff = np.abs(want - got)
+            print(f"\n  bilinear {transform}: max |ort - tinymind| = {diff.max()} LSB, "
+                  f"{100 * np.mean(diff == 0):.1f}% exact")
+            self.assertLessEqual(int(diff.max()), 1, transform)
+            self.assertGreater(float(np.mean(diff == 0)), 0.6, transform)
+            path = self.layout_graph(f"{tag}_qop", [1, 2] + list(in_hw), build, qop=True)
+            with self.assertRaisesRegex(ValueError, "QOperator", msg=transform):
+                ti.parse_onnx_model(path)
+
+    def test_layout_refusals(self):
+        """A reflect pad, a strided slice, a slice along two axes and a
+        slice of a flattened map (held in H, W, C order) are refused."""
+        from onnx import helper, numpy_helper
+
+        def const(inits, name, values):
+            inits.append(numpy_helper.from_array(np.array(values, np.int64), name))
+            return name
+
+        def reflect(nodes, inits, x):
+            nodes.append(helper.make_node("Pad", [x, const(inits, "pads", [0, 0, 1, 1, 0, 0, 1, 1])], ["p"],
+                                          mode="reflect"))
+            return "p"
+
+        def strided(nodes, inits, x):
+            nodes.append(helper.make_node("Slice", [x, const(inits, "st", [0]), const(inits, "en", [5]),
+                                                    const(inits, "ax", [2]), const(inits, "sp", [2])], ["s"]))
+            return "s"
+
+        def two_axes(nodes, inits, x):
+            nodes.append(helper.make_node("Slice", [x, const(inits, "st", [1, 1]), const(inits, "en", [3, 4]),
+                                                    const(inits, "ax", [2, 3])], ["s"]))
+            return "s"
+
+        def flat(nodes, inits, x):
+            nodes.append(helper.make_node("Flatten", [x], ["f"], axis=1))
+            nodes.append(helper.make_node("Slice", ["f", const(inits, "st", [2]), const(inits, "en", [9]),
+                                                    const(inits, "ax", [1])], ["s"]))
+            return "s"
+        for name, build, pattern in (("reflect", reflect, "mode=reflect"), ("strided", strided, "steps"),
+                                     ("two_axes", two_axes, "along 2 axes"), ("flat", flat, "flattened")):
+            # The flattened map is sliced as an int8 tensor (QOperator form).
+            with self.assertRaisesRegex(ValueError, pattern, msg=name):
+                ti.parse_onnx_model(self.layout_graph(f"refuse_{name}", [1, 3, 5, 6], build, qop=name == "flat"))
 
     def test_float_op_refusals(self):
         """A chain of ops ONNX Runtime computes in float with no
