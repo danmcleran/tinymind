@@ -97,6 +97,7 @@
 #include "qbatchmatmul.hpp"
 #include "qlstmsequence.hpp"
 #include "qsvdf.hpp"
+#include "qtta.hpp"
 #include "qbatchnorm.hpp"
 #include "qlayernorm.hpp"
 #include "qsoftmax.hpp"
@@ -600,6 +601,28 @@ bool exerciseQuantPipeline()
     qcpc.input_zero_point = 0;
     qcpc.requantizers = pc_rq;
     qcpc.forward(pc_in, pc_out);
+
+    // Test-time adaptation of the per-channel conv: targets from one frame,
+    // then one adapted frame (integer statistics and requantizer rewrite).
+    Q tta_in[QConvPCType::InputSize];
+    for (std::size_t i = 0; i < QConvPCType::InputSize; ++i)
+    {
+        pc_w[i % QConvPCType::TotalWeights] = static_cast<Q>(static_cast<int>(i * 37 % 61) - 30);
+        tta_in[i] = static_cast<Q>(static_cast<int>(i * 53 % 101) - 50);
+    }
+    tinymind::QTTACalibrator<QConvPCType, 2> tta_calib;
+    tta_calib.reset();
+    tta_calib.observe(qcpc, tta_in);
+    tinymind::QTTAAdapter<QConvPCType, 2> tta;
+    tta.attach(qcpc, tta_calib.targets, 4);
+    for (std::size_t i = 0; i < QConvPCType::InputSize; ++i)
+    {
+        tta_in[i] = static_cast<Q>(tta_in[i] / 2 + 9);
+    }
+    tta.observe(qcpc, tta_in);
+    tta.update();
+    Q tta_out[QConvPCType::OutputSize];
+    qcpc.forward(tta_in, tta_out);
 
     // Saturating Q0.31 multiply identity check.
     const int32_t s = tinymind::saturatingRoundingDoublingHighMul(
@@ -1318,7 +1341,7 @@ bool exerciseQuantPipeline()
         && wb_ok && wb_requantizer.shift == 2
         && valueIsLive(cat_out[9])
         && valueIsLive(elt_reduced[3]) && valueIsLive(elt_index[0])
-        && valueIsLive(rs_out[35]) && valueIsLive(ly_out[35]) && valueIsLive(lstm_out[17]) && valueIsLive(svdf_out[11])
+        && valueIsLive(rs_out[35]) && valueIsLive(ly_out[35]) && valueIsLive(lstm_out[17]) && valueIsLive(svdf_out[11]) && valueIsLive(tta_out[3]) && tta.scaleQ16(0) > 65536u
         && valueIsLive(gc_out[31])
         && valueIsLive(tc_out[127])
         && valueIsLive(out16x8[1]) && valueIsLive(act16)
