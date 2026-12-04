@@ -137,6 +137,8 @@ _OPTION_FIELDS = {
                                      (2, "proj_clip", "f", 0.0), (3, "time_major", "?", False),
                                      (4, "asymmetric_quantize_inputs", "?", False),
                                      (5, "diagonal_recurrent_tensors", "?", False)],
+    "SVDF": [(0, "rank", "i", 0), (1, "fused_activation_function", "b", 0),
+             (2, "asymmetric_quantize_inputs", "?", False)],
     "STRIDED_SLICE": [(0, "begin_mask", "i", 0), (1, "end_mask", "i", 0), (2, "ellipsis_mask", "i", 0),
                       (3, "new_axis_mask", "i", 0), (4, "shrink_axis_mask", "i", 0), (5, "offset", "?", False)],
     "RESIZE_BILINEAR": [(2, "align_corners", "?", False), (3, "half_pixel_centers", "?", False)],
@@ -236,6 +238,7 @@ class Tensor:
     scales: list = field(default_factory=list)
     zero_points: list = field(default_factory=list)
     quantized_dimension: int = 0
+    is_variable: bool = False      # a state the runtime keeps between calls (SVDF's)
 
     @property
     def type_name(self) -> str:
@@ -379,7 +382,7 @@ def read_tflite(data) -> TfliteModel:
         ttype = t.scalar(1, "b", 0)
         bidx = t.scalar(2, "I", 0)
         name = t.string(3)
-        tensor = Tensor(index=i, name=name, shape=shape, type=ttype)
+        tensor = Tensor(index=i, name=name, shape=shape, type=ttype, is_variable=bool(t.scalar(5, "B", 0)))
         raw = buffers[bidx] if bidx < len(buffers) else b""
         if raw:
             dtype = _NUMPY_TYPES.get(ttype)

@@ -167,6 +167,7 @@ apps/import_tflite/
 | `TRANSPOSE` of up to five dimensions, if at most four remain once the size-1 dimensions are dropped and the dimensions that stay together are merged | `QTranspose` (four dimensions, a permutation as template parameters) |
 | `BATCH_MATMUL` of two activations, or of an activation by a constant right operand (TFLiteConverter writes a single constant matrix as `FULLY_CONNECTED`; a constant with a batch dimension stays `BATCH_MATMUL`); `adj_x`, `adj_y`; batch dimensions that each operand has all of or none of | `QBatchMatMul`: the exact int32 sum and one `Requantizer`, as TFLM computes it |
 | `UNIDIRECTIONAL_SEQUENCE_LSTM`: int8 input, hidden state and output, per-tensor int8 weights, an int16 cell state on a power-of-two scale, the TANH cell activation, an optional cell clip, a batch of one sequence (time-major or not) | `QLSTMSequence`: TFLM's integer LSTM (gates in Q3.12 through TFLM's int16 sigmoid and tanh, the cell state in int16), every step's hidden state as the output |
+| `SVDF`: int8 input and output, per-tensor int8 feature weights, int8 or int16 time weights and state, an int32 bias, a batch of one frame | `QSVDF`: TFLM's integer kernel, one frame per call, the state kept between calls in the generated `ModelState` |
 | `STRIDED_SLICE` (strides of 1) and `SLICE` along one axis, on one grid; a Keras `LSTM` without `return_sequences` reads its last step this way | `QSlice` |
 | `REDUCE_MAX` over a contiguous run of axes (Keras' `GlobalMaxPooling2D`, or the channels) | `QReduceMax` |
 | `ARG_MAX` over one axis of at most 128 values, int32 or int64 indices (the model's output) | `QArgMax`, the lowest index among equal maxima; the indices are written to the int8 output, on the grid scale 1, zero point 0 |
@@ -195,6 +196,23 @@ not a power of two, which TFLM requires too. `QLSTMSequence::forward()`
 starts each call from TFLM's initial state (hidden state at its zero point,
 cell state 0), which is what a fresh TFLM interpreter computes; `step()`
 advances caller-owned state one time step.
+
+TensorFlow has no SVDF layer, so an `SVDF` comes from a hand-built or
+third-party model, such as the keyword-spotting models TFLM benchmarks with.
+TFLM keeps its state in a variable tensor from one `Invoke()` to the next,
+each call consuming one frame; the generated model does the same with a
+`ModelState` the caller owns: `forward()` takes it after the output, and
+`reset(state)` writes TFLM's initial state (the zero point in an int8 state,
+0 in an int16 one) and must be called before the first frame. An int8 state
+wraps when a stored value leaves [-128, 127], as TFLM's kernel does. TFLM's
+int8 kernel ignores a fused activation, and so does the generated code. An
+SVDF without a bias (which TFLM refuses), with a float (hybrid) input or with
+per-channel feature weights is refused, and a model with an SVDF cannot be
+generated with `activation_bits=16`, streaming, `--train` or a detection head.
+The two rescales are computed in double from the float32 scales, as TFLM
+has done since tflite-micro #3274 (October 2026); a TFLM built before that
+change took them in float32, which rounds an occasional multiplier one step
+differently.
 
 A Keras dilated convolution is the one place where tinymind and TFLM part:
 the converter writes it as `SPACE_TO_BATCH_ND` -> convolution ->
@@ -257,7 +275,7 @@ such, and `model.hpp` runs it on int16 activations, bit-exact with TFLM:
 
 The weights header holds the int64 (or int32) biases, and `model.hpp` takes
 `int16_t` input, output and arena. A 16x8 model's other operators are refused
-by name (`MUL`, `SUB`, `MAXIMUM`, `MINIMUM`, `LEAKY_RELU`, `PRELU`, `PAD`, `RESIZE_NEAREST_NEIGHBOR`, `RESIZE_BILINEAR`, `SPLIT`, `SPLIT_V`, `TRANSPOSE`, `BATCH_MATMUL`, `UNIDIRECTIONAL_SEQUENCE_LSTM`, `STRIDED_SLICE`, `SLICE`, `REDUCE_MAX`, `ARG_MAX`, `CONCATENATION`, `HARD_SWISH`, `GELU`, `TRANSPOSE_CONV`, `TFLite_Detection_PostProcess`, a broadcast
+by name (`MUL`, `SUB`, `MAXIMUM`, `MINIMUM`, `LEAKY_RELU`, `PRELU`, `PAD`, `RESIZE_NEAREST_NEIGHBOR`, `RESIZE_BILINEAR`, `SPLIT`, `SPLIT_V`, `TRANSPOSE`, `BATCH_MATMUL`, `UNIDIRECTIONAL_SEQUENCE_LSTM`, `SVDF`, `STRIDED_SLICE`, `SLICE`, `REDUCE_MAX`, `ARG_MAX`, `CONCATENATION`, `HARD_SWISH`, `GELU`, `TRANSPOSE_CONV`, `TFLite_Detection_PostProcess`, a broadcast
 or constant `ADD`, a dilated or grouped convolution, a depth multiplier above
 1), as are a model that mixes int8 and int16 activations and the code
 generator's int8-only options (`int4_dense`, `int4_conv`, `palette_bits`,
@@ -380,6 +398,19 @@ make test PY=.venv/bin/python
     fused ReLU, VALID 2x2 at stride 2, VALID 3x3 at strides 1 and 2),
     bit-exact with TFLM in the `constexpr` and weight-blob builds. Shifting
     the output-to-input mapping by one row fails it.
+  * SVDF: five hand-built models (an int16 state; an int8 state at zero
+    point -50, which wraps; rank 1; rank 3 with a memory of 10; two SVDFs
+    with different state types between dense layers) are streamed 30 frames
+    through TFLM's interpreter and through the generated model, in the
+    `constexpr` and weight-blob builds; every output must equal TFLM's, and
+    after `reset()` the first frame must give the first output again. When
+    TFLM's source tree is present (`TINYMIND_TFLM_DIR`, by default
+    `../mcu-nn-bench/tflite-micro` beside the repository), its two keyword
+    benchmark models, cut at five points, must match as well. A bias chosen
+    so that the double and float32 output rescales give different outputs
+    shows that TFLM uses the double one. Clamping the int8 state instead of
+    wrapping it, or taking the rescales in float32, fails them; the SVDFs
+    TFLM or the generator refuses are refused.
   * Refusals: an unsupported op raises `ValueError`, and so do a stride or
     padding along time, a single-frame input and a model that starts with a
     dense layer when streaming.

@@ -199,6 +199,8 @@ class OnnxQuantizedLayer:
                    when the source runtime defines them (TFLite's fixed-point
                    kernels) rather than tinymind's float-built tables.
     beta         : Softmax only: the softmax's beta.
+    time_weight  : SVDF only: the time weights, [filters][memory], int8 or
+                   int16 (the type of the layer's state).
     activation_bits : 8, or 16 for a record of a 16x8 model whose int16
                    grids, clamps and int64 (or int32) biases come from the
                    source (the TFLite importer's), not from widening an int8
@@ -234,6 +236,7 @@ class OnnxQuantizedLayer:
     beta: float = 1.0
     inputs: list = field(default_factory=list)   # Concat: (name, scale, zero point) per input
     activation_bits: int = 8
+    time_weight: object = None   # SVDF only: the time weights [filters][memory], int8 or int16
 
 
 # The weight an average pool's depthwise record gives every tap. With weight
@@ -1300,6 +1303,14 @@ def emit_weights_header(path: str,
             w = layer.weight.reshape(-1).tolist()
             parts.append(_fmt_int_array(f"k{nm}_Weights", w[:n_in], "int8_t"))
             parts.append(_fmt_int_array(f"k{nm}_RecurrentWeights", w[n_in:], "int8_t"))
+            parts.append(_fmt_int_array(f"k{nm}_Biases", layer.bias.tolist(), "int32_t"))
+            continue
+        if layer.op_type == "SVDF":
+            # Feature weights [filters][inputs], time weights [filters][memory]
+            # (the state's type, oldest first) and biases [units].
+            st = "int16_t" if layer.geometry["StateBits"] == 16 else "int8_t"
+            parts.append(_fmt_int_array(f"k{nm}_Weights", layer.weight.reshape(-1).tolist(), "int8_t"))
+            parts.append(_fmt_int_array(f"k{nm}_TimeWeights", layer.time_weight.reshape(-1).tolist(), st))
             parts.append(_fmt_int_array(f"k{nm}_Biases", layer.bias.tolist(), "int32_t"))
             continue
         if layer.op_type in ("Add", "Sub", "Maximum", "Minimum", "BatchMatMul"):

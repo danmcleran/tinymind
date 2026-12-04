@@ -461,6 +461,8 @@ def output_size(layer, sizes: dict) -> int:
         return g["Batches"] * g["M"] * g["N"]
     if layer.op_type == "LSTMSequence":
         return g["TimeSteps"] * g["NumHidden"]
+    if layer.op_type == "SVDF":
+        return g["NumUnits"]
     return sizes[layer.sources[0]]
 
 
@@ -566,6 +568,30 @@ def _lstm_values(layer) -> dict:
     return v
 
 
+def _svdf_typedef(g: dict, nm: str) -> str:
+    st = "int16_t" if g["StateBits"] == 16 else "int8_t"
+    return (f"typedef tinymind::QSVDF<int8_t, {st}, {g['NumInputs']}, {g['NumUnits']}, {g['Rank']}, "
+            f"{g['MemorySize']}> {nm}_type;")
+
+
+_SVDF_SCALARS = ("InputZeroPoint", "StateZeroPoint", "OutputZeroPoint", "FeatureMultiplier", "FeatureShift",
+                 "OutputMultiplier", "OutputShift")
+
+
+def _svdf_init(feature: str, time: str, biases: str, scalar) -> str:
+    """QSVDF's aggregate initializer; scalar(key) spells a parameter as the
+    generated code reads it."""
+    return "{" + ", ".join([feature, time, biases] + [scalar(k) for k in _SVDF_SCALARS]) + "}"
+
+
+def _svdf_values(layer) -> dict:
+    """Every QSVDF parameter by name."""
+    v = dict(layer.geometry)
+    v.update({"InputZeroPoint": layer.input_zp, "OutputZeroPoint": layer.output_zp,
+              "OutputMultiplier": layer.multipliers[0], "OutputShift": layer.shifts[0]})
+    return v
+
+
 def _sub_typedef(g: dict, nm: str, n) -> str:
     rev = ", true" if g.get("Reversed") else ""
     return f"typedef tinymind::QSubBroadcast<int8_t, int8_t, int8_t, {n}, {g['BroadcastSize']}{rev}> {nm}_type;"
@@ -656,6 +682,8 @@ def input_size(layer) -> Optional[int]:
         return g["InputHeight"] * g["InputWidth"] * g["InputChannels"]
     if layer.op_type == "LSTMSequence":
         return g["TimeSteps"] * g["NumInputs"]
+    if layer.op_type == "SVDF":
+        return g["NumInputs"]
     if layer.op_type == "Slice":
         return g["Outer"] * g["AxisIn"] * g["Inner"]
     if layer.op_type == "Transpose":
@@ -906,6 +934,7 @@ class GeneratedModel:
     blob: Optional["WeightsBlob"] = None   # weights_blob=True: these records' blob
     stream: Optional["StreamPlan"] = None   # set for a streaming model
     train: Optional["TrainPlan"] = None     # set for a trainable model
+    stateful: bool = False   # forward() takes a ModelState (an SVDF model)
 
 
 # ----------------------------------------------------------------------------
@@ -983,6 +1012,8 @@ def _out_shape(layer, shapes: dict) -> tuple:
         return (g["Batches"], g["M"], g["N"])
     if layer.op_type == "LSTMSequence":
         return (1, g["TimeSteps"], g["NumHidden"])
+    if layer.op_type == "SVDF":
+        return (1, 1, g["NumUnits"])
     return shapes[layer.sources[0]]
 
 
@@ -1363,11 +1394,12 @@ INT32_MIN, INT32_MAX = -(1 << 31), (1 << 31) - 1
 
 # Bytes per element of each field kind, and its ModelParams member.
 #   i8v / u8v  int8 / uint8 array, read in place from the blob
+#   i16a       int16 array, decoded into RAM (an SVDF's int16 time weights)
 #   i32a       int32 array, decoded into RAM
 #   rqa / rq   Requantizer<int32_t, int8_t> array / one, decoded and checked
 #   i32 / i8   int32 / int8 scalar (four bytes), decoded and range-checked
 #   f32        float, IEEE 754 bits
-_BLOB_ELEMENT_BYTES = {"i8v": 1, "u8v": 1, "i32a": 4, "rqa": 12, "rq": 12, "i32": 4, "i8": 4, "f32": 4}
+_BLOB_ELEMENT_BYTES = {"i8v": 1, "u8v": 1, "i16a": 2, "i32a": 4, "rqa": 12, "rq": 12, "i32": 4, "i8": 4, "f32": 4}
 
 
 @dataclass
@@ -1386,6 +1418,7 @@ class BlobLayer:
     fields: list             # BlobField, in blob order
     code: str                # forward code; @SRC@, @SRCB@ and @DST@ stand for the buffers
     weight_bytes: int = 0    # weight (or palette) bytes, as kModelWeightBytes counts them
+    reset: str = ""          # a stateful layer's reset() code
 
 
 def _rq_tuple(m, s, zp, qmin=-128, qmax=127) -> tuple:
@@ -1408,6 +1441,7 @@ def _blob_layers(layers, palette_bits: Optional[int] = None, palette_per_channel
         fields: list = []
         typedef = None
         wbytes = 0
+        reset = ""
 
         def rq_values(count):
             if layer.per_channel:
@@ -1673,6 +1707,26 @@ def _blob_layers(layers, palette_bits: Optional[int] = None, palette_per_channel
                               lambda key, k: f"{P}{key}" + ("" if k is None else f"_{k}"))
             code = (f"        {{\n            const model_detail::{nm}_type layer = {init};\n"
                     f"            layer.forward(@SRC@, @DST@);\n        }}\n")
+        elif op == "SVDF":
+            vals = _svdf_values(layer)
+            w = [int(v) for v in np.asarray(layer.weight).reshape(-1)]
+            tw = [int(v) for v in np.asarray(layer.time_weight).reshape(-1)]
+            fields.append(BlobField(f"{nm}_weights", "i8v", len(w), w))
+            fields.append(BlobField(f"{nm}_time", "i16a" if g["StateBits"] == 16 else "i8v", len(tw), tw))
+            fields.append(BlobField(f"{nm}_biases", "i32a", len(layer.bias), [int(b) for b in layer.bias]))
+            wbytes = len(w) + len(tw) * g["StateBits"] // 8
+            state_range = (-32768, 32767) if g["StateBits"] == 16 else (-128, 127)
+            for key in _SVDF_SCALARS:
+                lo, hi = ((-128, 127) if key in ("InputZeroPoint", "OutputZeroPoint") else
+                          state_range if key == "StateZeroPoint" else
+                          (0, INT32_MAX) if "Multiplier" in key else (-31, 31))
+                fields.append(BlobField(f"{nm}_{key}", "i32", 1, int(vals[key]), lo, hi))
+            typedef = _svdf_typedef(g, nm)
+            init = _svdf_init(f"{P}weights", f"{P}time", f"{P}biases", lambda key: f"{P}{key}")
+            code = (f"        {{\n            const model_detail::{nm}_type layer = {init};\n"
+                    f"            layer.forward(@SRC@, state.{nm}, @DST@);\n        }}\n")
+            reset = (f"        {{\n            const model_detail::{nm}_type layer = {init};\n"
+                     f"            layer.reset(state.{nm});\n        }}\n")
         elif op in RESIZE_OPS:
             typedef, decls, init = _resize_decls(layer, nm)
             if decls:
@@ -1703,7 +1757,7 @@ def _blob_layers(layers, palette_bits: Optional[int] = None, palette_per_channel
                     f"            @DST@[j] = tinymind::qrelu<int8_t>(@SRC@[j], {P}output_zp);\n        }}\n")
         else:
             raise ValueError(f"{layer.name}: no weight-blob code generation for {op}")
-        out.append(BlobLayer(typedef=typedef, fields=fields, code=code, weight_bytes=wbytes))
+        out.append(BlobLayer(typedef=typedef, fields=fields, code=code, weight_bytes=wbytes, reset=reset))
     return out
 
 
@@ -1758,6 +1812,10 @@ def _pack_field(f: BlobField) -> bytes:
         return bytes((int(v) & 0xFF) for v in vals)
     if f.kind == "u8v":
         return bytes(int(v) for v in vals)
+    if f.kind == "i16a":
+        if any(not -32768 <= int(v) <= 32767 for v in vals):
+            raise ValueError(f"{f.name}: an int16 array value is out of range")
+        return b"".join(struct.pack("<h", int(v)) for v in vals)
     if f.kind == "i32a":
         return b"".join(struct.pack("<i", int(v)) for v in vals)
     if f.kind in ("rq", "rqa"):
@@ -1818,7 +1876,8 @@ def weights_blob_for(layers, palette_bits, palette_per_channel):
     return weights_blob(layers, palette_bits, palette_per_channel)
 
 
-_BLOB_MEMBER = {"i8v": "const int8_t* {n};", "u8v": "const uint8_t* {n};", "i32a": "int32_t {n}[{c}];",
+_BLOB_MEMBER = {"i8v": "const int8_t* {n};", "u8v": "const uint8_t* {n};", "i16a": "int16_t {n}[{c}];",
+                "i32a": "int32_t {n}[{c}];",
                 "rqa": "tinymind::Requantizer<int32_t, int8_t> {n}[{c}];",
                 "rq": "tinymind::Requantizer<int32_t, int8_t> {n};", "i32": "int32_t {n};", "i8": "int8_t {n};",
                 "f32": "float {n};"}
@@ -1830,6 +1889,8 @@ def _blob_bind_line(f: BlobField, off: int) -> str:
         return f"        params.{f.name} = reinterpret_cast<const int8_t*>({at});\n"
     if f.kind == "u8v":
         return f"        params.{f.name} = {at};\n"
+    if f.kind == "i16a":
+        return f"        tinymind::weight_blob::readInt16s({at}, {f.count}, params.{f.name});\n"
     if f.kind == "i32a":
         return f"        tinymind::weight_blob::readInt32s({at}, {f.count}, params.{f.name});\n"
     if f.kind == "rqa":
@@ -2392,6 +2453,10 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
                              "int4_dense, int4_conv, palette_bits, streaming, weights_blob and detection")
         train_format(train_value_type)
         train = plan_training(layers, trainable)
+    stateful = [l for l in layers if l.op_type == "SVDF"]
+    if stateful and (wide or streaming or trainable is not None or detection):
+        raise ValueError(f"{stateful[0].name}: an SVDF keeps a state between calls; it takes int8 activations "
+                         "and excludes activation_bits=16, streaming, trainable and detection")
     stream = None
     if streaming:
         if wide or int4_dense or int4_conv or palette_bits is not None:
@@ -2463,7 +2528,7 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
                     ("LeakyRelu", "qactivations.hpp"), ("ResizeNearest", "qresize.hpp"),
                     ("ResizeBilinear", "qresize.hpp"),
                     ("Slice", "qlayout.hpp"), ("Transpose", "qlayout.hpp"), ("BatchMatMul", "qbatchmatmul.hpp"),
-                    ("LSTMSequence", "qlstmsequence.hpp")):
+                    ("LSTMSequence", "qlstmsequence.hpp"), ("SVDF", "qsvdf.hpp")):
         if op in ops and hdr not in includes:
             includes.append(hdr)
     if any(l.op_type == "Dense" and l.per_channel for l in layers) and "qconv2d.hpp" not in includes:
@@ -2599,9 +2664,23 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
             f"\"{' + '.join(ti.sanitize(layers[i].name) for i in b.layers)}\"}}"
             for b in sorted(plan.buffers, key=lambda b: (b.offset, b.first)))
         p.append(f"    constexpr ModelBuffer kModelBuffers[{len(plan.buffers)}] = {{\n        {rows}\n    }};\n")
+    if stateful:
+        p.append("\n    /**\n"
+                 "     * What the model keeps between calls, as TFLite Micro keeps its\n"
+                 "     * variable tensors between Invoke() calls: each SVDF layer's history\n"
+                 "     * of its last MemorySize values per filter, oldest first. Owned by\n"
+                 "     * the caller; reset() it before the first frame, and again to start\n"
+                 "     * a new stream.\n"
+                 "     */\n    struct ModelState\n    {\n")
+        for l in stateful:
+            g = l.geometry
+            st = "int16_t" if g["StateBits"] == 16 else "int8_t"
+            p.append(f"        {st} {ti.sanitize(l.name)}[{g['NumUnits'] * g['Rank'] * g['MemorySize']}];\n")
+        p.append("    };\n")
     p.append("\n    namespace model_detail {\n")
 
     body: list[str] = []
+    resets: list[str] = []
     weight_bytes = 0
     int4_records: dict = {}
     palette_records: dict = {}
@@ -2655,6 +2734,8 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
                 code = code.replace(f"@SRC{kk}@", ptr(jj, i))
             body.append(code.replace("@SRCB@", srcb).replace("@SRC@", src).replace("@DST@", dst)
                         .replace("@SIZE@", str(n)))
+            if bl.reset:
+                resets.append(bl.reset)
             weight_bytes += bl.weight_bytes
             continue
 
@@ -2947,6 +3028,14 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
                               lambda key, kk: str(vals[key] if kk is None else vals[key][kk]))
             p.append(f"        constexpr {nm}_type {nm}_layer = {init};\n")
             body.append(f"        model_detail::{nm}_layer.forward({src}, {dst});\n")
+        elif layer.op_type == "SVDF":
+            vals = _svdf_values(layer)
+            p.append(f"        {_svdf_typedef(g, nm)}\n")
+            init = _svdf_init(f"{k}_Weights", f"{k}_TimeWeights", f"{k}_Biases", lambda key: str(vals[key]))
+            p.append(f"        constexpr {nm}_type {nm}_layer = {init};\n")
+            body.append(f"        model_detail::{nm}_layer.forward({src}, state.{nm}, {dst});\n")
+            resets.append(f"        model_detail::{nm}_layer.reset(state.{nm});\n")
+            weight_bytes += int(layer.time_weight.size) * g["StateBits"] // 8
         elif layer.op_type in RESIZE_OPS:
             typedef, decls, init = _resize_decls(layer, nm)
             p.append(f"        {typedef}\n{decls}")
@@ -3069,6 +3158,15 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
         return "".join(out)
 
     unused_arena = plan.arena_size == 0
+    sp = "ModelState& state, " if stateful else ""
+    sa = "state, " if stateful else ""
+    if stateful:
+        rp = "const ModelParams& params, " if weights_blob else ""
+        p.append("    /**\n"
+                 "     * Write TFLite Micro's initial state (each SVDF history at its zero\n"
+                 "     * point for an int8 state, 0 for an int16 one).\n"
+                 "     */\n"
+                 f"    inline void reset({rp}ModelState& state)\n    {{\n" + "".join(resets) + "    }\n\n")
     if stream is None:
         p.append("    /**\n"
                  f"     * Run the model: input (kModelInputSize {act[:-2]} values on the input grid)\n"
@@ -3081,14 +3179,14 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
               else ("const ModelTrainable& params, " if train is not None else ""))
         pa = "params, " if (weights_blob or train is not None) else ""
         p.append(f"    template<typename Hook>\n"
-                 f"    inline void forward({pp}const {act}* input, {out_param}, {act}* arena, Hook& hook)\n    {{\n")
+                 f"    inline void forward({pp}const {act}* input, {out_param}, {sp}{act}* arena, Hook& hook)\n    {{\n")
         if unused_arena:
             p.append("        (void)arena;\n")
         p.append(hooked())
         p.append("    }\n\n")
-        p.append(f"    inline void forward({pp}const {act}* input, {out_param}, {act}* arena)\n    {{\n"
+        p.append(f"    inline void forward({pp}const {act}* input, {out_param}, {sp}{act}* arena)\n    {{\n"
                  "        ModelNoHook hook;\n"
-                 f"        forward({pa}input, output, arena, hook);\n"
+                 f"        forward({pa}input, output, {sa}arena, hook);\n"
                  "    }\n\n")
         p.append("    /**\n"
                  "     * Run one layer of forward(): calling it for layer 0, 1, ...,\n"
@@ -3099,7 +3197,7 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
                  "     * nothing.\n"
                  "     */\n")
         p.append(f"    inline void forwardLayer(std::size_t layer, {pp}const {act}* input, {out_param}, "
-                 f"{act}* arena)\n"
+                 f"{sp}{act}* arena)\n"
                  "    {\n        (void)input;\n        (void)output;\n        (void)arena;\n"
                  + ("        (void)params;\n" if (weights_blob or train is not None) else "")
                  +
@@ -3165,7 +3263,8 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
                           output_size=layers[-1].geometry["MaxDetections"] if detection else sizes[last],
                           weight_bytes=weight_bytes,
                           int4_layers=[int4_records[i] for i in sorted(int4_records)],
-                          palette_layers=palette_records, stream=stream, blob=blob)
+                          palette_layers=palette_records, stream=stream, blob=blob,
+                          stateful=bool(stateful))
 
 
 def import_onnx_model_with_code(model_path: str, weights_path: str, model_header_path: str,
