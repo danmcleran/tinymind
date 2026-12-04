@@ -1284,12 +1284,23 @@ def emit_weights_header(path: str,
                 parts.append(f"    constexpr bool k{nm}_{key} = {'true' if value else 'false'};\n")
             elif isinstance(value, float):
                 parts.append(f"    constexpr float k{nm}_{key} = {value!r}f;\n")
+            elif value < 0:
+                parts.append(f"    constexpr int32_t k{nm}_{key} = {value};\n")
             else:
                 parts.append(f"    constexpr std::size_t k{nm}_{key} = {value};\n")
         if (layer.act_min, layer.act_max) != (-128, 127):
             parts.append(f"    constexpr int32_t k{nm}_ActivationMin = {layer.act_min};\n")
             parts.append(f"    constexpr int32_t k{nm}_ActivationMax = {layer.act_max};\n")
         if layer.weight is None:
+            continue
+        if layer.op_type == "LSTMSequence":
+            # Input weights [4][H][I], recurrent weights [4][H][H] and
+            # biases [4][H], gate-major in the order i, f, g, o.
+            n_in = layer.geometry["NumInputs"] * layer.geometry["NumHidden"] * 4
+            w = layer.weight.reshape(-1).tolist()
+            parts.append(_fmt_int_array(f"k{nm}_Weights", w[:n_in], "int8_t"))
+            parts.append(_fmt_int_array(f"k{nm}_RecurrentWeights", w[n_in:], "int8_t"))
+            parts.append(_fmt_int_array(f"k{nm}_Biases", layer.bias.tolist(), "int32_t"))
             continue
         if layer.op_type in ("Add", "Sub", "Maximum", "Minimum", "BatchMatMul"):
             # A constant operand: int8 values on its own grid.

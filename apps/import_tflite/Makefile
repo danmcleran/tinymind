@@ -2,7 +2,11 @@
 # tflite-micro (TFLM's Python interpreter), and a host g++; use a venv, never
 # the system Python:
 #
-#   python3 -m venv .venv && .venv/bin/pip install numpy tensorflow tflite-micro
+#   python3 -m venv .venv && .venv/bin/pip install numpy tensorflow tflite-micro tf_keras
+#
+# tf_keras (Keras 2, matching the tensorflow version) builds the LSTM models:
+# TFLiteConverter fuses only a Keras 2 LSTM; the LSTM tests are skipped
+# without it.
 #   make test PY=.venv/bin/python
 #
 # Not run in CI: tensorflow and tflite-micro are not CI dependencies. The

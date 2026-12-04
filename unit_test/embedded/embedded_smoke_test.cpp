@@ -95,6 +95,7 @@
 #include "qresize.hpp"
 #include "qlayout.hpp"
 #include "qbatchmatmul.hpp"
+#include "qlstmsequence.hpp"
 #include "qbatchnorm.hpp"
 #include "qlayernorm.hpp"
 #include "qsoftmax.hpp"
@@ -1048,6 +1049,27 @@ bool exerciseQuantPipeline()
         0, 0, {1 << 30, 3, 0, -128, 127}};
     int8_t ly_out[6 * 6];
     ly_matmul.forward(ly_a, ly_b, ly_out);
+    // An int8 LSTM over the product's six rows (TFLite's UNIDIRECTIONAL_SEQUENCE_LSTM).
+    int8_t lstm_wx[4 * 3 * 6];
+    int8_t lstm_wh[4 * 3 * 3];
+    int32_t lstm_b[4 * 3];
+    for (int i = 0; i < 4 * 3 * 6; ++i)
+    {
+        lstm_wx[i] = static_cast<int8_t>((i * 37) % 251 - 125);
+    }
+    for (int i = 0; i < 4 * 3 * 3; ++i)
+    {
+        lstm_wh[i] = static_cast<int8_t>((i * 53) % 241 - 120);
+    }
+    for (int i = 0; i < 4 * 3; ++i)
+    {
+        lstm_b[i] = (i * 211) % 997 - 498;
+    }
+    const tinymind::QLSTMSequence<int8_t, 6, 3, 6> lstm = {lstm_wx, lstm_wh, lstm_b, 0, -3,
+        {1 << 30, 1 << 30, 1 << 30, 1 << 30}, {0, 0, 0, 0}, {1 << 30, 1 << 30, 1 << 30, 1 << 30}, {1, 1, 1, 1},
+        1 << 30, 14, 1 << 30, 18, 6, 0, 1 << 30, 22, 0};
+    int8_t lstm_out[6 * 3];
+    lstm.forward(ly_out, lstm_out);
     tinymind::Requantizer<int32_t, int8_t> wb_requantizer = {0, 0, 0, 0, 0};
     const bool wb_ok =
         tinymind::checkWeightBlob(wb, sizeof(wb), 0x12345678u, 12u, nullptr) == tinymind::WeightBlobStatus::Ok &&
@@ -1276,7 +1298,7 @@ bool exerciseQuantPipeline()
         && wb_ok && wb_requantizer.shift == 2
         && valueIsLive(cat_out[9])
         && valueIsLive(elt_reduced[3]) && valueIsLive(elt_index[0])
-        && valueIsLive(rs_out[35]) && valueIsLive(ly_out[35])
+        && valueIsLive(rs_out[35]) && valueIsLive(ly_out[35]) && valueIsLive(lstm_out[17])
         && valueIsLive(gc_out[31])
         && valueIsLive(tc_out[127])
         && valueIsLive(out16x8[1]) && valueIsLive(act16)
