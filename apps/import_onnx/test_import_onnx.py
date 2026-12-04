@@ -391,12 +391,20 @@ class EndToEnd(unittest.TestCase):
             def forward(self, x):
                 h = self.c(x)
                 return h - torch.relu(h)
+
+        class AbsNet(PadPoolNet):
+            def forward(self, x):
+                return self.c(torch.abs(self.c(x)[:, :2]))
         # (PadPoolNet's padded max pool is imported now; see
         # GraphModels.test_padded_pools.)
         # (A ceil_mode max pool, and an average pool with count_include_pad=0,
-        # are imported; see GraphModels.test_ceil_mode_pools.)
+        # are imported; see GraphModels.test_ceil_mode_pools.) SubNet's Sub
+        # is imported when a quantized layer follows it (see
+        # GraphModels.test_elementwise_ops); as the model's output, ONNX
+        # Runtime leaves it unquantized.
         for net, needle in ((CeilPoolNet, "ceil_mode average pooling with count_include_pad=1"),
-                            (SubNet, "unsupported ONNX op")):
+                            (SubNet, "not quantized"),
+                            (AbsNet, "unsupported ONNX op")):
             for fmt in ("QDQ", "QOperator"):
                 path = export_and_quantize(net(), INPUT_SHAPE, self.workdir, fmt, False, net.__name__)
                 with self.assertRaisesRegex(ValueError, needle, msg=f"{net.__name__} {fmt}"):
@@ -579,6 +587,40 @@ if HAVE_STACK:
             h = nn.functional.adaptive_avg_pool2d(h, 1) + h
             return self.f(nn.functional.adaptive_avg_pool2d(torch.relu(h), 1).flatten(1))
 
+    class ElementwiseOps(nn.Module):
+        """The element-wise ops ONNX Runtime leaves in float (Sub, Max, Min,
+        PRelu), each between DequantizeLinear inputs and the QuantizeLinear
+        of the convolution after it, and LeakyRelu, which it quantizes.
+        part 0: a Sub of two maps on different grids, then a Max whose
+        operands are both on other grids than its output. part 1: a Min with
+        a per-channel constant, a Sub of a scalar (a table) and a
+        per-channel PRelu. part 2: a broadcast [1, C, 1, 1] minuend and a
+        Sub of a per-channel constant."""
+
+        def __init__(self, part):
+            super().__init__()
+            self.part = part
+            self.a = nn.Conv2d(3, 6, 3, padding=1)
+            self.b = nn.Conv2d(3, 6, 3, padding=1)
+            self.k = nn.Parameter(torch.linspace(-0.5, 0.8, 6).reshape(1, 6, 1, 1))
+            self.p = nn.PReLU(6)
+            self.c = nn.ModuleList([nn.Conv2d(6, 6, 1) for _ in range(3)])
+            self.f = nn.Linear(6 * 8 * 7, 5)
+
+        def forward(self, x):
+            a = self.a(x)
+            if self.part == 0:
+                b = self.b(x)
+                h = self.c[0](a - b)
+                h = self.c[1](torch.maximum(h, nn.functional.leaky_relu(b, 0.2)))
+            elif self.part == 1:
+                h = self.c[0](torch.minimum(a, self.k))
+                h = self.c[1](h - 0.25)
+                h = self.c[2](self.p(h))
+            else:
+                h = self.c[0](nn.functional.adaptive_avg_pool2d(a, 1) - a)
+                h = self.c[1](h - self.k)
+            return self.f(h.flatten(1))
 
 def _out_size(layer, sizes):
     g = layer.geometry
@@ -1049,6 +1091,174 @@ class GraphModels(unittest.TestCase):
                             "a scalar constant")
             self.assertTrue(any(l.weight is None and 1 < l.geometry.get("BroadcastSize", 0) < l.geometry["Size"]
                                 for l in adds), "a broadcast activation")
+
+    def test_elementwise_ops(self):
+        counts = ({"Sub": 1, "Maximum": 1, "LeakyRelu": 1, "Lookup": 2},
+                  {"Minimum": 1, "Lookup": 2, "PRelu": 1},
+                  {"Sub": 2})
+        for part, want in enumerate(counts):
+            for fmt in ("QDQ", "QOperator"):
+                torch.manual_seed(5)
+                layers = self.check_against_ort(ElementwiseOps(part), SE_INPUT_SHAPE, f"elt{part}_{fmt}", fmt)
+                kinds = [l.op_type for l in layers]
+                for kind, count in want.items():
+                    self.assertEqual(kinds.count(kind), count, f"part {part} {fmt} {kind}: {kinds}")
+                if part == 0:
+                    mx = layers[kinds.index("Maximum")]
+                    self.assertEqual([layers[j].op_type for j in mx.sources], ["Lookup", "Lookup"])
+                if part == 1:
+                    mn = layers[kinds.index("Minimum")]
+                    self.assertEqual((mn.input_scale, mn.input_zp), (mn.output_scale, mn.output_zp))
+                    self.assertEqual(len(mn.weight), 6)
+                if part == 2:
+                    subs = [l for l in layers if l.op_type == "Sub"]
+                    self.assertTrue(any(l.geometry.get("Reversed") for l in subs), "a broadcast minuend")
+                    self.assertTrue(any(l.weight is not None and l.geometry["BroadcastSize"] == 6 for l in subs),
+                                    "a per-channel constant")
+
+    def qdq_graph(self, tag, body, outputs, domain_ops=False):
+        """A float model of one [1, 1, 16, 16] input: x -> QuantizeLinear ->
+        DequantizeLinear -> body, whose last tensor is quantized and
+        dequantized to the output. body(nodes, inits, q) appends nodes; q(t,
+        scale, zp) quantizes and dequantizes tensor t and returns the
+        dequantized name. Returns the model's path and its output grid."""
+        from onnx import TensorProto, helper, numpy_helper
+        nodes, inits = [], []
+
+        def q(t, scale, zp):
+            k = len(inits)
+            inits.append(numpy_helper.from_array(np.array(scale, np.float32), f"s{k}"))
+            inits.append(numpy_helper.from_array(np.array(zp, np.int8), f"z{k}"))
+            nodes.append(helper.make_node("QuantizeLinear", [t, f"s{k}", f"z{k}"], [f"{t}_q"]))
+            nodes.append(helper.make_node("DequantizeLinear", [f"{t}_q", f"s{k}", f"z{k}"], [f"{t}_dq"]))
+            return f"{t}_dq"
+        x = q("input", 0.05, -3)
+        y = body(nodes, inits, q, x)
+        nodes.append(helper.make_node("Identity", [y], ["out"]))
+        graph = helper.make_graph(nodes, tag, [helper.make_tensor_value_info("input", TensorProto.FLOAT,
+                                                                              [1, 1, 16, 16])],
+                                  [helper.make_tensor_value_info("out", TensorProto.FLOAT, [1, 1, 16, 16])],
+                                  inits)
+        opsets = [helper.make_opsetid("", 17)] + ([helper.make_opsetid("com.microsoft", 1)] if domain_ops else [])
+        model = helper.make_model(graph, opset_imports=opsets)
+        model.ir_version = 9
+        path = os.path.join(self.workdir, f"{tag}.onnx")
+        onnx.save(model, path)
+        return path
+
+    def run_all_int8(self, path, layers, tag):
+        """ONNX Runtime's and the generated model's output, on the output
+        grid, for the 256 int8 inputs."""
+        exe, _ = compile_model(layers, self.workdir, tag)
+        q_in = np.arange(-128, 128, dtype=np.int64).reshape(1, 1, 16, 16)
+        x = ((q_in - layers[0].input_zp) * np.float32(layers[0].input_scale)).astype(np.float32)
+        sess = ort.InferenceSession(path, providers=["CPUExecutionProvider"])
+        ref = sess.run(None, {"input": x})[0].reshape(-1)
+        last = layers[-1]
+        want = np.rint(ref / np.float32(last.output_scale)).astype(np.int64) + last.output_zp
+        out = subprocess.run([exe], input="\n".join(str(v) for v in q_in.reshape(-1)) + "\n",
+                             capture_output=True, text=True, check=True).stdout
+        return want, np.array([int(v) for v in out.split()], dtype=np.int64)
+
+    def test_table_and_compare_ops_are_exact(self):
+        """LeakyRelu (fused by ONNX Runtime into QLinearLeakyRelu in QDQ
+        form, written as one in QOperator form), a Max of two operands on
+        other grids than its output, a Min with a scalar constant and a Sub
+        of one: each is a table or a comparison on one grid, and the model
+        equals ONNX Runtime for every int8 input. The LeakyRelu's grid
+        (2^-4) and the Max's (2^-3) put half of the requantized values
+        exactly halfway between two steps, where ONNX Runtime rounds to
+        even."""
+        from onnx import helper, numpy_helper
+
+        def body(qop):
+            def build(nodes, inits, q, x):
+                if qop:
+                    k = len(inits)
+                    for name, v, dt in (("si", 0.05, np.float32), ("zi", -3, np.int8), ("so", 0.0625, np.float32),
+                                        ("zo", -90, np.int8)):
+                        inits.append(numpy_helper.from_array(np.array(v, dt), f"{name}{k}"))
+                    xq = x.replace("_dq", "_q")
+                    nodes.append(helper.make_node("QLinearLeakyRelu", [xq, f"si{k}", f"zi{k}", f"so{k}", f"zo{k}"],
+                                                  ["leaky_q"], domain="com.microsoft", alpha=-0.35))
+                    inits.append(numpy_helper.from_array(np.array(0.0625, np.float32), "sl"))
+                    inits.append(numpy_helper.from_array(np.array(-90, np.int8), "zl"))
+                    nodes.append(helper.make_node("DequantizeLinear", ["leaky_q", "sl", "zl"], ["leaky_dq"]))
+                    leaky = "leaky_dq"
+                else:
+                    nodes.append(helper.make_node("LeakyRelu", [x], ["leaky"], alpha=-0.35))
+                    leaky = q("leaky", 0.0625, -90)
+                nodes.append(helper.make_node("Max", [x, leaky], ["max"]))
+                m = q("max", 0.125, 17)
+                inits.append(numpy_helper.from_array(np.array(4.1, np.float32), "k_min"))
+                nodes.append(helper.make_node("Min", [m, "k_min"], ["min"]))
+                n = q("min", 0.041, 6)
+                inits.append(numpy_helper.from_array(np.array(0.37, np.float32), "k_sub"))
+                nodes.append(helper.make_node("Sub", ["k_sub", n], ["sub"]))
+                return q("sub", 0.047, -11)
+            return build
+        for qop in (False, True):
+            tag = f"exact_elt_{int(qop)}"
+            path = self.qdq_graph(tag, body(qop), None, domain_ops=qop)
+            layers = ti.parse_onnx_model(path)
+            self.assertEqual([l.op_type for l in layers],
+                             ["LeakyRelu", "Lookup", "Lookup", "Maximum", "Lookup", "Minimum", "Lookup"], tag)
+            want, got = self.run_all_int8(path, layers, tag)
+            self.assertGreater(len(np.unique(want)), 30)
+            np.testing.assert_array_equal(got, want, tag)
+
+    def test_sub_and_prelu_track_onnx_runtime(self):
+        """A Sub of two activations on different grids and a PRelu run
+        TFLite's integer kernels: within one step of ONNX Runtime's float
+        arithmetic for every int8 input, and mostly equal."""
+        from onnx import helper, numpy_helper
+
+        def build(nodes, inits, q, x):
+            nodes.append(helper.make_node("LeakyRelu", [x], ["leaky"], alpha=0.3))
+            leaky = q("leaky", 0.023, 40)
+            nodes.append(helper.make_node("Sub", [x, leaky], ["sub"]))
+            s = q("sub", 0.017, -5)
+            inits.append(numpy_helper.from_array(np.array([0.21], np.float32), "slope"))
+            nodes.append(helper.make_node("PRelu", [s, "slope"], ["prelu"]))
+            return q("prelu", 0.013, 60)
+        path = self.qdq_graph("sub_prelu", build, None)
+        layers = ti.parse_onnx_model(path)
+        self.assertEqual([l.op_type for l in layers], ["LeakyRelu", "Sub", "PRelu"])
+        want, got = self.run_all_int8(path, layers, "sub_prelu")
+        diff = np.abs(want - got)
+        print(f"\n  Sub + PRelu: max |ort - tinymind| = {diff.max()} LSB, {100 * np.mean(diff == 0):.1f}% exact")
+        self.assertLessEqual(int(diff.max()), 1)
+        self.assertGreater(float(np.mean(diff == 0)), 0.9)
+        self.assertGreater(len(np.unique(want)), 50)
+
+    def test_float_op_refusals(self):
+        """A chain of ops ONNX Runtime computes in float with no
+        QuantizeLinear between them, a Max of three inputs and a PRelu whose
+        slope is an activation are refused."""
+        from onnx import helper
+
+        def chain(nodes, inits, q, x):
+            nodes.append(helper.make_node("LeakyRelu", [x], ["leaky"], alpha=0.3))
+            leaky = q("leaky", 0.023, 40)
+            nodes.append(helper.make_node("Sub", [x, leaky], ["sub"]))
+            nodes.append(helper.make_node("Max", ["sub", leaky], ["max"]))
+            return q("max", 0.02, 0)
+
+        def three(nodes, inits, q, x):
+            nodes.append(helper.make_node("LeakyRelu", [x], ["leaky"], alpha=0.3))
+            leaky = q("leaky", 0.023, 40)
+            nodes.append(helper.make_node("Max", [x, leaky, x], ["max"]))
+            return q("max", 0.02, 0)
+
+        def slope(nodes, inits, q, x):
+            nodes.append(helper.make_node("LeakyRelu", [x], ["leaky"], alpha=0.3))
+            leaky = q("leaky", 0.023, 40)
+            nodes.append(helper.make_node("PRelu", [x, leaky], ["prelu"]))
+            return q("prelu", 0.02, 0)
+        for tag, fn, pattern in (("chain", chain, "not quantized"), ("three", three, "of 3 inputs"),
+                                 ("slope", slope, "not a constant")):
+            with self.assertRaisesRegex(ValueError, pattern, msg=tag):
+                ti.parse_onnx_model(self.qdq_graph(f"refuse_{tag}", fn, None))
 
     def test_requantization_between_layers_is_refused(self):
         """A Q -> DQ pair at another scale between two layers changes the

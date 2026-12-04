@@ -106,10 +106,10 @@ def _align(n: int, alignment: int) -> int:
 # Records whose kernel reads element j before it writes element j and touches
 # no other element, so the output may overwrite an input of the same size.
 IN_PLACE_OPS = ("Relu", "Sigmoid", "Tanh", "HardSwish", "HardSigmoid", "Gelu", "Add", "Mul", "Sub", "Maximum",
-                "Minimum", "LeakyRelu", "PRelu")
+                "Minimum", "LeakyRelu", "PRelu", "Lookup")
 
 # Element-wise activations a 256-entry int8 table computes (layer.lut).
-LUT_OPS = ("Sigmoid", "Tanh", "HardSwish", "HardSigmoid", "Gelu", "LeakyRelu")
+LUT_OPS = ("Sigmoid", "Tanh", "HardSwish", "HardSigmoid", "Gelu", "LeakyRelu", "Lookup")
 
 
 def plan_memory(layers, sizes: dict, alignment: int = 4, in_place: bool = True,
@@ -688,6 +688,13 @@ def input_size(layer) -> Optional[int]:
         return g["Outer"] * g["AxisIn"] * g["Inner"]
     if layer.op_type == "Transpose":
         return g["D0"] * g["D1"] * g["D2"] * g["D3"]
+    if "Size" in g and layer.sources:
+        # An element-wise layer: Size values in its first operand,
+        # BroadcastSize in its second.
+        if layer.sources[0] == -1:
+            return g["Size"]
+        if len(layer.sources) > 1 and layer.sources[1] == -1:
+            return g.get("BroadcastSize", g["Size"])
     return None
 
 
@@ -944,7 +951,7 @@ class GeneratedModel:
 # Records that slide a window over their input; along the time axis the
 # window is what a streaming model keeps a history for.
 WINDOWED_OPS = ("Conv", "DepthwiseConv", "AveragePool", "MaxPool", "AvgPool2D")
-PER_FRAME_OPS = ("Relu", "Sigmoid", "Tanh", "Add", "LeakyRelu")
+PER_FRAME_OPS = ("Relu", "Sigmoid", "Tanh", "Add", "LeakyRelu", "Lookup")
 
 
 @dataclass
@@ -2525,7 +2532,8 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
                     ("Mul", "qmul.hpp"), ("Concat", "qconcat.hpp"), ("Sub", "qadd.hpp"),
                     ("Maximum", "qminmax.hpp"), ("Minimum", "qminmax.hpp"), ("ReduceMax", "qminmax.hpp"),
                     ("ArgMax", "qminmax.hpp"), ("PRelu", "qprelu.hpp"), ("Pad", "qpad.hpp"),
-                    ("LeakyRelu", "qactivations.hpp"), ("ResizeNearest", "qresize.hpp"),
+                    ("LeakyRelu", "qactivations.hpp"), ("Lookup", "qactivations.hpp"),
+                    ("ResizeNearest", "qresize.hpp"),
                     ("ResizeBilinear", "qresize.hpp"),
                     ("Slice", "qlayout.hpp"), ("Transpose", "qlayout.hpp"), ("BatchMatMul", "qbatchmatmul.hpp"),
                     ("LSTMSequence", "qlstmsequence.hpp"), ("SVDF", "qsvdf.hpp")):

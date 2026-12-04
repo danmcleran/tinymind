@@ -36,6 +36,10 @@ apps/import_onnx/
 | `Add` / `QLinearAdd` of two activations (same shape) | an `Add` record for `QAdd` with `buildQAddParams` |
 | `Add` / `QLinearAdd` with a constant operand (a scalar, a `[1, C, 1, 1]` vector or a full tensor; a `Constant` node that ONNX Runtime quantizes at run time is evaluated as it would be) or a broadcast `[1, C, 1, 1]` activation | an `Add` record for `QAddBroadcast` |
 | `Mul` / `QLinearMul`: element-wise, by a constant, or by a `[1, C, 1, 1]` channel vector (a squeeze-excite gate) | a `Mul` record for `QMulBroadcast` |
+| `Sub` (ONNX Runtime keeps it in float, between DequantizeLinear inputs and a QuantizeLinear) of two activations, of an activation and a constant, or with a broadcast `[1, C, 1, 1]` operand, either side | a `Sub` record for `QSubBroadcast`, TFLite's integer SUB, within one step of ONNX Runtime's float result (a constant operand is quantized to int8 at its own scale); a scalar constant becomes a `Lookup` table, which is exact |
+| `Max`, `Min` of two operands (float, as `Sub`), a constant (scalar, `[1, C, 1, 1]` or full) or a broadcast `[1, C, 1, 1]` activation | a `Maximum` / `Minimum` record for `QMinMaxBroadcast` on the output's grid, behind a `Lookup` table for each activation on another grid; quantizing keeps the order of two values, so this equals ONNX Runtime for every input |
+| `PRelu` (float, as `Sub`) with a constant slope, a scalar or one per channel | a `PRelu` record for `QPRelu`, TFLite's integer PRELU, the slope quantized to int8, within one step of ONNX Runtime |
+| `LeakyRelu` / `QLinearLeakyRelu` | a 256-entry table of ONNX Runtime's float evaluation, rounded half to even: ONNX Runtime fuses DequantizeLinear -> LeakyRelu -> QuantizeLinear into `QLinearLeakyRelu`, whose table is the same |
 | `Concat` / `QLinearConcat` along the channel axis (axis 1) of 4D maps | a `Concat` record: one `QConcatSlice` per input, or `QConcatSliceRequantized` for an input on another grid |
 | `HardSigmoid`, `HardSwish` (between a DequantizeLinear and a QuantizeLinear, as ONNX Runtime quantizes them) | a 256-entry table of the float formula ONNX Runtime evaluates, rounded half to even |
 | `Gelu` (opset 20; `approximate` `none` or `tanh`; between a DequantizeLinear and a QuantizeLinear) | a 256-entry table from `gelu_lut`, the mirror of `buildQGeluLUT`: the table TensorFlow Lite's int8 GELU kernel builds, which equals ONNX Runtime's DequantizeLinear -> Gelu -> QuantizeLinear for every input in the tests. Below opset 20 torch exports GELU as `Erf` or `Tanh` arithmetic, which is refused |
@@ -54,6 +58,20 @@ dilated pooling, `ceil_mode` average pooling with
 `transA` / `alpha` / `beta` other than 0 / 1 / 1, an `Add` or `Mul`
 broadcast other than a scalar or a `[1, C, 1, 1]` vector, a `Softmax` over another axis than the last, and a weight layer whose
 output is not quantized.
+
+`quantize_static` does not quantize `Sub`, `Max`, `Min` or `PRelu`: ONNX
+Runtime computes them in float, and their result is quantized only by the
+QuantizeLinear of the quantized op that reads it. The importer takes one
+such op between DequantizeLinear inputs and a single QuantizeLinear, which
+is what a model gets when a convolution, pooling or other quantized layer
+follows the op. Two of them in a row (a `Sub` feeding a `Max`) are one float
+computation with no int8 tensor between them, and are refused, as is such an
+op whose result is the model's output, a `Max` or `Min` of more than two
+inputs and a `PRelu` whose slope is not a constant. The `Lookup` record is a
+256-entry int8 table from one grid to another: a requantization, or a `Sub`
+of a scalar. `quantize_static` leaves an `LSTM` in float (ONNX Runtime
+quantizes one only dynamically, which a static int8 model cannot express),
+so an ONNX LSTM is refused; ONNX has no SVDF operator.
 
 Every layer must read the model's input or an earlier layer's output in the
 `(scale, zero_point)` that layer wrote it in. A tensor that ONNX Runtime
@@ -412,6 +430,23 @@ matches ONNX Runtime to within 1 LSB (99% exactly) in QDQ and QOperator form.
 A model of three transposed convolutions (3x3 at stride 2 with padding 1 and
 `output_padding` 1, 2x2 at stride 2, 3x3 at strides 1 and 2) matches ONNX
 Runtime exactly in QDQ form; its QOperator form is refused.
+
+Three models cover the element-wise ops ONNX Runtime leaves in float: a `Sub`
+of two maps on different grids and a `Max` of two operands on other grids
+than its output; a `Min` with a per-channel constant, a `Sub` of a scalar and
+a per-channel `PRelu`; and a `Sub` with a broadcast `[1, C, 1, 1]` minuend
+and one of a per-channel constant. Each matches ONNX Runtime to within 1 LSB
+(81% to 87% exactly), or 2 LSB for the third, whose global average pool
+rounds ties as the other pooling models do, in QDQ and QOperator form, and
+its weight-blob build equals its `constexpr` build. Hand-built graphs run
+every int8 input: a `LeakyRelu` (and a `QLinearLeakyRelu`), a `Max` whose
+operands are both requantized, a `Min` with a constant and a `Sub` of a
+scalar equal ONNX Runtime for all 256, on grids where half of the
+requantized values are ties; rounding them half up, or skipping one
+operand's requantization, fails it. A `Sub` of two activations and a
+`PRelu` are within one step of ONNX Runtime for every input. Two float ops
+in a row, a `Max` of three inputs and a `PRelu` whose slope is an
+activation are refused.
 
 Five cover `trainable`. Each runs one `backward()` step of a generated
 model and compares every trained bias and weight with PyTorch's autograd on
