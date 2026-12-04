@@ -57,6 +57,13 @@ committed digits model, training the last convolution's biases and two of
 its channels and the dense layer keeps 1,416 bytes of parameters in RAM and
 1,088 bytes of float delta scratch, and the arena stays 1,536 bytes.
 
+`--adapt LAYER[,LAYER...]` (repeatable) adapts convolution and depthwise
+layers at test time (`cpp/qtta.hpp`): the model then has `calibrate()`,
+`initAdaptation()` and `forwardAdapted()` beside `forward()`, and
+`--adapt-pixel-step N` takes the statistics from every N-th output pixel;
+from Python, pass `adapt=[...]` and `adapt_pixel_step`. See the ONNX
+importer's README for the method and the rules.
+
 A model with a float input and output (QUANTIZE first, DEQUANTIZE last) is
 imported from the int8 tensors behind them: quantize the input with
 `kModelInputScale` / `kModelInputZeroPoint` and read the output on
@@ -335,6 +342,10 @@ make test PY=.venv/bin/python
     class on one input, raises that class's output from -128 to 127; bad
     `--train` items are refused. (The exact comparison with PyTorch's
     autograd runs in `apps/import_onnx`, which parses the same model.)
+  * `--adapt` on the committed digits model, with its three convolutions
+    and its depthwise layer adapted, compiles with `-Werror`; `calibrate()`
+    and a frame adapted against its own statistics both give exactly
+    `forward()`'s outputs; a dense layer and `--streaming` are refused.
   * When the MLPerf Tiny reference models are present (`make mlperf-models`
     in `benchmarks/framework_comparison_f411`, or a directory in
     `TINYMIND_MLPERF_TFLITE_DIR`), the keyword-spotting DS-CNN and ResNet-8

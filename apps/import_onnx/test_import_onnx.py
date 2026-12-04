@@ -3479,5 +3479,199 @@ def lround_ref(x):
     return int(np.floor(x + 0.5)) if x >= 0 else int(np.ceil(x - 0.5))
 
 
+
+ADAPT_DRIVER = r"""
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include "@HEADER@"
+
+typedef @NS@::ModelActivationType T;
+static T input[@NS@::kModelInputSize];
+static T output[@NS@::kModelOutputSize];
+alignas(@NS@::kModelArenaAlignment) static T arena[@NS@::kModelArenaSize > 0 ? @NS@::kModelArenaSize / sizeof(T) : 1];
+static @NS@::ModelCalibration calib;
+static @NS@::ModelAdaptationTargets targets;
+static @NS@::ModelAdaptation adapt;
+
+static bool readFrame()
+{
+    for (std::size_t i = 0; i < @NS@::kModelInputSize; ++i)
+    {
+        int v;
+        if (std::scanf("%d", &v) != 1) { return false; }
+        input[i] = static_cast<T>(v);
+    }
+    return true;
+}
+
+static void print(const char* tag)
+{
+    std::printf("%s", tag);
+    for (std::size_t i = 0; i < @NS@::kModelOutputSize; ++i) { std::printf(" %d", static_cast<int>(output[i])); }
+    std::printf("\n");
+}
+
+// stdin: calibration frame count, momentum shift, then the calibration
+// frames, then any number of stream frames. Prints "cal" (calibrate()) and
+// "fwd" (forward()) for each calibration frame, and "plain" (forward()) and
+// "adapted" (forwardAdapted()) for each stream frame.
+int main()
+{
+    int calibrationFrames = 0;
+    unsigned shift = 0;
+    if (std::scanf("%d %u", &calibrationFrames, &shift) != 2) { return 2; }
+    std::memset(arena, 0x5A, sizeof(arena));
+    @NS@::resetCalibration(calib);
+    for (int f = 0; f < calibrationFrames; ++f)
+    {
+        if (!readFrame()) { return 2; }
+        @NS@::calibrate(calib, input, output, arena);
+        print("cal");
+        @NS@::forward(input, output, arena);
+        print("fwd");
+    }
+    @NS@::calibrationTargets(calib, targets);
+    @NS@::initAdaptation(adapt, targets, shift);
+    while (readFrame())
+    {
+        @NS@::forward(input, output, arena);
+        print("plain");
+        @NS@::forwardAdapted(adapt, input, output, arena);
+        print("adapted");
+    }
+    return 0;
+}
+"""
+
+
+@unittest.skipUnless(HAVE_STACK, "needs torch, onnx and onnxruntime")
+@unittest.skipIf(GXX is None, "needs g++")
+class AdaptiveModels(unittest.TestCase):
+    """adapt=: the generated calibrate(), initAdaptation() and
+    forwardAdapted() (cpp/qtta.hpp). forward() and calibrate() compute what
+    the model without adapt= computes, an unshifted frame adapted against
+    its own statistics comes out unchanged, and on a drifting input the
+    adapted model stays much closer to the clean outputs than the shipped
+    one."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.workdir = cls.tmp.name
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def build(self, layers, tag, adapt, step=1):
+        weights = os.path.join(self.workdir, f"{tag}_weights.hpp")
+        model = os.path.join(self.workdir, f"{tag}_model.hpp")
+        ti.emit_weights_header(weights, tag, layers)
+        gen = cg.emit_model_header(model, tag, layers, os.path.basename(weights), adapt=adapt,
+                                   adapt_pixel_step=step)
+        src = ADAPT_DRIVER.replace("@HEADER@", os.path.basename(model)).replace("@NS@", tag)
+        exe = _compile(src, self.workdir, f"{tag}_adapt",
+                       ["-DTINYMIND_ENABLE_QUANTIZATION=1", "-DTINYMIND_ENABLE_FLOAT=0", "-DTINYMIND_ENABLE_STD=0"])
+        return exe, gen
+
+    def run_adapt(self, exe, calibration, stream, shift):
+        frames = list(calibration) + list(stream)
+        stdin = f"{len(calibration)} {shift}\n" + "".join(
+            "\n".join(str(v) for v in q.reshape(-1).tolist()) + "\n" for q in frames)
+        out = subprocess.run([exe], input=stdin, capture_output=True, text=True, check=True).stdout
+        rows = {}
+        for line in out.splitlines():
+            head, *vals = line.split()
+            rows.setdefault(head, []).append([int(v) for v in vals])
+        return {k: np.array(v) for k, v in rows.items()}
+
+    def chain(self, per_channel, tag):
+        torch.manual_seed(3)
+        path = export_and_quantize(ChainNet(False), CHAIN_INPUT_SHAPE, self.workdir, "QDQ", per_channel, tag)
+        layers = ti.parse_onnx_model(path)
+        adapt = [l.name for l in layers if l.op_type in ("Conv", "DepthwiseConv")]
+        self.assertEqual(len(adapt), 3)
+        return layers, adapt
+
+    @staticmethod
+    def gaussian_frames(layer, n, seed, gain=1.0, offset=0.0):
+        """Frames of 0.5 sigma noise, and the same frames as x' = gain x + offset,
+        on the model's input grid."""
+        rng = np.random.default_rng(seed)
+        s, zp = layer.input_scale, layer.input_zp
+        clean, drift = [], []
+        for _ in range(n):
+            x = 0.5 * rng.standard_normal(CHAIN_INPUT_SHAPE)
+            for target, v in ((clean, x), (drift, gain * x + offset)):
+                q = np.clip(np.rint(v / s) + zp, -128, 127).astype(np.int64)
+                target.append(np.transpose(q, (0, 2, 3, 1)))
+        return clean, drift
+
+    def test_forward_and_calibrate_are_unchanged(self):
+        for per_channel in (True, False):
+            with self.subTest(per_channel=per_channel):
+                layers, adapt = self.chain(per_channel, f"adp_same_{int(per_channel)}")
+                exe, gen = self.build(layers, f"adp_same_{int(per_channel)}", adapt)
+                self.assertEqual(gen.adapted, sorted(i for i, l in enumerate(layers) if l.name in adapt))
+                plain, _ = compile_model(layers, self.workdir, f"adp_plain_{int(per_channel)}")
+                frames = nhwc_inputs(CHAIN_INPUT_SHAPE, layers[0], n=6, seed=13)
+                rows = self.run_adapt(exe, frames, frames, 5)
+                want = run_exes([plain], frames)[0]
+                np.testing.assert_array_equal(rows["cal"], want)
+                np.testing.assert_array_equal(rows["fwd"], want)
+                np.testing.assert_array_equal(rows["plain"], want)
+
+    def test_unshifted_frame_is_unchanged(self):
+        """Targets from one frame, then that frame adapted with momentum 1:
+        the running statistics equal the targets, so a = 1, the bias moves by
+        nothing, and forwardAdapted() is forward()."""
+        for per_channel in (True, False):
+            with self.subTest(per_channel=per_channel):
+                layers, adapt = self.chain(per_channel, f"adp_id_{int(per_channel)}")
+                for step in (1, 2):
+                    exe, _ = self.build(layers, f"adp_id_{int(per_channel)}_{step}", adapt, step)
+                    for frame in nhwc_inputs(CHAIN_INPUT_SHAPE, layers[0], n=4, seed=17):
+                        rows = self.run_adapt(exe, [frame], [frame], 0)
+                        np.testing.assert_array_equal(rows["adapted"], rows["plain"])
+
+    def test_drift_is_recalibrated(self):
+        """Calibrated on 48 clean frames; then 150 frames under a gain of 0.6
+        and an offset of 0.25 on the input, adapted with momentum 2^-3. Over
+        the last 50, the adapted model's logits stay far closer to the clean
+        frames' logits than the shipped model's do."""
+        for per_channel in (True, False):
+            with self.subTest(per_channel=per_channel):
+                layers, adapt = self.chain(per_channel, f"adp_drift_{int(per_channel)}")
+                exe, _ = self.build(layers, f"adp_drift_{int(per_channel)}", adapt, 1)
+                calibration, _ = self.gaussian_frames(layers[0], 48, 21)
+                clean, drift = self.gaussian_frames(layers[0], 150, 22, gain=0.6, offset=0.25)
+                want = self.run_adapt(exe, [], clean, 3)["plain"]
+                rows = self.run_adapt(exe, calibration, drift, 3)
+                shipped = float(np.abs(rows["plain"][100:] - want[100:]).mean())
+                adapted = float(np.abs(rows["adapted"][100:] - want[100:]).mean())
+                print(f"\n  drift per_channel={per_channel!s:5s}: mean |logit error| shipped {shipped:.2f}, "
+                      f"adapted {adapted:.2f}")
+                self.assertGreater(shipped, 2.0)
+                self.assertLess(adapted, 0.5 * shipped)
+
+    def test_refusals(self):
+        layers, adapt = self.chain(True, "adp_ref")
+        out = os.path.join(self.workdir, "adp_ref_model.hpp")
+        dense = next(l.name for l in layers if l.op_type == "Dense")
+        with self.assertRaisesRegex(ValueError, "only convolutions and depthwise convolutions adapt"):
+            cg.emit_model_header(out, "r", layers, "w.hpp", adapt=[dense])
+        with self.assertRaisesRegex(ValueError, "no layer named"):
+            cg.emit_model_header(out, "r", layers, "w.hpp", adapt=["nope"])
+        with self.assertRaisesRegex(ValueError, "names no layer"):
+            cg.emit_model_header(out, "r", layers, "w.hpp", adapt=[])
+        with self.assertRaisesRegex(ValueError, "excludes activation_bits=16"):
+            cg.emit_model_header(out, "r", layers, "w.hpp", adapt=adapt, weights_blob=True)
+        with self.assertRaisesRegex(ValueError, "at least two sampled output pixels"):
+            cg.emit_model_header(out, "r", layers, "w.hpp", adapt=adapt, adapt_pixel_step=1000)
+        with self.assertRaisesRegex(ValueError, "at least 1"):
+            cg.emit_model_header(out, "r", layers, "w.hpp", adapt=adapt, adapt_pixel_step=0)
+
+
 if __name__ == "__main__":
     unittest.main()

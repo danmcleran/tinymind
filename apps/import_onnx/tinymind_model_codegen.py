@@ -948,6 +948,7 @@ class GeneratedModel:
     stream: Optional["StreamPlan"] = None   # set for a streaming model
     train: Optional["TrainPlan"] = None     # set for a trainable model
     stateful: bool = False   # forward() takes a ModelState (an SVDF model)
+    adapted: list = field(default_factory=list)   # indices of the layers forwardAdapted() adapts
 
 
 # ----------------------------------------------------------------------------
@@ -2347,13 +2348,116 @@ def _emit_backward(p: list, layers, sizes: dict, train: TrainPlan, ptr) -> None:
     p.append("    }\n")
 
 
+# Test-time adaptation (cpp/qtta.hpp): forwardAdapted() runs chosen layers on
+# recalibrated requantizers and biases.
+
+def plan_adaptation(layers, adapt) -> list:
+    """Check an adapt= list of layer names (as in the records, or sanitized)
+    and return the adapted layers' indices in model order. Only int8
+    convolutions (1x1 ones included) and depthwise convolutions adapt: the
+    layers whose folded BatchNorm the recalibration stands in for."""
+    if not adapt:
+        raise ValueError("adapt names no layer")
+    by_name = {}
+    for i, layer in enumerate(layers):
+        by_name[layer.name] = i
+        by_name[ti.sanitize(layer.name)] = i
+    chosen = set()
+    for name in adapt:
+        if name not in by_name:
+            raise ValueError(f"adapt: no layer named {name}")
+        i = by_name[name]
+        layer = layers[i]
+        if layer.op_type not in ("Conv", "DepthwiseConv") or _is_general_conv(layer):
+            raise ValueError(f"{layer.name}: only convolutions and depthwise convolutions adapt, not "
+                             f"{layer.op_type}" + (" with dilation or groups" if _is_general_conv(layer) else ""))
+        chosen.add(i)
+    return sorted(chosen)
+
+
+def _emit_adaptation(p: list, layers, adapted: list, chunks: list, step: int, act: str, out_param: str,
+                     unused_arena: bool) -> None:
+    """ModelCalibration, ModelAdaptationTargets, ModelAdaptation, calibrate(),
+    initAdaptation() and forwardAdapted()."""
+    names = [ti.sanitize(layers[i].name) for i in adapted]
+    calibrated = list(chunks)
+    adapted_chunks = list(chunks)
+    for i, nm in zip(adapted, names):
+        call = f"        model_detail::{nm}_layer.forward("
+        lines = chunks[i].splitlines(keepends=True)
+        hits = [j for j, line in enumerate(lines) if line.startswith(call)]
+        if len(hits) != 1:
+            raise AssertionError(f"{layers[i].name}: no single forward() call to adapt")
+        line = lines[hits[0]]
+        args = line[len(call):].rstrip().rstrip(";")[:-1]
+        src = args.split(",")[0].strip()
+        calibrated[i] = "".join(lines[:hits[0]] + [f"        calib.{nm}.observe(model_detail::{nm}_layer, {src});\n",
+                                                    line] + lines[hits[0] + 1:])
+        adapted_chunks[i] = "".join(
+            lines[:hits[0]]
+            + [f"        {{\n"
+               f"            model_detail::{nm}_type {nm}_adapted = model_detail::{nm}_layer;\n"
+               f"            adapt.{nm}.observe({nm}_adapted, {src});\n"
+               f"            adapt.{nm}.update();\n"
+               f"            {nm}_adapted.requantizers = adapt.{nm}.requantizers;\n"
+               f"            {nm}_adapted.biases = adapt.{nm}.biases;\n"
+               f"            {nm}_adapted.forward({args});\n"
+               f"        }}\n"]
+            + lines[hits[0] + 1:])
+
+    def members(kind: str) -> str:
+        return "".join(f"        tinymind::{kind}<model_detail::{nm}_type, kModelAdaptPixelStep> {nm};\n"
+                       for nm in names)
+
+    p.append("\n    // Test-time adaptation (cpp/qtta.hpp). calibrate() runs the model on clean\n"
+             "    // frames while measuring the adapted layers' per-channel accumulator\n"
+             "    // statistics; calibrationTargets() copies them out. initAdaptation() starts\n"
+             "    // a ModelAdaptation (in RAM) from such targets, and forwardAdapted() then\n"
+             "    // runs the model with each adapted layer recalibrated toward them: every\n"
+             "    // call folds the frame into running statistics (EMA momentum\n"
+             "    // 2^-momentumShift) and updates the layer's requantizers and biases before\n"
+             "    // it runs. forward() still runs the model as shipped.\n")
+    p.append(f"    constexpr std::size_t kModelAdaptPixelStep  = {step};\n")
+    p.append(f"    constexpr std::size_t kModelAdaptedLayers   = {len(adapted)};\n\n")
+    p.append("    struct ModelAdaptationTargets\n    {\n"
+             + "".join(f"        tinymind::QTTATargets<tinymind::detail::TTALayer<model_detail::{nm}_type>::Channels> "
+                       f"{nm};\n" for nm in names)
+             + "    };\n\n")
+    p.append("    struct ModelCalibration\n    {\n" + members("QTTACalibrator") + "    };\n\n")
+    p.append("    struct ModelAdaptation\n    {\n" + members("QTTAAdapter") + "    };\n\n")
+    p.append("    /** Forget every frame calibrate() has seen. */\n"
+             "    inline void resetCalibration(ModelCalibration& calib)\n    {\n"
+             + "".join(f"        calib.{nm}.reset();\n" for nm in names) + "    }\n\n")
+    p.append("    /** forward() on a clean frame, adding it to the adapted layers' targets. */\n"
+             f"    inline void calibrate(ModelCalibration& calib, const {act}* input, {out_param}, {act}* arena)\n"
+             "    {\n" + ("        (void)arena;\n" if unused_arena else "") + "".join(calibrated) + "    }\n\n")
+    p.append("    /** The targets measured over every frame calibrate() has seen. */\n"
+             "    inline void calibrationTargets(const ModelCalibration& calib, ModelAdaptationTargets& targets)\n"
+             "    {\n" + "".join(f"        targets.{nm} = calib.{nm}.targets;\n" for nm in names) + "    }\n\n")
+    p.append("    /**\n"
+             "     * Start adapting from the shipped parameters, with the running statistics at\n"
+             "     * targets, which must outlive adapt.\n"
+             "     */\n"
+             "    inline void initAdaptation(ModelAdaptation& adapt, const ModelAdaptationTargets& targets,\n"
+             "                               uint32_t momentumShift)\n    {\n"
+             + "".join(f"        adapt.{nm}.init(model_detail::{nm}_layer, targets.{nm}, momentumShift);\n"
+                       for nm in names) + "    }\n\n")
+    p.append("    /** Back to the shipped parameters, the running statistics back to the targets. */\n"
+             "    inline void resetAdaptation(ModelAdaptation& adapt)\n    {\n"
+             + "".join(f"        adapt.{nm}.reset();\n" for nm in names) + "    }\n\n")
+    p.append("    /** forward(), adapting the adapted layers to this frame first. */\n"
+             f"    inline void forwardAdapted(ModelAdaptation& adapt, const {act}* input, {out_param}, {act}* arena)\n"
+             "    {\n" + ("        (void)arena;\n" if unused_arena else "") + "".join(adapted_chunks) + "    }\n")
+
+
 def emit_model_header(path: str, namespace: str, layers, weights_header: str,
                       alignment: int = 4, in_place: bool = True, int4_dense: bool = False,
                       nested_namespace: Optional[str] = None, activation_bits: int = 8,
                       int4_conv: bool = False, generator: str = "tinymind_import_onnx",
                       streaming: bool = False, palette_bits: Optional[int] = None,
                       palette_per_channel: bool = True, weights_blob: bool = False,
-                      trainable: Optional[dict] = None, train_value_type: str = "float") -> GeneratedModel:
+                      trainable: Optional[dict] = None, train_value_type: str = "float",
+                      adapt: Optional[list] = None, adapt_pixel_step: int = 1) -> GeneratedModel:
     """Write model.hpp for parsed records whose constants weights_header
     (written by emit_weights_header with the same namespace) holds.
 
@@ -2387,6 +2491,15 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
     or "qI.F" for a signed QValue of 16 or 32 bits (e.g. "q12.20"), which
     needs no floating point on the target at all. The tensors backward() reads stay live in the arena after
     forward(), so the arena grows. Int8 activations and weights only.
+    adapt: names of convolution and depthwise layers to adapt at test time
+    (cpp/qtta.hpp; see plan_adaptation()). model.hpp then also has
+    calibrate(), which runs the model on clean frames while measuring those
+    layers' per-channel accumulator statistics, initAdaptation(), and
+    forwardAdapted(), which runs the model with each adapted layer
+    recalibrated toward those statistics; forward() is unchanged. An adapted
+    per-tensor convolution runs as its per-channel form (the same arithmetic,
+    one requantizer per channel). adapt_pixel_step: the statistics read every
+    adapt_pixel_step-th output pixel. Int8 activations and weights only.
     nested_namespace: put the model inside namespace::nested_namespace, so
     several generated variants can share one weights header.
     activation_bits: 16 runs the model with int16 activations and its int8
@@ -2467,6 +2580,14 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
         train_format(train_value_type)
         train = plan_training(layers, trainable)
     stateful = [l for l in layers if l.op_type == "SVDF"]
+    adapted = []
+    if adapt is not None:
+        if (wide or int4_dense or int4_conv or palette_bits is not None or streaming or weights_blob
+                or trainable is not None or detection or stateful):
+            raise ValueError("adapt covers int8 activations and weights; it excludes activation_bits=16, "
+                             "int4_dense, int4_conv, palette_bits, streaming, weights_blob, trainable, "
+                             "detection and an SVDF")
+        adapted = plan_adaptation(layers, adapt)
     if stateful and (wide or streaming or trainable is not None or detection):
         raise ValueError(f"{stateful[0].name}: an SVDF keeps a state between calls; it takes int8 activations "
                          "and excludes activation_bits=16, streaming, trainable and detection")
@@ -2507,6 +2628,13 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
     check_plan(plan)
     if train is not None:
         plan_deltas(layers, sizes, train)
+    if adapt_pixel_step < 1:
+        raise ValueError("adapt_pixel_step must be at least 1")
+    for i in adapted:
+        pixels = sizes[i] // layers[i].geometry["NumFilters"]
+        if (pixels + adapt_pixel_step - 1) // adapt_pixel_step < 2:
+            raise ValueError(f"{layers[i].name}: adaptation needs at least two sampled output pixels "
+                             f"({pixels} pixels, adapt_pixel_step {adapt_pixel_step}); one has no variance")
 
     last = len(layers) - 1
     out_layer = layers[last]
@@ -2566,6 +2694,8 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
         if train_format(train_value_type) is not None:
             includes.append("qformat.hpp")
         includes.append("qtrain.hpp")
+    if adapted:
+        includes.append("qtta.hpp")
 
     p: list[str] = []
     p.append(ti.copyright_block(f"{generator} (model code generation)"))
@@ -2869,7 +2999,7 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
                 g = dict(g, NumFilters=g["NumOutputs"])
             else:
                 dims = f"{g['InputHeight']}, {g['InputWidth']}, {g['InputChannels']}, {g['NumFilters']}"
-            if layer.per_channel:
+            if layer.per_channel or i in adapted:
                 rq_array(g["NumFilters"])
                 p.append(f"        typedef tinymind::QPointwiseConv2DPerChannel<int8_t, int8_t, int32_t, int8_t, {dims}> "
                          f"{nm}_type;\n")
@@ -2890,7 +3020,7 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
             else:
                 dims = f"1, 1, {g['NumInputs']}, 1, 1, 1, 1, {g['NumOutputs']}"
                 filters = g["NumOutputs"]
-            if layer.per_channel:
+            if layer.per_channel or i in adapted:
                 rq_array(filters)
                 p.append(f"        typedef tinymind::QConv2DPerChannel<int8_t, int8_t, int32_t, int8_t, {dims}> {nm}_type;\n")
                 p.append(f"        constexpr {nm}_type {nm}_layer = {{{k}_Weights, {bias}, {layer.input_zp}, "
@@ -3224,6 +3354,8 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
         if train is not None:
             p.append("\n")
             _emit_backward(p, layers, sizes, train, ptr)
+        if adapted:
+            _emit_adaptation(p, layers, adapted, chunks, adapt_pixel_step, act, out_param, unused_arena)
     else:
         hk, fk, ok = (stream.history.get(-1, 0), stream.frame_size[-1], stream.state_offset.get(-1, 0))
         p.append("    /**\n"
@@ -3278,7 +3410,7 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
                           weight_bytes=weight_bytes,
                           int4_layers=[int4_records[i] for i in sorted(int4_records)],
                           palette_layers=palette_records, stream=stream, blob=blob,
-                          stateful=bool(stateful))
+                          stateful=bool(stateful), adapted=adapted)
 
 
 def import_onnx_model_with_code(model_path: str, weights_path: str, model_header_path: str,
@@ -3287,7 +3419,8 @@ def import_onnx_model_with_code(model_path: str, weights_path: str, model_header
                                 activation_bits: int = 8, int4_conv: bool = False,
                                 streaming: bool = False, palette_bits: Optional[int] = None,
                                 palette_per_channel: bool = True, weights_blob: bool = False,
-                                trainable: Optional[dict] = None, train_value_type: str = "float"):
+                                trainable: Optional[dict] = None, train_value_type: str = "float",
+                                adapt: Optional[list] = None, adapt_pixel_step: int = 1):
     """Parse an ONNX model and write both the weights header and model.hpp.
     Returns (layers, GeneratedModel). streaming: write step() instead of
     forward() (see plan_stream). weights_blob: model.hpp binds its trained
@@ -3299,5 +3432,6 @@ def import_onnx_model_with_code(model_path: str, weights_path: str, model_header
                                   activation_bits=activation_bits, int4_conv=int4_conv, streaming=streaming,
                                   palette_bits=palette_bits, palette_per_channel=palette_per_channel,
                                   weights_blob=weights_blob, trainable=trainable,
-                                  train_value_type=train_value_type)
+                                  train_value_type=train_value_type, adapt=adapt,
+                                  adapt_pixel_step=adapt_pixel_step)
     return layers, generated
