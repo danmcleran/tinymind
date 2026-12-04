@@ -1188,6 +1188,51 @@ class ExhaustiveOps(unittest.TestCase):
                 cases += 1
         self.assertEqual(cases, 20)
 
+    def test_leaky_relu_double_rescales(self):
+        """TFLM computes LEAKY_RELU's two multipliers in double from the
+        float32 scales and alpha (tflite-micro #3274; before it, in float32).
+        The two differ in an output only for an occasional scale pair, so
+        pairs where they do, on the identity side and on the alpha side, are
+        searched for, written into the model's quantization parameters, and
+        TFLM's output for every int8 input must equal the importer's table
+        and not the float32 one."""
+        import struct
+        f = np.float32
+        qm = tt.quantize_multiplier_tflite
+        q = np.arange(-128, 128, dtype=np.int8).reshape(1, 256)
+        for alpha, seed in ((-0.4, 60), (0.2, 61)):
+            blob = bytearray(self.single_op(lambda x: tf.keras.layers.Lambda(
+                lambda t: tf.nn.leaky_relu(t, alpha=alpha))(x), (256,), 1.0, seed))
+            m = fb.read_tflite(bytes(blob))
+            offsets = []
+            for idx in (m.inputs[0], m.outputs[0]):
+                pattern = struct.pack("<f", m.tensors[idx].scales[0])
+                self.assertEqual(blob.count(pattern), 1)
+                offsets.append(blob.index(pattern))
+            zi, zo = (int(m.tensors[i].zero_points[0]) for i in (m.inputs[0], m.outputs[0]))
+            a = f(m.operators[0].options["alpha"])
+            rng = np.random.default_rng(seed)
+            found = {}
+            for _ in range(200000):
+                si = f(10 ** rng.uniform(-3, 0))
+                so = f(si * f(10 ** rng.uniform(-0.5, 0.3)))
+                single = tt.leaky_relu_table(zi, zo, qm(float(f(f(si * a) / so))), qm(float(f(si / so))))
+                double = tt.leaky_relu_table(zi, zo, qm(float(si) * float(a) / float(so)), qm(float(si) / float(so)))
+                for side, ks in (("identity", range(zi + 128, 256)), ("alpha", range(0, zi + 128))):
+                    if side not in found and any(single[k] != double[k] for k in ks):
+                        found[side] = (si, so, single, double)
+                if len(found) == 2:
+                    break
+            self.assertEqual(sorted(found), ["alpha", "identity"], alpha)
+            for side, (si, so, single, double) in found.items():
+                blob[offsets[0]:offsets[0] + 4] = struct.pack("<f", float(si))
+                blob[offsets[1]:offsets[1] + 4] = struct.pack("<f", float(so))
+                layers = tt.parse_tflite_model(bytes(blob))
+                self.assertEqual(layers[0].lut, double)
+                want = tflm_run(bytes(blob), q).reshape(-1).astype(int).tolist()
+                self.assertEqual(want, double, (alpha, side, float(si), float(so)))
+                self.assertNotEqual(want, single, (alpha, side))
+
     def test_gelu_table(self):
         """GELU, exact and approximate, for every int8 input against
         TensorFlow Lite's reference kernel (TFLM has no GELU kernel): at the
@@ -1459,6 +1504,55 @@ class EndToEnd(unittest.TestCase):
             exe, _, _ = build_model(blob, d, "layoutblob", weights_blob=True)
             got = run_exe(exe, qs)
         np.testing.assert_array_equal(got, want)
+
+    @unittest.skipUnless(HAVE_TF_KERAS, "needs tf_keras")
+    def test_lstm_double_rescales(self):
+        """TFLM computes each gate's input and recurrent rescale from the
+        float32 scales' product in double (tflite-micro #3274; before it the
+        product was float32). Every multiplier differs between the two by a
+        few units in 2^31, which changes an output only rarely, so an LSTM
+        whose whole output sequence is the model's output is built twice,
+        with the importer's multipliers and with the float32 ones, and run on
+        10,000 inputs; on every input where the two builds differ, TFLM's
+        output must equal the importer's."""
+        K = tf_keras
+        x = K.Input((20, 8), batch_size=1)
+        blob = convert(K.Model(x, K.layers.LSTM(32, return_sequences=True)(x)), seed=31)
+        m = fb.read_tflite(blob)
+        op = next(o for o in m.operators if o.op == "UNIDIRECTIONAL_SEQUENCE_LSTM")
+        s_x, s_h = (float(m.tensors[op.inputs[k]].scales[0]) for k in (0, 18))
+        f = np.float32
+
+        def rescales(dbl):
+            im, ish, rm, rsh = [], [], [], []
+            for g in range(4):
+                for t, mults, shifts, s in ((op.inputs[1 + g], im, ish, s_x), (op.inputs[5 + g], rm, rsh, s_h)):
+                    w = float(m.tensors[t].scales[0])
+                    real = s * w / 2.0 ** -12 if dbl else float(f(s) * f(w)) / 2.0 ** -12
+                    q, e = tt.quantize_multiplier_tflite(real)
+                    mults.append(q)
+                    shifts.append(-e)
+            return im, ish, rm, rsh
+
+        def float32_rescales(layers):
+            g = next(l for l in layers if l.op_type == "LSTMSequence").geometry
+            g["InputMultipliers"], g["InputShifts"], g["RecurrentMultipliers"], g["RecurrentShifts"] = rescales(False)
+
+        g = next(l for l in tt.parse_tflite_model(blob) if l.op_type == "LSTMSequence").geometry
+        self.assertEqual((g["InputMultipliers"], g["InputShifts"], g["RecurrentMultipliers"], g["RecurrentShifts"]),
+                         rescales(True))
+        self.assertNotEqual(rescales(True), rescales(False))
+        qs = random_inputs(blob, 10000, 31)
+        with tempfile.TemporaryDirectory() as d:
+            exe, _, _ = build_model(blob, d, "lstmdbl")
+            got = run_exe(exe, qs)
+            exe, _, _ = build_model(blob, d, "lstmf32", edit=float32_rescales)
+            old = run_exe(exe, qs)
+        rows = np.nonzero((got != old).any(axis=1))[0]
+        self.assertGreater(len(rows), 0, "the float32 rescales change no output; the test proves nothing")
+        want = tflm_int8_outputs(blob, [qs[i] for i in rows], False)
+        np.testing.assert_array_equal(got[rows], want)
+        self.assertFalse((old[rows] == want).all(), "TFLM agrees with the float32 rescales too")
 
     @unittest.skipUnless(HAVE_TF_KERAS, "needs tf_keras")
     def test_sequence_lstm(self):
