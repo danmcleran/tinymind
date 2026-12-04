@@ -2463,6 +2463,86 @@ class Training(unittest.TestCase):
                 tt.main([model, "--namespace", "digits", "--out-dir", d, "--train", f"{conv}=all"])
 
 
+ADAPT_CLI_DRIVER = r"""
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include "model.hpp"
+
+static int8_t input[digits::kModelInputSize];
+static int8_t plain[digits::kModelOutputSize];
+static int8_t adapted[digits::kModelOutputSize];
+alignas(digits::kModelArenaAlignment) static int8_t arena[digits::kModelArenaSize];
+static digits::ModelCalibration calib;
+static digits::ModelAdaptationTargets targets;
+static digits::ModelAdaptation adapt;
+
+// Eight pseudo-random frames. Each is calibrated on alone, then adapted
+// against itself with momentum 1, so a = 1 and no bias moves: the adapted
+// outputs must equal forward()'s, as must calibrate()'s. Prints the number
+// of frames for which all three agree.
+int main()
+{
+    uint32_t state = 12345u;
+    int agree = 0;
+    for (int f = 0; f < 8; ++f)
+    {
+        for (std::size_t i = 0; i < digits::kModelInputSize; ++i)
+        {
+            state = state * 1664525u + 1013904223u;
+            input[i] = static_cast<int8_t>(static_cast<int>(state >> 24) - 128);
+        }
+        digits::resetCalibration(calib);
+        digits::calibrate(calib, input, adapted, arena);
+        digits::forward(input, plain, arena);
+        bool same = std::memcmp(adapted, plain, sizeof(plain)) == 0;
+        digits::calibrationTargets(calib, targets);
+        digits::initAdaptation(adapt, targets, 0u);
+        digits::forwardAdapted(adapt, input, adapted, arena);
+        same = same && std::memcmp(adapted, plain, sizeof(plain)) == 0;
+        agree += same ? 1 : 0;
+    }
+    std::printf("%d\n", agree);
+    return 0;
+}
+"""
+
+
+@unittest.skipIf(GXX is None, "needs g++")
+class Adaptation(unittest.TestCase):
+    """--adapt on the command line: the committed digits model with its three
+    convolutions and its depthwise layer adapted. calibrate() and an
+    adaptation of a frame against its own statistics must both leave the
+    outputs exactly as forward() computes them. (apps/import_onnx tests the
+    adaptation itself on a drifting input.)"""
+
+    def test_command_line(self):
+        model = os.path.join(REPO, "examples", "tflite_digits_int8", "models", "digits_int8.tflite")
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(tt.main([model, "--namespace", "digits", "--out-dir", d,
+                                      "--adapt", "conv0,dwconv1", "--adapt", "conv2", "--adapt", "conv5",
+                                      "--adapt-pixel-step", "2"]), 0)
+            with open(os.path.join(d, "model.hpp")) as f:
+                text = f.read()
+            self.assertIn("inline void forwardAdapted(", text)
+            self.assertIn("constexpr std::size_t kModelAdaptedLayers   = 4;", text)
+            self.assertIn("constexpr std::size_t kModelAdaptPixelStep  = 2;", text)
+            src = os.path.join(d, "adapt.cpp")
+            with open(src, "w") as f:
+                f.write(ADAPT_CLI_DRIVER)
+            exe = os.path.join(d, "adapt")
+            subprocess.run([GXX, "-std=c++14", "-O1", "-Wall", "-Wextra", "-Werror", "-Wpedantic",
+                            "-DTINYMIND_ENABLE_QUANTIZATION=1",
+                            "-I", d, "-I", os.path.join(REPO, "cpp"), "-I", os.path.join(REPO, "cpp", "include"),
+                            src, "-o", exe], check=True)
+            agree = int(subprocess.run([exe], capture_output=True, text=True, check=True).stdout)
+            self.assertEqual(agree, 8)
+            with self.assertRaisesRegex(ValueError, "only convolutions and depthwise convolutions adapt"):
+                tt.main([model, "--namespace", "digits", "--out-dir", d, "--adapt", "fc7"])
+            with self.assertRaisesRegex(ValueError, "excludes"):
+                tt.main([model, "--namespace", "digits", "--out-dir", d, "--adapt", "conv0", "--streaming"])
+
+
 @unittest.skipUnless(HAVE_STACK, "needs tensorflow and tflite-micro")
 class Refusals(unittest.TestCase):
     """What the importer cannot run exactly is refused, never skipped."""

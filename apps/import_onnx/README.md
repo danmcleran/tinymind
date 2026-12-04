@@ -283,6 +283,27 @@ as are `activation_bits=16`, int4, palettes, `streaming`, `weights_blob`
 and detection models. Training listed channels still keeps the layer's whole
 weight tensor in RAM, since the layer reads it as one array.
 
+`adapt=[layer, ...]` adapts convolution and depthwise layers at test time
+(`cpp/qtta.hpp`, after FORGE, TMLR 2026): when the input drifts (a sensor's
+gain or offset, the lighting), each adapted layer's per-channel accumulator
+statistics are steered back to the ones measured on clean data by rewriting
+its requantizers and biases, with no gradients. The model then also has
+`calibrate(calib, input, output, arena)`, which runs `forward()` on a clean
+frame while adding it to a `ModelCalibration`; `calibrationTargets(calib,
+targets)`, which copies the measured `ModelAdaptationTargets` out;
+`initAdaptation(adapt, targets, momentumShift)`; and `forwardAdapted(adapt,
+input, output, arena)`, which folds each frame into the running statistics
+(EMA momentum 2^-momentumShift) and runs the model on the adapted
+parameters. `forward()` is unchanged. A `ModelAdaptation` holds, per
+adapted channel, a requantizer, a bias and two 64-bit statistics in RAM.
+`adapt_pixel_step` takes the statistics from every N-th output pixel, which
+costs about 1/N of an adapted layer's multiply-accumulates in a scalar pass.
+A per-tensor convolution that is adapted runs as its per-channel form, with
+the same arithmetic. Dense layers, dilated or grouped convolutions, layers
+with fewer than two sampled output pixels, and `activation_bits=16`, int4,
+palettes, `streaming`, `weights_blob`, training, detection and SVDF models
+are refused.
+
 ### Quantization-aware training for int4
 
 `tinymind_qat.py` (needs torch) trains a PyTorch model for the int4 options.
@@ -545,6 +566,16 @@ records:
   the model builds with `FLOAT=0` and `STD=0`; and q16.16, q2.30, q10.10 and
   a non-format are refused. Overflowing the bias step, shifting the softmax
   grid by a bit, halving the constants or truncating products fails it.
+
+Four cover `adapt` on the chain model, per channel and per tensor:
+`forward()` and `calibrate()` compute exactly what the model without
+`adapt` computes; a frame adapted against its own statistics with momentum
+1 comes out unchanged, at a pixel step of 1 and of 2; over a stream under an
+input gain of 0.6 and offset of 0.25, the adapted model's logits stay within
+0.79 steps of the clean frames' on average where the shipped model's are off
+by 3.55; and bad `adapt` lists and options are refused. Observing a layer's
+output instead of its input, leaving out the adapted biases or the update,
+or slowing the momentum fails them.
 
 Four cover `weights_blob`:
 

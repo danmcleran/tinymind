@@ -1843,7 +1843,8 @@ def import_tflite_model_with_code(model_path: str, weights_path: str, model_head
                                   nested_namespace: Optional[str] = None, streaming: bool = False,
                                   palette_bits: Optional[int] = None, palette_per_channel: bool = True,
                                   weights_blob: bool = False, trainable: Optional[dict] = None,
-                                  train_value_type: str = "float"):
+                                  train_value_type: str = "float", adapt: Optional[list] = None,
+                                  adapt_pixel_step: int = 1):
     """Parse a .tflite model and write weights.hpp and model.hpp. Returns
     (layers, GeneratedModel). int4_dense / int4_conv requantize those layers'
     weights to packed int4 as for an ONNX model (the result then no longer
@@ -1855,7 +1856,9 @@ def import_tflite_model_with_code(model_path: str, weights_path: str, model_head
     generator's plan_stream). weights_blob: model.hpp keeps no trained value
     and binds them from a weight blob (GeneratedModel.blob). trainable:
     layers to train on the device, with a generated backward() (see the code
-    generator's plan_training)."""
+    generator's plan_training). adapt: convolution and depthwise layers to
+    adapt at test time, with generated calibrate() and forwardAdapted() (see
+    the code generator's plan_adaptation)."""
     layers = import_tflite_model(model_path, weights_path, namespace)
     # A 16x8 model's records carry their int16 grids; generate them as such.
     bits = 16 if layers[0].activation_bits == 16 else 8
@@ -1865,7 +1868,8 @@ def import_tflite_model_with_code(model_path: str, weights_path: str, model_head
                                      int4_conv=int4_conv, nested_namespace=nested_namespace,
                                      generator=GENERATOR, streaming=streaming, palette_bits=palette_bits,
                                      palette_per_channel=palette_per_channel, weights_blob=weights_blob,
-                                     trainable=trainable, train_value_type=train_value_type)
+                                     trainable=trainable, train_value_type=train_value_type,
+                                     adapt=adapt, adapt_pixel_step=adapt_pixel_step)
     return layers, generated
 
 
@@ -1904,8 +1908,14 @@ def main(argv=None) -> int:
     ap.add_argument("--train-value-type", default="float", metavar="TYPE",
                     help="the type backward() computes deltas in: float (default), double, or qI.F, a signed "
                          "fixed-point QValue of 16 or 32 bits such as q12.20 (no floating point on the target)")
+    ap.add_argument("--adapt", action="append", default=None, metavar="LAYER[,LAYER...]",
+                    help="adapt these convolution or depthwise layers at test time (cpp/qtta.hpp): model.hpp "
+                         "then has calibrate(), initAdaptation() and forwardAdapted(). Repeatable")
+    ap.add_argument("--adapt-pixel-step", type=int, default=1, metavar="N",
+                    help="with --adapt, take the statistics from every N-th output pixel (default: 1)")
     args = ap.parse_args(argv)
     os.makedirs(args.out_dir, exist_ok=True)
+    adapt = [n for item in args.adapt for n in item.split(",") if n] if args.adapt else None
     trainable = cg.parse_train_args(args.train) if args.train else None
     palette_per_channel = not args.palette_per_tensor
     if args.blob_for is not None:
@@ -1922,7 +1932,7 @@ def main(argv=None) -> int:
         args.namespace, alignment=args.alignment, int4_dense=args.int4_dense, int4_conv=args.int4_conv,
         nested_namespace=args.nested_namespace, streaming=args.streaming, palette_bits=args.palette_bits,
         palette_per_channel=palette_per_channel, weights_blob=args.weights_blob, trainable=trainable,
-        train_value_type=args.train_value_type)
+        train_value_type=args.train_value_type, adapt=adapt, adapt_pixel_step=args.adapt_pixel_step)
     if gen.blob is not None:
         blob = cg.weights_blob(layers, args.palette_bits, palette_per_channel, model_version=args.model_version)
         with open(os.path.join(args.out_dir, args.blob), "wb") as f:

@@ -109,7 +109,7 @@ records, generated = generate_model(
   * The code generator's options pass through: `activation_bits=16` (16x8,
     its softmax included), `int4_dense` and `int4_conv`, `palette_bits`
     and `palette_per_channel`, `weights_blob`, `trainable` and
-    `train_value_type`, `alignment`, `in_place`, `nested_namespace`.
+    `train_value_type`, `adapt` and `adapt_pixel_step`, `alignment`, `in_place`, `nested_namespace`.
 
 ## Observers
 

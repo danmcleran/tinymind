@@ -98,8 +98,11 @@
  *     }
  *
  * attach() points the layer's requantizers and biases at the adapter's RAM
- * copies, so the layer object itself must be writable (a generated model's
- * layers are constexpr; build an adapted layer in RAM instead). Observe the
+ * copies, so the layer object itself must be writable. For a layer that is
+ * not (a generated model's layers are constexpr), init() takes the source
+ * parameters without touching the layer, and the caller runs a copy of the
+ * layer pointed at requantizers and biases; the code generators' adapt=
+ * option (--adapt in the TFLite importer) writes exactly that. Observe the
  * layers in forward order, each on the input it is about to receive: a
  * layer's statistics are those of its source parameters, so adapting it
  * changes only what the following layers see. reset() returns the layer to
@@ -384,6 +387,8 @@ namespace tinymind {
         static constexpr std::size_t Channels = Traits::Channels;
 
         static_assert(PixelStep > 0, "PixelStep must be > 0.");
+        static_assert((Traits::OutputPixels + PixelStep - 1) / PixelStep >= 2,
+                      "Adaptation needs at least two sampled output pixels: one has no variance.");
 
         QTTATargets<Channels> targets;
         uint32_t frames;
@@ -435,6 +440,8 @@ namespace tinymind {
         static constexpr uint64_t MaxScaleQ16 = static_cast<uint64_t>(8) << 16;
 
         static_assert(PixelStep > 0, "PixelStep must be > 0.");
+        static_assert((Traits::OutputPixels + PixelStep - 1) / PixelStep >= 2,
+                      "Adaptation needs at least two sampled output pixels: one has no variance.");
 
         RequantizerType requantizers[Channels]; // what the attached layer uses
         int32_t biases[Channels];
@@ -446,17 +453,25 @@ namespace tinymind {
         uint32_t momentum_shift;                // EMA momentum 2^-momentum_shift
 
         /**
-         * Takes the layer's current requantizers and biases as the source,
-         * points the layer at this adapter's copies, and resets. The adapter
-         * keeps pointers to the source arrays and to targets.
+         * Takes the layer's requantizers and biases as the source and
+         * resets, leaving the layer alone: for a layer that cannot be
+         * changed (a generated model's constexpr layers), run a copy whose
+         * requantizers and biases point at this adapter's. The adapter keeps
+         * pointers to the source arrays and to targets.
          */
-        void attach(Layer& layer, const QTTATargets<Channels>& clean, uint32_t momentumShift)
+        void init(const Layer& layer, const QTTATargets<Channels>& clean, uint32_t momentumShift)
         {
             source_requantizers = layer.requantizers;
             source_biases = layer.biases;
             targets = &clean;
             momentum_shift = (momentumShift > 30u) ? 30u : momentumShift;
             reset();
+        }
+
+        /** init(), then points the layer at this adapter's requantizers and biases. */
+        void attach(Layer& layer, const QTTATargets<Channels>& clean, uint32_t momentumShift)
+        {
+            init(layer, clean, momentumShift);
             layer.requantizers = requantizers;
             layer.biases = biases;
         }
