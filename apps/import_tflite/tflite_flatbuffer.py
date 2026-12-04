@@ -131,6 +131,8 @@ _OPTION_FIELDS = {
     "LEAKY_RELU": [(0, "alpha", "f", 0.0)],
     "REDUCE_MAX": [(0, "keep_dims", "?", False)],
     "ARG_MAX": [(0, "output_type", "b", 0)],
+    "RESIZE_BILINEAR": [(2, "align_corners", "?", False), (3, "half_pixel_centers", "?", False)],
+    "RESIZE_NEAREST_NEIGHBOR": [(0, "align_corners", "?", False), (1, "half_pixel_centers", "?", False)],
     "CONCATENATION": [(0, "axis", "i", 0), (1, "fused_activation_function", "b", 0)],
     "TRANSPOSE_CONV": [(0, "padding", "b", 0), (1, "stride_w", "i", 0), (2, "stride_h", "i", 0),
                        (3, "fused_activation_function", "b", 0)],

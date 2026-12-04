@@ -60,6 +60,9 @@ biases, batch 1):
     LEAKY_RELU          -> a 256-entry table of TFLM's results
     PRELU               -> QPRelu, a slope per channel, per element or one
     PAD / PADV2         -> QPad2D over H, W and the channels
+    RESIZE_NEAREST_NEIGHBOR -> QResizeNearest2D with TFLite's float32 index
+                           tables, computed on the host
+    RESIZE_BILINEAR     -> QResizeBilinear2D, TFLite's integer kernel
     REDUCE_MAX          -> QReduceMax over a contiguous run of axes
     ARG_MAX             -> QArgMax over one axis of at most 128 values, as the
                            model's output (int8 indices on scale 1, zero point 0)
@@ -543,6 +546,7 @@ _NAME_STEM = {"CONV_2D": "conv", "DEPTHWISE_CONV_2D": "dwconv", "FULLY_CONNECTED
               "HARD_SWISH": "hardswish", "TRANSPOSE_CONV": "tconv", "GELU": "gelu",
               "CUSTOM:TFLite_Detection_PostProcess": "detection", "SUB": "sub", "MAXIMUM": "max",
               "MINIMUM": "min", "LEAKY_RELU": "leakyrelu", "PRELU": "prelu", "PAD": "pad", "PADV2": "pad",
+              "RESIZE_NEAREST_NEIGHBOR": "resize", "RESIZE_BILINEAR": "resize",
               "REDUCE_MAX": "reducemax", "ARG_MAX": "argmax"}
 
 
@@ -1377,6 +1381,45 @@ def parse_tflite_model(model) -> list:
                 op_type="Pad", name=name, input_name=T[x].name, input_scale=s_in, input_zp=z_in,
                 output_scale=s_out, output_zp=z_out, output_name=T[y].name, geometry=geometry,
                 sources=[source(x, label)]))
+            continue
+
+        if op.op in ("RESIZE_NEAREST_NEIGHBOR", "RESIZE_BILINEAR"):
+            refuse_wide(label, op.op)
+            x, y = op.inputs[0], op.outputs[0]
+            s_in, z_in = qparams(x, label)
+            s_out, z_out = qparams(y, label)
+            if np.float32(s_in) != np.float32(s_out) or z_in != z_out:
+                raise ValueError(f"{label}: a resize that changes the grid is not supported")
+            shape, oshape = list(T[x].shape), list(T[y].shape)
+            if len(shape) != 4 or len(oshape) != 4 or shape[0] != 1 or oshape[0] != 1 or shape[3] != oshape[3]:
+                raise ValueError(f"{label}: resizing {shape} to {oshape} is not supported; only the H and W of "
+                                 "a [1, H, W, C] tensor")
+            ts = op.inputs[1]
+            if T[ts].data is not None and [int(v) for v in np.asarray(T[ts].data).reshape(-1)] != oshape[1:3]:
+                raise ValueError(f"{label}: the size tensor disagrees with the output shape {oshape}")
+            align = bool(op.options.get("align_corners", False))
+            half = bool(op.options.get("half_pixel_centers", False))
+            if op.op == "RESIZE_BILINEAR":
+                if align and half:
+                    raise ValueError(f"{label}: align_corners and half_pixel_centers cannot both be set "
+                                     "(TFLite Micro refuses it too)")
+                for i, o in ((shape[1], oshape[1]), (shape[2], oshape[2])):
+                    # TFLite does not clamp the lower tap; refuse the sizes
+                    # where it would read past the input.
+                    if align and o > 1:
+                        sc = ((1 << 10) * (i - 1) + (o - 1) // 2) // (o - 1)
+                    else:
+                        sc = ((1 << 10) * i + o // 2) // o
+                    last = (o - 1) * sc + ((sc // 2 - (1 << 9)) if half else 0)
+                    if int(np.trunc(last / (1 << 10))) > i - 1:
+                        raise ValueError(f"{label}: resizing {i} to {o} reads past the input in TFLite's kernel")
+            geometry = {"InputHeight": shape[1], "InputWidth": shape[2], "InputChannels": shape[3],
+                        "OutputHeight": oshape[1], "OutputWidth": oshape[2], "AlignCorners": align,
+                        "HalfPixelCenters": half}
+            add_record(op, ti.OnnxQuantizedLayer(
+                op_type="ResizeNearest" if op.op == "RESIZE_NEAREST_NEIGHBOR" else "ResizeBilinear",
+                name=name, input_name=T[x].name, input_scale=s_in, input_zp=z_in, output_scale=s_out,
+                output_zp=z_out, output_name=T[y].name, geometry=geometry, sources=[source(x, label)]))
             continue
 
         if op.op in ("REDUCE_MAX", "ARG_MAX"):

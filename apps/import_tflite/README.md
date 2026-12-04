@@ -161,6 +161,8 @@ apps/import_tflite/
 | `LEAKY_RELU` (any slope, negative included) | a 256-entry table of TFLM's results |
 | `PRELU` with an int8 slope per channel, per element or for the whole tensor | `QPRelu` |
 | `PAD`, `PADV2` (a constant pad value) over H, W and the channels | `QPad2D` with channel pads, filling with the zero point (or `PADV2`'s value) |
+| `RESIZE_NEAREST_NEIGHBOR` (any sizes; `align_corners`, `half_pixel_centers`) | `QResizeNearest2D` with index tables the importer computes in float32, as TFLM does: float32 rounds the scale below the exact quotient for some sizes (26 rows to 22 maps output row 11 to input row 12), so the tables reproduce TFLM's choice rather than the exact one |
+| `RESIZE_BILINEAR` (any sizes; `align_corners` or `half_pixel_centers`) | `QResizeBilinear2D`, TFLM's integer kernel (Q10 coordinates, the Q20 sum rounded half away from zero); a size for which that kernel reads past the input (for one input row, an output of 55, 58, 62 or some larger number of rows) is refused |
 | `REDUCE_MAX` over a contiguous run of axes (Keras' `GlobalMaxPooling2D`, or the channels) | `QReduceMax` |
 | `ARG_MAX` over one axis of at most 128 values, int32 or int64 indices (the model's output) | `QArgMax`, the lowest index among equal maxima; the indices are written to the int8 output, on the grid scale 1, zero point 0 |
 | `CONCATENATION` along the channel axis, or along an axis with only 1s before it (SSD's `[1, anchors, 4]` heads joined along the anchors); inputs on the output's grid, as TFLM requires | one `QConcatSlice` per input |
@@ -240,7 +242,7 @@ such, and `model.hpp` runs it on int16 activations, bit-exact with TFLM:
 
 The weights header holds the int64 (or int32) biases, and `model.hpp` takes
 `int16_t` input, output and arena. A 16x8 model's other operators are refused
-by name (`MUL`, `SUB`, `MAXIMUM`, `MINIMUM`, `LEAKY_RELU`, `PRELU`, `PAD`, `REDUCE_MAX`, `ARG_MAX`, `CONCATENATION`, `HARD_SWISH`, `GELU`, `TRANSPOSE_CONV`, `TFLite_Detection_PostProcess`, a broadcast
+by name (`MUL`, `SUB`, `MAXIMUM`, `MINIMUM`, `LEAKY_RELU`, `PRELU`, `PAD`, `RESIZE_NEAREST_NEIGHBOR`, `RESIZE_BILINEAR`, `REDUCE_MAX`, `ARG_MAX`, `CONCATENATION`, `HARD_SWISH`, `GELU`, `TRANSPOSE_CONV`, `TFLite_Detection_PostProcess`, a broadcast
 or constant `ADD`, a dilated or grouped convolution, a depth multiplier above
 1), as are a model that mixes int8 and int16 activations and the code
 generator's int8-only options (`int4_dense`, `int4_conv`, `palette_bits`,

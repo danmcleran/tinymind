@@ -453,6 +453,8 @@ def output_size(layer, sizes: dict) -> int:
         return math.prod(_pad_output_shape(g))
     if layer.op_type in ("ReduceMax", "ArgMax"):
         return g["Outer"] * g["Inner"]
+    if layer.op_type in RESIZE_OPS:
+        return g["OutputHeight"] * g["OutputWidth"] * g["InputChannels"]
     return sizes[layer.sources[0]]
 
 
@@ -465,6 +467,53 @@ def _pad_typedef(g: dict, nm: str) -> str:
     return (f"typedef tinymind::QPad2D<int8_t, {g['InputHeight']}, {g['InputWidth']}, {g['InputChannels']}, "
             f"{g['PadTop']}, {g['PadBottom']}, {g['PadLeft']}, {g['PadRight']}, {g['PadChannelFront']}, "
             f"{g['PadChannelBack']}> {nm}_type;")
+
+
+RESIZE_OPS = ("ResizeNearest", "ResizeBilinear")
+
+
+def _f32(v: float) -> float:
+    import struct
+    return struct.unpack("<f", struct.pack("<f", v))[0]
+
+
+def nearest_indices(in_size: int, out_size: int, align_corners: bool, half_pixel_centers: bool) -> list:
+    """TFLite's GetNearestNeighbor for every output coordinate, evaluated in
+    float32 as TFLite evaluates it. A float32 quotient or product rounded to
+    the nearest float32 is the double one rounded once more, which is exact
+    here: the double quotient of two small integers, and the product of two
+    float32 values, are rounded only once to float32."""
+    if align_corners and out_size > 1:
+        scale = _f32(_f32(in_size - 1) / _f32(out_size - 1))
+    else:
+        scale = _f32(_f32(in_size) / _f32(out_size))
+    offset = 0.5 if half_pixel_centers else 0.0
+    out = []
+    for x in range(out_size):
+        v = _f32(_f32(x + offset) * scale)
+        # TfLiteRound rounds half away from zero; v >= 0.
+        index = min(math.floor(v + 0.5) if align_corners else math.floor(v), in_size - 1)
+        out.append(max(0, index) if half_pixel_centers else index)
+    return out
+
+
+def _resize_decls(layer, nm: str) -> tuple:
+    """The layer's typedef and the declarations it needs (a nearest resize's
+    index tables), and its initializer, inside model_detail."""
+    g = layer.geometry
+    dims = (f"{g['InputHeight']}, {g['InputWidth']}, {g['InputChannels']}, {g['OutputHeight']}, "
+            f"{g['OutputWidth']}")
+    if layer.op_type == "ResizeBilinear":
+        flags = f"{'true' if g['AlignCorners'] else 'false'}, {'true' if g['HalfPixelCenters'] else 'false'}"
+        return f"typedef tinymind::QResizeBilinear2D<int8_t, {dims}, {flags}> {nm}_type;", "", "{}"
+    tables = []
+    for axis, (i, o) in (("rows", (g["InputHeight"], g["OutputHeight"])),
+                         ("columns", (g["InputWidth"], g["OutputWidth"]))):
+        idx = nearest_indices(i, o, g["AlignCorners"], g["HalfPixelCenters"])
+        tables.append(f"        constexpr uint16_t {nm}_{axis}[{o}] = {{\n            "
+                      + _rows(idx, 16, str) + "\n        };\n")
+    return (f"typedef tinymind::QResizeNearest2D<int8_t, {dims}> {nm}_type;", "".join(tables),
+            f"{{model_detail::{nm}_rows, model_detail::{nm}_columns}}")
 
 
 def _sub_typedef(g: dict, nm: str, n) -> str:
@@ -867,6 +916,8 @@ def _out_shape(layer, shapes: dict) -> tuple:
         return _pad_output_shape(g)
     if layer.op_type in ("ReduceMax", "ArgMax"):
         return (1, 1, g["Outer"] * g["Inner"])
+    if layer.op_type in RESIZE_OPS:
+        return (g["OutputHeight"], g["OutputWidth"], g["InputChannels"])
     return shapes[layer.sources[0]]
 
 
@@ -1513,6 +1564,12 @@ def _blob_layers(layers, palette_bits: Optional[int] = None, palette_per_channel
                 typedef = (f"typedef tinymind::QArgMax<int8_t, int8_t, {g['Outer']}, {g['Axis']}, {g['Inner']}> "
                            f"{nm}_type;")
             code = (f"        {{\n            const model_detail::{nm}_type layer = {{}};\n"
+                    f"            layer.forward(@SRC@, @DST@);\n        }}\n")
+        elif op in RESIZE_OPS:
+            typedef, decls, init = _resize_decls(layer, nm)
+            if decls:
+                typedef += "\n" + decls.rstrip("\n")
+            code = (f"        {{\n            const model_detail::{nm}_type layer = {init};\n"
                     f"            layer.forward(@SRC@, @DST@);\n        }}\n")
         elif op == "Concat":
             lines = []
@@ -2295,7 +2352,8 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
                     ("Mul", "qmul.hpp"), ("Concat", "qconcat.hpp"), ("Sub", "qadd.hpp"),
                     ("Maximum", "qminmax.hpp"), ("Minimum", "qminmax.hpp"), ("ReduceMax", "qminmax.hpp"),
                     ("ArgMax", "qminmax.hpp"), ("PRelu", "qprelu.hpp"), ("Pad", "qpad.hpp"),
-                    ("LeakyRelu", "qactivations.hpp")):
+                    ("LeakyRelu", "qactivations.hpp"), ("ResizeNearest", "qresize.hpp"),
+                    ("ResizeBilinear", "qresize.hpp")):
         if op in ops and hdr not in includes:
             includes.append(hdr)
     if any(l.op_type == "Dense" and l.per_channel for l in layers) and "qconv2d.hpp" not in includes:
@@ -2757,6 +2815,11 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
             p.append(f"        typedef tinymind::QReduceMax<int8_t, {g['Outer']}, {g['Reduce']}, {g['Inner']}> "
                      f"{nm}_type;\n")
             p.append(f"        constexpr {nm}_type {nm}_layer = {{}};\n")
+            body.append(f"        model_detail::{nm}_layer.forward({src}, {dst});\n")
+        elif layer.op_type in RESIZE_OPS:
+            typedef, decls, init = _resize_decls(layer, nm)
+            p.append(f"        {typedef}\n{decls}")
+            p.append(f"        constexpr {nm}_type {nm}_layer = {init};\n")
             body.append(f"        model_detail::{nm}_layer.forward({src}, {dst});\n")
         elif layer.op_type == "ArgMax":
             p.append(f"        typedef tinymind::QArgMax<int8_t, int8_t, {g['Outer']}, {g['Axis']}, {g['Inner']}> "
