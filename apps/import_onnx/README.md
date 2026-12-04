@@ -292,9 +292,13 @@ its requantizers and biases, with no gradients. The model then also has
 frame while adding it to a `ModelCalibration`; `calibrationTargets(calib,
 targets)`, which copies the measured `ModelAdaptationTargets` out;
 `initAdaptation(adapt, targets, momentumShift)`; and `forwardAdapted(adapt,
-input, output, arena)`, which folds each frame into the running statistics
-(EMA momentum 2^-momentumShift) and runs the model on the adapted
-parameters. `forward()` is unchanged. A `ModelAdaptation` holds, per
+input, output, arena, observe = true)`, which folds the frame into the
+running statistics (EMA momentum 2^-momentumShift per observed frame) and
+runs the model on the adapted parameters. With `observe` false the frame
+runs on the parameters as they are, at `forward()`'s cost, so a device can
+observe one frame in N; on the F411 observing costs a fixed pass, 122k
+cycles for the digits model at pixel step 4 (see
+`benchmarks/tier1_onboard`). `forward()` is unchanged. A `ModelAdaptation` holds, per
 adapted channel, a requantizer, a bias and two 64-bit statistics in RAM.
 `adapt_pixel_step` takes the statistics from every N-th output pixel, which
 costs about 1/N of an adapted layer's multiply-accumulates in a scalar pass.

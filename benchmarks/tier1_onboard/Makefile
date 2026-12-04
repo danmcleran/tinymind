@@ -1,10 +1,11 @@
 # The Tier 1 work (#295 to #300) on the board: cycles per call for the
-# generated digits model (int8, int4 dense layer, 16x8), a 256-sample log-mel
+# generated digits model (int8, int4 dense layer, 16x8, test-time
+# adaptation), a 256-sample log-mel
 # frame and its MFCCs, k-means and Gaussian anomaly scores, and one k-means
 # learning step. Shares the board support and the ST-LINK selection of
 # ../framework_comparison_f411. See README.md.
 #
-# One workload group per image (IMG=int8 | int4 | palette | blob | mnv3 | 16x8 | features | detect | train), so each
+# One workload group per image (IMG=int8 | int4 | palette | blob | mnv3 | 16x8 | tta | features | detect | train), so each
 # fits the L031K6's 32 KB of flash:
 #
 #   make IMG=int8                build build/<BOARD>/<LEVEL>/<IMG>.elf
@@ -47,6 +48,13 @@ else ifeq ($(IMG),mnv3)
   WORK = WORK_MNV3
 else ifeq ($(IMG),16x8)
   WORK = WORK_16X8
+else ifeq ($(IMG),tta)
+  WORK = WORK_TTA
+  # The L031K6's flash holds forwardAdapted() alone: no forward() (timed by
+  # IMG=int8) and no calibrate() (the targets come from the host).
+  ifeq ($(BOARD),l031)
+    WORK += -DTTA_BOARD_SMALL
+  endif
 else ifeq ($(IMG),features)
   WORK = WORK_FEATURES
 else ifeq ($(IMG),detect)
@@ -74,7 +82,7 @@ else ifeq ($(IMG),train)
     TRAIN_SUFFIX := _q$(TRAIN_SUFFIX)
   endif
 else
-  $(error IMG must be int8, int4, palette, blob, mnv3, 16x8, features, detect or train)
+  $(error IMG must be int8, int4, palette, blob, mnv3, 16x8, tta, features, detect or train)
 endif
 
 # DSP=1 (F411 only) turns on the Arm DSP backend (SMLAD dot products),
@@ -102,6 +110,8 @@ ifeq ($(BOARD)$(IMG),f411blob)
 else ifeq ($(BOARD)$(IMG),f411mnv3)
   LAYERS ?= 0
 else ifeq ($(BOARD)$(IMG),f411detect)
+  LAYERS ?= 0
+else ifeq ($(BOARD)$(IMG),f411tta)
   LAYERS ?= 0
 else ifeq ($(BOARD),f411)
   LAYERS ?= 1
@@ -176,7 +186,9 @@ run: $(B)/$(IMG).elf
 TRAIN_METHODS = head bias bias_head sparse last_two
 
 all-run:
-	@for img in int8 int4 palette blob mnv3 16x8 features detect; do $(MAKE) --no-print-directory IMG=$$img DSP=$(DSP) run || exit 1; done
+	@for img in int8 int4 palette blob mnv3 16x8 tta features detect; do \
+	  if [ "$(BOARD)$(LEVEL)$$img" = l031O3tta ]; then echo "IMG=tta: skipped on the L031 at -O3 (does not fit its flash); run LEVEL=O2"; continue; fi; \
+	  $(MAKE) --no-print-directory IMG=$$img DSP=$(DSP) run || exit 1; done
 ifeq ($(BOARD),l031)
 ifeq ($(LEVEL),O3)
 	@echo "IMG=train VALUE=float: skipped on the L031 at -O3 (no method fits its flash); run LEVEL=O2"

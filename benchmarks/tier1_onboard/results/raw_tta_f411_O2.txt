@@ -1,0 +1,10 @@
+img=tta board=f411 level=O2 dsp=0 compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
+size   29724	      0	   4848	  34572	   870c	build/f411/O2/tta.elf
+# begin bench
+work=digits_int8 med=492540 min=492540 max=492540 stack=588 match=1 
+work=digits_calibrate med=654008 min=653733 max=654254 stack=684 match=1 
+work=digits_adapted med=686738 min=686215 max=687277 stack=748 match=1 
+work=digits_adapted_unobserved med=494097 min=494097 max=494097 stack=748 match=1 
+adapt_ram=1344 targets_ram=640 calib_ram=672 
+stack_baseline=136 static_ram=4848 
+# end bench

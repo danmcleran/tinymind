@@ -7,6 +7,9 @@ Cycles per call, measured on two Cortex-M boards, for what #295 to #300 added:
   every weight layer on 3-bit palettized weights (`model_palette.hpp`), the int8 model bound at run time from
   its weight blob (`model_blob.hpp`, with the bind timed too), and int16
   activations with int8 weights, 16x8 (`model_int16x8.hpp`);
+* test-time adaptation of the same int8 model (`model_adapt.hpp`, `IMG=tta`, #355 and #356): its three
+  convolutions and its depthwise layer adapted by `cpp/qtta.hpp`, with `forward()`, `calibrate()` and
+  `forwardAdapted()` timed on frames under a simulated sensor drift;
 * a 256-sample log-mel frame with 32 bands (`QLogMelSpectrogram<256, 32>`, pre-emphasis 0.97) and its 13
   MFCCs (`QMfcc<32, 13>`), the configuration of `examples/vibration_anomaly`;
 * anomaly scores over 32 int8 features: `QKMeansAnomaly<32, 8>` (weighted, with a model the host trained with
@@ -27,7 +30,7 @@ Cycles per call, measured on two Cortex-M boards, for what #295 to #300 added:
   board code extends SysTick to a 32-bit cycle counter.
 * arm-none-eabi-gcc 13.2.1, `-std=c++14`, at `-O2` and `-O3`. The board support and the ST-LINK selection are
   shared with [`../framework_comparison_f411`](../framework_comparison_f411).
-* One workload group per image (`IMG=int8 | int4 | palette | blob | mnv3 | 16x8 | features | detect`), so that each fits the L031K6's flash (all but `mnv3`, which needs more than its 32 KB; the L031's `detect` image leaves out SSD MobileNet's shape).
+* One workload group per image (`IMG=int8 | int4 | palette | blob | mnv3 | 16x8 | tta | features | detect`), so that each fits the L031K6's flash (all but `mnv3`, which needs more than its 32 KB; the L031's `detect` image leaves out SSD MobileNet's shape, and its `tta` image fits at `-O2` only and leaves out `forward()` and `calibrate()`).
   On the F411 the model images also time each layer on its own (`LAYERS=1`, too big for the L031K6): the
   seven layer objects of the generated model, called in `forward()`'s order, each in its own `noinline`
   function, with the final output checked against `forward()`'s.
@@ -194,6 +197,40 @@ against 1.16 to 1.46 on the F411; with q12.20 deltas, 1.5 to 2.5 on the L031. Th
 through `int64_t`, a library call per weight on the Cortex-M4: head-only `backward()` took 626,760
 cycles at -O3 before it converted through `int32_t` (clamped at 2^30).
 
+### Test-time adaptation (`IMG=tta`)
+
+`model_adapt.hpp` is the int8 model with its three convolutions and its depthwise layer adapted, the
+statistics taken from every fourth output pixel (`adapt_pixel_step=4`). The image calibrates on the eight
+clean digits, starts adapting with momentum 2^-3, and runs three passes over the same digits under a drift
+of the sensor (each pixel intensity x read as 0.75 x + 0.1), observing every other frame; the outputs hash
+as the host's, and on the F411 the board's own calibration must also reproduce the host's targets exactly.
+The L031's flash holds `forwardAdapted()` alone, so its image takes the host's targets, and its
+`forward()` figure is the int8 image's. `LAYERS=0`, as for the blob image.
+
+| | F411 -O3 scalar | F411 -O3 DSP | F411 -O2 scalar | F411 -O2 DSP | L031 -O2 |
+|---|---:|---:|---:|---:|---:|
+| `forward()` | 440,221 | 165,651 | 492,540 | 190,049 | 788,671 |
+| `forwardAdapted()`, observing the frame | 560,572 | 287,965 | 686,738 | 381,738 | 1,163,952 |
+| `forwardAdapted()`, not observing | 438,990 | 164,494 | 494,097 | 189,181 | 790,783 |
+| `calibrate()` | 538,222 | 266,603 | 654,008 | 349,267 | |
+| observing / `forward()` | 1.27 | 1.74 | 1.39 | 2.01 | 1.48 |
+
+Observing a frame costs a fixed amount of work, with or without the DSP backend: a scalar pass that
+recomputes the four layers' accumulators at the sampled pixels, then the per-channel update. The pixel step
+sets its size (F411 -O3, observing minus not observing):
+
+| `adapt_pixel_step` | scalar | DSP |
+|---:|---:|---:|
+| 1 | 386,081 | 387,008 |
+| 2 | 214,433 | 214,535 |
+| 4 | 121,582 | 123,471 |
+
+A frame that is not observed runs on the adapted parameters at `forward()`'s cost, so a device that
+observes one frame in N pays 1/N of that pass per frame. The adaptation holds 1,344 bytes of RAM (per
+adapted channel a requantizer, a bias and two 64-bit statistics, over 40 channels) and its targets 640
+bytes; the calibration's 672 bytes are needed only while calibrating. The L031 -O2 image is 29,396 bytes
+of flash.
+
 ### Stack
 
 The deepest stack each workload adds, above what the harness itself uses at the same point (`-O3`):
@@ -204,6 +241,7 @@ The deepest stack each workload adds, above what the harness itself uses at the 
 | digits int4 | 1,340 B | 2,092 B |
 | digits palettized | 1,164 B | 1,964 B |
 | digits 16x8 | 936 B | 1,460 B |
+| digits, `forwardAdapted()` | 740 B | 1,444 B (-O2) |
 | log-mel frame | 88 B | 148 B |
 | MFCC, k-means, Gaussian, learning | 0 to 36 B | 0 to 36 B |
 
@@ -261,6 +299,12 @@ The deepest stack each workload adds, above what the harness itself uses at the 
 * **The audio front end fits a Cortex-M0+ in real time.** At 3.2 kHz a 256-sample frame lasts 80 ms; the
   log-mel frame and a k-means score take 6.5 ms of it at 32 MHz (8% of the CPU), and learning one frame
   takes 1 ms more. On the F411 the same work takes 0.5 ms.
+
+* **Test-time adaptation costs a fixed pass per observed frame, so the DSP backend makes it relatively
+  dearer.** At pixel step 4 observing a frame adds 122k cycles on the F411 (-O3), 27% of the scalar model
+  and 74% of the DSP one, because the observing pass recomputes accumulators in scalar code whichever
+  backend the layers use; a frame that is not observed costs what `forward()` does. Observing every
+  fourth frame brings it to 7% and 19%.
 
 ## Reproduce it
 

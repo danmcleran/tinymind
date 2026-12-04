@@ -2397,8 +2397,11 @@ def _emit_adaptation(p: list, layers, adapted: list, chunks: list, step: int, ac
             lines[:hits[0]]
             + [f"        {{\n"
                f"            model_detail::{nm}_type {nm}_adapted = model_detail::{nm}_layer;\n"
-               f"            adapt.{nm}.observe({nm}_adapted, {src});\n"
-               f"            adapt.{nm}.update();\n"
+               f"            if (observe)\n"
+               f"            {{\n"
+               f"                adapt.{nm}.observe({nm}_adapted, {src});\n"
+               f"                adapt.{nm}.update();\n"
+               f"            }}\n"
                f"            {nm}_adapted.requantizers = adapt.{nm}.requantizers;\n"
                f"            {nm}_adapted.biases = adapt.{nm}.biases;\n"
                f"            {nm}_adapted.forward({args});\n"
@@ -2413,10 +2416,11 @@ def _emit_adaptation(p: list, layers, adapted: list, chunks: list, step: int, ac
              "    // frames while measuring the adapted layers' per-channel accumulator\n"
              "    // statistics; calibrationTargets() copies them out. initAdaptation() starts\n"
              "    // a ModelAdaptation (in RAM) from such targets, and forwardAdapted() then\n"
-             "    // runs the model with each adapted layer recalibrated toward them: every\n"
-             "    // call folds the frame into running statistics (EMA momentum\n"
-             "    // 2^-momentumShift) and updates the layer's requantizers and biases before\n"
-             "    // it runs. forward() still runs the model as shipped.\n")
+             "    // runs the model with each adapted layer recalibrated toward them: a call\n"
+             "    // that observes folds the frame into running statistics (EMA momentum\n"
+             "    // 2^-momentumShift per observed frame) and updates the layer's\n"
+             "    // requantizers and biases before it runs. forward() still runs the model\n"
+             "    // as shipped.\n")
     p.append(f"    constexpr std::size_t kModelAdaptPixelStep  = {step};\n")
     p.append(f"    constexpr std::size_t kModelAdaptedLayers   = {len(adapted)};\n\n")
     p.append("    struct ModelAdaptationTargets\n    {\n"
@@ -2445,8 +2449,15 @@ def _emit_adaptation(p: list, layers, adapted: list, chunks: list, step: int, ac
     p.append("    /** Back to the shipped parameters, the running statistics back to the targets. */\n"
              "    inline void resetAdaptation(ModelAdaptation& adapt)\n    {\n"
              + "".join(f"        adapt.{nm}.reset();\n" for nm in names) + "    }\n\n")
-    p.append("    /** forward(), adapting the adapted layers to this frame first. */\n"
-             f"    inline void forwardAdapted(ModelAdaptation& adapt, const {act}* input, {out_param}, {act}* arena)\n"
+    p.append("    /**\n"
+             "     * forward() on the adapted parameters. With observe, each adapted layer\n"
+             "     * first folds this frame into its running statistics and updates its\n"
+             "     * parameters, which costs a scalar pass over every kModelAdaptPixelStep-th\n"
+             "     * output pixel; without it the frame runs on the parameters as they are,\n"
+             "     * at forward()'s cost, so observing one frame in N spreads that cost.\n"
+             "     */\n"
+             f"    inline void forwardAdapted(ModelAdaptation& adapt, const {act}* input, {out_param}, {act}* arena,\n"
+             "                               bool observe = true)\n"
              "    {\n" + ("        (void)arena;\n" if unused_arena else "") + "".join(adapted_chunks) + "    }\n")
 
 

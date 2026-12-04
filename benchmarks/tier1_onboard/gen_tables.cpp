@@ -34,6 +34,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <vector>
 
 namespace
@@ -231,6 +232,11 @@ int main(int argc, char* argv[])
     static tinymind::QMelWorkspace<t1::kMelN> ws;
     static int16_t frame[t1::kMelN];
     const uint32_t hInt8 = t1::hashDigitsInt8(pixels, arena8);
+    static digits::tta::ModelCalibration ttaCalib;
+    static digits::tta::ModelAdaptationTargets ttaTargets;
+    static digits::tta::ModelAdaptation ttaAdapt;
+    t1::calibrateDigits(pixels, arena8, ttaCalib, ttaTargets);
+    const uint32_t hTta = t1::hashDigitsAdapted(pixels, arena8, ttaTargets, ttaAdapt);
     const uint32_t hInt4 = t1::hashDigitsInt4(pixels, arena8);
     const uint32_t hPalette = t1::hashDigitsPalette(pixels, arena8);
     const uint32_t h16x8 = t1::hashDigits16x8(pixels, arena16);
@@ -315,6 +321,17 @@ int main(int argc, char* argv[])
     }
     std::fprintf(f, "};\n");
     array(f, "uint8_t", "kDigitsBlob", blob.data(), blob.size());
+    // The adaptation targets, as the board's calibrate() must reproduce them
+    // (ModelAdaptationTargets is int64 arrays only).
+    static_assert(sizeof(ttaTargets) % sizeof(int64_t) == 0, "targets are int64 arrays");
+    int64_t ttaWords[sizeof(ttaTargets) / sizeof(int64_t)];
+    std::memcpy(ttaWords, &ttaTargets, sizeof(ttaTargets));
+    std::fprintf(f, "static const int64_t kTtaTargets[%zu] = {", sizeof(ttaWords) / sizeof(int64_t));
+    for (size_t n = 0; n < sizeof(ttaWords) / sizeof(int64_t); ++n)
+    {
+        std::fprintf(f, "%s%lldLL", n ? "," : "", static_cast<long long>(ttaWords[n]));
+    }
+    std::fprintf(f, "};\n");
     array(f, "int16_t", "kWindow", window.data(), window.size());
     array(f, "int16_t", "kTwCos", twCos.data(), twCos.size());
     array(f, "int16_t", "kTwSin", twSin.data(), twSin.size());
@@ -340,6 +357,7 @@ int main(int argc, char* argv[])
     std::fprintf(f, "#define HASH_DET_FAST 0x%08Xu\n#define HASH_DET_REGULAR 0x%08Xu\n#define HASH_DET_SSD 0x%08Xu\n",
                  hDetFast, hDetRegular, hDetSsd);
     std::fprintf(f, "#define HASH_PALETTE 0x%08Xu\n", hPalette);
+    std::fprintf(f, "#define HASH_TTA 0x%08Xu\n", hTta);
     // On-device training: the logits after one step per digit, per method,
     // with float and with q12.20 deltas.
     {
