@@ -1,0 +1,613 @@
+/**
+* Copyright (c) 2026 Dan McLeran
+*
+* Permission is hereby granted, free of charge, to any person obtaining a copy
+* of this software and associated documentation files (the "Software"), to deal
+* in the Software without restriction, including without limitation the rights
+* to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+* copies of the Software, and to permit persons to whom the Software is
+* furnished to do so, subject to the following conditions:
+*
+* The above copyright notice and this permission notice shall be included in all
+* copies or substantial portions of the Software.
+*
+* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+* IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+* FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+* AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+* LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+* OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+* SOFTWARE.
+*/
+
+// Tests for the test-time adaptation in cpp/qtta.hpp. Included by
+// quantization_unit_test.cpp inside its test suite.
+//
+// The recovery tests rely on an exact property: with input zero point 0 and
+// no padding, an input shifted as x' = g * x + o gives every channel's
+// accumulator acc' - bias = g * (acc - bias) + o * sum(w), a per-channel
+// affine map. FORGE's recalibration undoes such a map, so adapted outputs on
+// shifted frames must reproduce the clean outputs to within the rounding of
+// the adapted parameters.
+
+namespace qtta_test
+{
+    typedef ::tinymind::Requantizer<int32_t, int8_t> RQ;
+
+    // A valid 3x3 conv, 10x10x3 -> 8x8x6, and a padded, strided one.
+    typedef ::tinymind::QConv2DPerChannel<int8_t, int8_t, int32_t, int8_t, 10, 10, 3, 3, 3, 1, 1, 6> Conv;
+    typedef ::tinymind::QConv2DPerChannel<int8_t, int8_t, int32_t, int8_t, 9, 7, 3, 3, 3, 2, 2, 5, 1, 1, 2, 0> PaddedConv;
+    typedef ::tinymind::QDepthwiseConv2D<int8_t, int8_t, int32_t, int8_t, 10, 10, 4, 3, 3> Depthwise;
+    typedef ::tinymind::QDepthwiseConv2D<int8_t, int8_t, int32_t, int8_t, 7, 6, 4, 3, 3, 2, 1, 1, 1, 0, 1> PaddedDepthwise;
+    typedef ::tinymind::QPointwiseConv2DPerChannel<int8_t, int8_t, int32_t, int8_t, 6, 6, 5, 4> Pointwise;
+
+    template<typename Layer>
+    struct Fixture
+    {
+        std::vector<int8_t> weights;
+        std::vector<int32_t> biases;
+        std::vector<RQ> requantizers;
+        Layer layer;
+
+        Fixture(std::size_t weightCount, std::size_t channels, double ratio, bool relu, int8_t zeroPoint,
+                uint32_t seed)
+            : weights(weightCount), biases(channels), requantizers(channels), layer()
+        {
+            std::mt19937 rng(seed);
+            std::uniform_int_distribution<int> w(-127, 127);
+            std::uniform_int_distribution<int> b(-3000, 3000);
+            for (std::size_t i = 0; i < weightCount; ++i)
+            {
+                weights[i] = static_cast<int8_t>(w(rng));
+            }
+            for (std::size_t c = 0; c < channels; ++c)
+            {
+                biases[c] = b(rng);
+                // Vary the scale per channel, as per-channel weight scales do.
+                const double r = ratio * (0.75 + 0.1 * static_cast<double>(c));
+                int32_t multiplier = 0;
+                int32_t shift = 0;
+                ::tinymind::quantizeMultiplier(r, multiplier, shift);
+                requantizers[c].multiplier = multiplier;
+                requantizers[c].shift = shift;
+                requantizers[c].zero_point = -5;
+                requantizers[c].qmin = relu ? -5 : -128;
+                requantizers[c].qmax = 127;
+            }
+            layer.weights = weights.data();
+            layer.biases = biases.data();
+            layer.input_zero_point = zeroPoint;
+            layer.requantizers = requantizers.data();
+        }
+    };
+
+    inline std::vector<int8_t> randomFrame(std::size_t size, int lo, int hi, std::mt19937& rng)
+    {
+        std::uniform_int_distribution<int> d(lo, hi);
+        std::vector<int8_t> f(size);
+        for (std::size_t i = 0; i < size; ++i)
+        {
+            f[i] = static_cast<int8_t>(d(rng));
+        }
+        return f;
+    }
+
+    inline std::vector<int8_t> shifted(const std::vector<int8_t>& f, int gain, int offset)
+    {
+        std::vector<int8_t> s(f.size());
+        for (std::size_t i = 0; i < f.size(); ++i)
+        {
+            s[i] = static_cast<int8_t>(gain * static_cast<int>(f[i]) + offset);
+        }
+        return s;
+    }
+
+    // Reference accumulators, written independently of qtta.hpp: every
+    // output pixel's accumulator for one channel, in pixel order.
+    inline std::vector<int64_t> convAccumulators(const PaddedConv& L, const int8_t* x, std::size_t ch)
+    {
+        std::vector<int64_t> out;
+        for (int oh = 0; oh < static_cast<int>(PaddedConv::OutputHeight); ++oh)
+        {
+            for (int ow = 0; ow < static_cast<int>(PaddedConv::OutputWidth); ++ow)
+            {
+                int64_t acc = L.biases[ch];
+                for (int kh = 0; kh < 3; ++kh)
+                {
+                    for (int kw = 0; kw < 3; ++kw)
+                    {
+                        const int ih = oh * 2 + kh - 1;
+                        const int iw = ow * 2 + kw - 2;
+                        if (ih < 0 || ih >= 9 || iw < 0 || iw >= 7)
+                        {
+                            continue;
+                        }
+                        for (int c = 0; c < 3; ++c)
+                        {
+                            acc += (x[(ih * 7 + iw) * 3 + c] - L.input_zero_point) *
+                                   L.weights[((ch * 3 + kh) * 3 + kw) * 3 + c];
+                        }
+                    }
+                }
+                out.push_back(acc);
+            }
+        }
+        return out;
+    }
+
+    inline std::vector<int64_t> depthwiseAccumulators(const PaddedDepthwise& L, const int8_t* x, std::size_t ch)
+    {
+        std::vector<int64_t> out;
+        for (int oh = 0; oh < static_cast<int>(PaddedDepthwise::OutputHeight); ++oh)
+        {
+            for (int ow = 0; ow < static_cast<int>(PaddedDepthwise::OutputWidth); ++ow)
+            {
+                int64_t acc = L.biases[ch];
+                for (int kh = 0; kh < 3; ++kh)
+                {
+                    for (int kw = 0; kw < 3; ++kw)
+                    {
+                        const int ih = oh * 2 + kh - 1;
+                        const int iw = ow + kw - 0;
+                        if (ih < 0 || ih >= 7 || iw < 0 || iw >= 6)
+                        {
+                            continue;
+                        }
+                        acc += (x[(ih * 6 + iw) * 4 + ch] - L.input_zero_point) * L.weights[(ch * 3 + kh) * 3 + kw];
+                    }
+                }
+                out.push_back(acc);
+            }
+        }
+        return out;
+    }
+
+    inline std::vector<int64_t> pointwiseAccumulators(const Pointwise& L, const int8_t* x, std::size_t ch)
+    {
+        std::vector<int64_t> out;
+        for (int p = 0; p < 36; ++p)
+        {
+            int64_t acc = L.biases[ch];
+            for (int c = 0; c < 5; ++c)
+            {
+                acc += (x[p * 5 + c] - L.input_zero_point) * L.weights[ch * 5 + c];
+            }
+            out.push_back(acc);
+        }
+        return out;
+    }
+
+    // Mean and variance of every step-th entry: what one observed frame adds.
+    inline void sampledStatistics(const std::vector<int64_t>& acc, std::size_t step, double& mean, double& var)
+    {
+        double s = 0.0;
+        double n = 0.0;
+        for (std::size_t i = 0; i < acc.size(); i += step)
+        {
+            s += static_cast<double>(acc[i]);
+            n += 1.0;
+        }
+        mean = s / n;
+        double q = 0.0;
+        for (std::size_t i = 0; i < acc.size(); i += step)
+        {
+            const double d = static_cast<double>(acc[i]) - mean;
+            q += d * d;
+        }
+        var = q / n;
+    }
+
+    template<typename Calibrator, typename Layer, typename AccFn>
+    void checkCalibratorStatistics(const Layer& layer, const std::vector<std::vector<int8_t> >& frames, AccFn accumulators,
+                                   std::size_t step)
+    {
+        Calibrator calib;
+        calib.reset();
+        std::vector<double> meanSum(Calibrator::Channels, 0.0);
+        std::vector<double> varSum(Calibrator::Channels, 0.0);
+        for (std::size_t f = 0; f < frames.size(); ++f)
+        {
+            calib.observe(layer, frames[f].data());
+            for (std::size_t c = 0; c < Calibrator::Channels; ++c)
+            {
+                double m = 0.0;
+                double v = 0.0;
+                sampledStatistics(accumulators(layer, frames[f].data(), c), step, m, v);
+                meanSum[c] += m;
+                varSum[c] += v;
+            }
+        }
+        BOOST_TEST(calib.frames == frames.size());
+        const double n = static_cast<double>(frames.size());
+        for (std::size_t c = 0; c < Calibrator::Channels; ++c)
+        {
+            const double mean_q16 = meanSum[c] / n * 65536.0;
+            const double var_q8 = varSum[c] / n * 256.0;
+            // A running average rounds once per frame.
+            BOOST_TEST(std::fabs(static_cast<double>(calib.targets.mean_q16[c]) - mean_q16) <= n);
+            BOOST_TEST(std::fabs(static_cast<double>(calib.targets.var_q8[c]) - var_q8) <= 1.0 + 1e-6 * var_q8 + n);
+            BOOST_TEST(calib.targets.var_q8[c] > 0);
+        }
+    }
+
+    inline std::size_t countDifferences(const std::vector<int8_t>& a, const std::vector<int8_t>& b, int& maxDiff)
+    {
+        std::size_t n = 0;
+        maxDiff = 0;
+        for (std::size_t i = 0; i < a.size(); ++i)
+        {
+            const int d = std::abs(static_cast<int>(a[i]) - static_cast<int>(b[i]));
+            n += (d != 0) ? 1u : 0u;
+            maxDiff = std::max(maxDiff, d);
+        }
+        return n;
+    }
+
+    inline double meanAbsDifference(const std::vector<int8_t>& a, const std::vector<int8_t>& b)
+    {
+        double s = 0.0;
+        for (std::size_t i = 0; i < a.size(); ++i)
+        {
+            s += std::abs(static_cast<double>(a[i]) - static_cast<double>(b[i]));
+        }
+        return s / static_cast<double>(a.size());
+    }
+
+    // Calibrates on one clean frame, adapts with momentum 1 (shift 0) on the
+    // same frame under x' = g * x + o, and checks that adapted outputs on
+    // fresh shifted frames reproduce their clean outputs.
+    template<typename Layer, std::size_t Step>
+    void checkExactRecovery(Fixture<Layer>& fx, int gain, int offset, uint32_t seed)
+    {
+        std::mt19937 rng(seed);
+        const std::vector<int8_t> calibFrame = randomFrame(Layer::InputSize, -40, 40, rng);
+
+        ::tinymind::QTTACalibrator<Layer, Step> calib;
+        calib.reset();
+        calib.observe(fx.layer, calibFrame.data());
+
+        ::tinymind::QTTAAdapter<Layer, Step> tta;
+        tta.attach(fx.layer, calib.targets, 0);
+        BOOST_TEST(fx.layer.requantizers == static_cast<const RQ*>(tta.requantizers));
+        BOOST_TEST(fx.layer.biases == static_cast<const int32_t*>(tta.biases));
+
+        const std::vector<int8_t> calibShifted = shifted(calibFrame, gain, offset);
+        tta.observe(fx.layer, calibShifted.data());
+        tta.update();
+
+        // The adapted gain is 1/g.
+        for (std::size_t c = 0; c < tta.Channels; ++c)
+        {
+            const double a = static_cast<double>(tta.scaleQ16(c)) / 65536.0;
+            BOOST_TEST(std::fabs(a * gain - 1.0) < 1e-3);
+        }
+
+        std::size_t total = 0;
+        std::size_t differ = 0;
+        int worst = 0;
+        double unadaptedError = 0.0;
+        for (int f = 0; f < 8; ++f)
+        {
+            const std::vector<int8_t> clean = randomFrame(Layer::InputSize, -40, 40, rng);
+            const std::vector<int8_t> drift = shifted(clean, gain, offset);
+
+            // Clean outputs on the source parameters.
+            tta.reset();
+            std::vector<int8_t> want(Layer::OutputSize);
+            fx.layer.forward(clean.data(), want.data());
+            std::vector<int8_t> unadapted(Layer::OutputSize);
+            fx.layer.forward(drift.data(), unadapted.data());
+            unadaptedError += meanAbsDifference(unadapted, want);
+
+            // Adapted outputs on the shifted frame.
+            tta.observe(fx.layer, calibShifted.data());
+            tta.update();
+            std::vector<int8_t> got(Layer::OutputSize);
+            fx.layer.forward(drift.data(), got.data());
+
+            int maxDiff = 0;
+            differ += countDifferences(got, want, maxDiff);
+            worst = std::max(worst, maxDiff);
+            total += got.size();
+        }
+        BOOST_TEST(worst <= 1);
+        BOOST_TEST(static_cast<double>(differ) <= 0.05 * static_cast<double>(total));
+        // Without adaptation the shift is far from harmless.
+        BOOST_TEST(unadaptedError / 8.0 > 5.0);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(qtta_calibrator_statistics_match_reference)
+{
+    using namespace qtta_test;
+    std::mt19937 rng(11);
+    {
+        Fixture<PaddedConv> fx(PaddedConv::TotalWeights, 5, 0.003, false, 3, 1);
+        std::vector<std::vector<int8_t> > frames;
+        for (int f = 0; f < 5; ++f)
+        {
+            frames.push_back(randomFrame(PaddedConv::InputSize, -128, 127, rng));
+        }
+        checkCalibratorStatistics<::tinymind::QTTACalibrator<PaddedConv, 1> >(fx.layer, frames, convAccumulators, 1);
+        checkCalibratorStatistics<::tinymind::QTTACalibrator<PaddedConv, 3> >(fx.layer, frames, convAccumulators, 3);
+    }
+    {
+        Fixture<PaddedDepthwise> fx(PaddedDepthwise::TotalWeights, 4, 0.01, false, -7, 2);
+        std::vector<std::vector<int8_t> > frames;
+        for (int f = 0; f < 5; ++f)
+        {
+            frames.push_back(randomFrame(PaddedDepthwise::InputSize, -128, 127, rng));
+        }
+        checkCalibratorStatistics<::tinymind::QTTACalibrator<PaddedDepthwise, 1> >(fx.layer, frames,
+                                                                                 depthwiseAccumulators, 1);
+        checkCalibratorStatistics<::tinymind::QTTACalibrator<PaddedDepthwise, 2> >(fx.layer, frames,
+                                                                                 depthwiseAccumulators, 2);
+    }
+    {
+        Fixture<Pointwise> fx(Pointwise::TotalWeights, 4, 0.01, false, 9, 3);
+        std::vector<std::vector<int8_t> > frames;
+        for (int f = 0; f < 5; ++f)
+        {
+            frames.push_back(randomFrame(Pointwise::InputSize, -128, 127, rng));
+        }
+        checkCalibratorStatistics<::tinymind::QTTACalibrator<Pointwise, 1> >(fx.layer, frames, pointwiseAccumulators, 1);
+        checkCalibratorStatistics<::tinymind::QTTACalibrator<Pointwise, 5> >(fx.layer, frames, pointwiseAccumulators, 5);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(qtta_recovers_affine_input_shift)
+{
+    using namespace qtta_test;
+    {
+        Fixture<Conv> fx(Conv::TotalWeights, 6, 0.004, false, 0, 4);
+        checkExactRecovery<Conv, 1>(fx, 2, 10, 21);
+    }
+    {
+        // A fused ReLU clamps the outputs but not the accumulators the
+        // statistics are taken on.
+        Fixture<Conv> fx(Conv::TotalWeights, 6, 0.004, true, 0, 5);
+        checkExactRecovery<Conv, 2>(fx, 2, -10, 22);
+    }
+    {
+        Fixture<Depthwise> fx(Depthwise::TotalWeights, 4, 0.02, false, 0, 6);
+        checkExactRecovery<Depthwise, 1>(fx, 3, 7, 23);
+    }
+    {
+        Fixture<Pointwise> fx(Pointwise::TotalWeights, 4, 0.02, true, 0, 7);
+        checkExactRecovery<Pointwise, 1>(fx, 2, 12, 24);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(qtta_stream_adaptation_reduces_error)
+{
+    // A realistic stream: targets from 64 clean frames, then a gain and
+    // offset drift adapted with momentum 2^-4, one frame per update.
+    using namespace qtta_test;
+    Fixture<Conv> fx(Conv::TotalWeights, 6, 0.004, true, 0, 8);
+    std::mt19937 rng(31);
+
+    ::tinymind::QTTACalibrator<Conv, 2> calib;
+    calib.reset();
+    for (int f = 0; f < 64; ++f)
+    {
+        const std::vector<int8_t> clean = randomFrame(Conv::InputSize, -40, 40, rng);
+        calib.observe(fx.layer, clean.data());
+    }
+
+    ::tinymind::QTTAAdapter<Conv, 2> tta;
+    tta.attach(fx.layer, calib.targets, 4);
+
+    double before = 0.0;
+    double after = 0.0;
+    for (int f = 0; f < 200; ++f)
+    {
+        const std::vector<int8_t> clean = randomFrame(Conv::InputSize, -40, 40, rng);
+        const std::vector<int8_t> drift = shifted(clean, 2, 15);
+
+        std::vector<int8_t> want(Conv::OutputSize);
+        std::vector<int8_t> got(Conv::OutputSize);
+        const RQ* adapted = fx.layer.requantizers;
+        const int32_t* adaptedBiases = fx.layer.biases;
+        fx.layer.requantizers = tta.source_requantizers;
+        fx.layer.biases = tta.source_biases;
+        fx.layer.forward(clean.data(), want.data());
+        fx.layer.requantizers = adapted;
+        fx.layer.biases = adaptedBiases;
+
+        tta.observe(fx.layer, drift.data());
+        tta.update();
+        fx.layer.forward(drift.data(), got.data());
+        if (f == 0)
+        {
+            before = meanAbsDifference(got, want);
+        }
+        if (f >= 150)
+        {
+            after += meanAbsDifference(got, want) / 50.0;
+        }
+    }
+    BOOST_TEST(before > 5.0);
+    BOOST_TEST(after < 1.0);
+}
+
+BOOST_AUTO_TEST_CASE(qtta_clean_stream_keeps_source_outputs)
+{
+    using namespace qtta_test;
+    Fixture<Conv> fx(Conv::TotalWeights, 6, 0.004, false, 0, 9);
+    std::mt19937 rng(41);
+    std::vector<std::vector<int8_t> > frames;
+    for (int f = 0; f < 64; ++f)
+    {
+        frames.push_back(randomFrame(Conv::InputSize, -40, 40, rng));
+    }
+
+    ::tinymind::QTTACalibrator<Conv, 1> calib;
+    calib.reset();
+    for (std::size_t f = 0; f < frames.size(); ++f)
+    {
+        calib.observe(fx.layer, frames[f].data());
+    }
+
+    std::vector<std::vector<int8_t> > source(frames.size(), std::vector<int8_t>(Conv::OutputSize));
+    for (std::size_t f = 0; f < frames.size(); ++f)
+    {
+        fx.layer.forward(frames[f].data(), source[f].data());
+    }
+
+    ::tinymind::QTTAAdapter<Conv, 1> tta;
+    tta.attach(fx.layer, calib.targets, 7);
+    std::size_t differ = 0;
+    std::size_t total = 0;
+    int worst = 0;
+    for (std::size_t f = 0; f < frames.size(); ++f)
+    {
+        tta.observe(fx.layer, frames[f].data());
+        tta.update();
+        std::vector<int8_t> got(Conv::OutputSize);
+        fx.layer.forward(frames[f].data(), got.data());
+        int maxDiff = 0;
+        differ += countDifferences(got, source[f], maxDiff);
+        worst = std::max(worst, maxDiff);
+        total += got.size();
+    }
+    // The running statistics wander around the targets by the sampling
+    // noise of one frame averaged over about 2^7 frames, so a clean stream
+    // moves some outputs by one step and none by more.
+    BOOST_TEST(worst <= 1);
+    BOOST_TEST(static_cast<double>(differ) <= 0.15 * static_cast<double>(total));
+}
+
+BOOST_AUTO_TEST_CASE(qtta_update_matches_double_formula)
+{
+    // Random statistics written straight into the adapter: the adapted
+    // multiplier, shift and bias must match the real-valued formulas.
+    using namespace qtta_test;
+    Fixture<Pointwise> fx(Pointwise::TotalWeights, 4, 0.01, false, 0, 10);
+    std::mt19937 rng(51);
+    std::uniform_real_distribution<double> logScale(-2.5, 2.0);
+    std::uniform_real_distribution<double> mean(-2.0e5, 2.0e5);
+    std::uniform_real_distribution<double> var(1.0e2, 1.0e9);
+
+    ::tinymind::QTTATargets<4> targets;
+    ::tinymind::QTTAAdapter<Pointwise, 1> tta;
+    for (int trial = 0; trial < 500; ++trial)
+    {
+        for (std::size_t c = 0; c < 4; ++c)
+        {
+            targets.mean_q16[c] = static_cast<int64_t>(mean(rng) * 65536.0);
+            targets.var_q8[c] = static_cast<int64_t>(var(rng) * 256.0);
+        }
+        fx.layer.requantizers = fx.requantizers.data();
+        fx.layer.biases = fx.biases.data();
+        tta.attach(fx.layer, targets, 3);
+        for (std::size_t c = 0; c < 4; ++c)
+        {
+            // A running variance the target times 4^u, u in [-2.5, 2], so
+            // both clamps are reached.
+            const double u = logScale(rng);
+            tta.var_q8[c] = static_cast<int64_t>(static_cast<double>(targets.var_q8[c]) * std::pow(4.0, u));
+            tta.mean_q16[c] = static_cast<int64_t>(mean(rng) * 65536.0);
+        }
+        tta.update();
+        for (std::size_t c = 0; c < 4; ++c)
+        {
+            const double tv = static_cast<double>(targets.var_q8[c]);
+            const double rv = static_cast<double>(tta.var_q8[c]);
+            const double a = std::min(8.0, std::max(1.0 / 16.0, std::sqrt(tv / rv)));
+            const double scaleQ16 = static_cast<double>(tta.scaleQ16(c));
+            BOOST_TEST(std::fabs(scaleQ16 / 65536.0 - a) <= 2.0e-5 * a + 1.0 / 65536.0);
+
+            const RQ& s = fx.requantizers[c];
+            const RQ& d = tta.requantizers[c];
+            const double sourceRatio = static_cast<double>(s.multiplier) * std::pow(2.0, -31 - s.shift);
+            const double adaptedRatio = static_cast<double>(d.multiplier) * std::pow(2.0, -31 - d.shift);
+            BOOST_TEST(d.multiplier >= (1 << 30));
+            BOOST_TEST(std::fabs(adaptedRatio / (sourceRatio * scaleQ16 / 65536.0) - 1.0) < 1.0e-8);
+            BOOST_TEST(d.zero_point == s.zero_point);
+            BOOST_TEST(d.qmin == s.qmin);
+            BOOST_TEST(d.qmax == s.qmax);
+
+            const double bias = static_cast<double>(fx.biases[c]) +
+                                static_cast<double>(targets.mean_q16[c]) / scaleQ16 -
+                                static_cast<double>(tta.mean_q16[c]) / 65536.0;
+            BOOST_TEST(std::fabs(static_cast<double>(tta.biases[c]) - bias) <= 0.5 + 1.0e-6);
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(qtta_clamps_dead_channels_and_reset)
+{
+    using namespace qtta_test;
+    Fixture<Pointwise> fx(Pointwise::TotalWeights, 4, 0.01, false, 0, 12);
+    // Channel 2 is dead: all of its weights are zero.
+    for (std::size_t i = 0; i < 5; ++i)
+    {
+        fx.weights[2 * 5 + i] = 0;
+    }
+    std::mt19937 rng(61);
+    ::tinymind::QTTACalibrator<Pointwise, 1> calib;
+    calib.reset();
+    for (int f = 0; f < 4; ++f)
+    {
+        const std::vector<int8_t> clean = randomFrame(Pointwise::InputSize, -60, 60, rng);
+        calib.observe(fx.layer, clean.data());
+    }
+    BOOST_TEST(calib.targets.var_q8[2] == 0);
+    BOOST_TEST(calib.targets.mean_q16[2] == static_cast<int64_t>(fx.biases[2]) * 65536);
+
+    ::tinymind::QTTAAdapter<Pointwise, 1> tta;
+    tta.attach(fx.layer, calib.targets, 0);
+
+    // A constant input collapses every live channel's variance: a = 8.
+    std::vector<int8_t> flat(Pointwise::InputSize, 17);
+    tta.observe(fx.layer, flat.data());
+    tta.update();
+    const uint64_t maxScale = tta.MaxScaleQ16;
+    BOOST_TEST(tta.scaleQ16(0) == maxScale);
+    BOOST_TEST(tta.scaleQ16(2) == 0u);
+    BOOST_TEST(tta.requantizers[2].multiplier == fx.requantizers[2].multiplier);
+    BOOST_TEST(tta.requantizers[2].shift == fx.requantizers[2].shift);
+    BOOST_TEST(tta.biases[2] == fx.biases[2]);
+    BOOST_TEST(tta.requantizers[0].shift == fx.requantizers[0].shift - 3);
+
+    // A huge spread: a = 1/16.
+    const std::vector<int8_t> wide = randomFrame(Pointwise::InputSize, -128, 127, rng);
+    tta.reset();
+    for (std::size_t c = 0; c < 4; ++c)
+    {
+        tta.var_q8[c] = calib.targets.var_q8[c] * 1000;
+    }
+    tta.update();
+    const uint64_t minScale = tta.MinScaleQ16;
+    BOOST_TEST(tta.scaleQ16(0) == minScale);
+    BOOST_TEST(tta.requantizers[0].shift == fx.requantizers[0].shift + 4);
+    (void)wide;
+
+    // reset() puts the source parameters and the targets back.
+    tta.reset();
+    for (std::size_t c = 0; c < 4; ++c)
+    {
+        BOOST_TEST(tta.requantizers[c].multiplier == fx.requantizers[c].multiplier);
+        BOOST_TEST(tta.requantizers[c].shift == fx.requantizers[c].shift);
+        BOOST_TEST(tta.biases[c] == fx.biases[c]);
+        BOOST_TEST(tta.mean_q16[c] == calib.targets.mean_q16[c]);
+        BOOST_TEST(tta.var_q8[c] == calib.targets.var_q8[c]);
+    }
+
+    // A layer without biases adapts from zero.
+    fx.layer.requantizers = fx.requantizers.data();
+    fx.layer.biases = nullptr;
+    ::tinymind::QTTACalibrator<Pointwise, 1> calibNoBias;
+    calibNoBias.reset();
+    const std::vector<int8_t> clean = randomFrame(Pointwise::InputSize, -60, 60, rng);
+    calibNoBias.observe(fx.layer, clean.data());
+    ::tinymind::QTTAAdapter<Pointwise, 1> ttaNoBias;
+    ttaNoBias.attach(fx.layer, calibNoBias.targets, 0);
+    BOOST_TEST(ttaNoBias.source_biases == static_cast<const int32_t*>(nullptr));
+    ttaNoBias.observe(fx.layer, clean.data());
+    ttaNoBias.update();
+    for (std::size_t c = 0; c < 4; ++c)
+    {
+        BOOST_TEST(std::abs(ttaNoBias.biases[c]) <= 1);
+    }
+}

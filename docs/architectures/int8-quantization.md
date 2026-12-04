@@ -282,6 +282,35 @@ On the board (`benchmarks/tier1_onboard`, `IMG=detect`, cycles per call at `-O3`
 
 The unit tests compare every count, box, class and score with TFLite Micro's on 44 input sets over eleven configurations: both forms, with and without a background column, a box stride of 6, a per-class limit, coarse score grids with many ties, identical boxes at an IoU threshold of 1, scores on the threshold, and four different y, x, h and w scales. Swapping the tie order, suppressing at an IoU equal to the threshold, moving the threshold by one step, taking the last of equal classes, decoding in float, reading a center table for the wrong coordinate, giving both boxes of a pair the same area or dropping one of the class scan's running maxima each fails them.
 
+## Test-Time Adaptation
+
+A convolution whose BatchNorm was folded into it at export no longer renormalizes its output, so when the input distribution moves (a sensor's gain or offset drifts, the lighting changes, a microphone is swapped) the shift passes straight through the network. FORGE (Rehan et al., "FORGE: Forward-Only Test-Time Adaptation for Integer-Only Vision Models on Microcontrollers", TMLR 2026) restores the renormalization at test time: it keeps a running mean and variance of each channel of a folded convolution's output and maps them back onto the channel's clean-data statistics, with no gradients and no weight changes. On ResNet-20 and CIFAR-10-C it lifts int8 accuracy from 50.4% to 71.3%.
+
+[`qtta.hpp`](https://github.com/danmcleran/tinymind/blob/master/cpp/qtta.hpp) does the same in integer arithmetic. The paper's reference firmware recalibrates in float, on dequantized activations, after convolutions that run without their ReLU clamp; here instead:
+
+- The statistics are taken on the int32 accumulator, before the requantizer clamps it, so a fused ReLU (as in every imported TFLite and ONNX model) does not bias them. A scalar pass recomputes the accumulator of every `PixelStep`-th output pixel, which costs about 1/`PixelStep` of the layer's multiply-accumulates while adapting.
+- The correction acc' = a (acc - running mean) + target mean, with a = sqrt(target variance / running variance) clamped to [1/16, 8], folds exactly into each channel's requantizer (its multiplier times a) and bias (plus target mean / a - running mean). The adapter holds those in RAM and points the layer at them, so the layer runs its usual kernel.
+- The targets are measured from clean frames by `QTTACalibrator`, with the same estimator the adapter runs (the mean of per-frame means and of per-frame variances), so a clean stream leaves the layer where it was and no between-frame variance term is left over at a batch size of one.
+
+```cpp
+typedef tinymind::QConv2DPerChannel<int8_t, int8_t, int32_t, int8_t, 10, 10, 3, 3, 3, 1, 1, 16> Conv;
+Conv conv = {weights, biases, 0, requantizers};   // a writable layer object
+
+// Once, on clean data (host or device):
+tinymind::QTTACalibrator<Conv, 4> calib;
+calib.reset();
+for (const int8_t* frame : cleanFrames) calib.observe(conv, frame);
+
+// On the device, per frame, before the layer runs:
+static tinymind::QTTAAdapter<Conv, 4> tta;
+tta.attach(conv, calib.targets, 7);  // EMA momentum 2^-7
+tta.observe(conv, input);
+tta.update();
+conv.forward(input, output);
+```
+
+Adapt layers in forward order, each observed on the input it is about to receive. `reset()` returns a layer to its source parameters. Supported layers are `QConv2DPerChannel`, `QDepthwiseConv2D` and `QPointwiseConv2DPerChannel` with int32 accumulators. A generated model's layers are `constexpr`, so for now an adapted layer must be built in RAM. Adaptation can also hurt a stream that has not shifted; the paper gates it on whether it raises the classifier's mean confidence over a first window of frames, which is left to the application. The unit tests check that adapted outputs on frames shifted by x' = g x + o reproduce the clean outputs to within one step, including through a fused ReLU.
+
 ## A Minimal int8 Pipeline
 
 ```cpp
@@ -432,7 +461,7 @@ The int8 path is intentionally minimal:
 
 ### Tests
 
-- [`unit_test/quantization/`](https://github.com/danmcleran/tinymind/tree/master/unit_test/quantization) — Boost.Test suite. Covers `Requantizer` round-trip; per-tensor and per-channel calibration; `QConv2D` / `QConv2DPerChannel` / `QDepthwiseConv2D` / `QPointwiseConv2D` / `QPool2D` / `QDense` float parity; sigmoid / tanh LUT builders; the GELU LUT builder against TensorFlow Lite's tables (`gen_qgelu_golden.py`); `QDetectionPostProcess` against TFLite Micro's `TFLite_Detection_PostProcess` (`gen_qdetection_golden.py`); `foldBatchNorm` parity vs unfused conv→BN; `QBatchNorm2D` / `QLayerNorm1D` / `QSoftmax1D` parity; `QLSTMCell` / `QLSTMCell` int16-state drift / `QGRUCell` / `QCfCCell`; Q1.15 twiddle / `QFFT1D` magnitude + round-trip / `QAttention1D` / `QAttentionSoftmax1D` / `QMultiHeadLinearAttention1D`; SIMD dispatch parity, INT8 extreme-value patterns, `activeBackendName()`; `PercentileObserver` + `KLDivergenceObserver` + `crossLayerEqualize*`.
+- [`unit_test/quantization/`](https://github.com/danmcleran/tinymind/tree/master/unit_test/quantization) — Boost.Test suite. Covers `Requantizer` round-trip; per-tensor and per-channel calibration; `QConv2D` / `QConv2DPerChannel` / `QDepthwiseConv2D` / `QPointwiseConv2D` / `QPool2D` / `QDense` float parity; sigmoid / tanh LUT builders; the GELU LUT builder against TensorFlow Lite's tables (`gen_qgelu_golden.py`); `QDetectionPostProcess` against TFLite Micro's `TFLite_Detection_PostProcess` (`gen_qdetection_golden.py`); `foldBatchNorm` parity vs unfused conv→BN; `QBatchNorm2D` / `QLayerNorm1D` / `QSoftmax1D` parity; `QLSTMCell` / `QLSTMCell` int16-state drift / `QGRUCell` / `QCfCCell`; Q1.15 twiddle / `QFFT1D` magnitude + round-trip / `QAttention1D` / `QAttentionSoftmax1D` / `QMultiHeadLinearAttention1D`; SIMD dispatch parity, INT8 extreme-value patterns, `activeBackendName()`; `PercentileObserver` + `KLDivergenceObserver` + `crossLayerEqualize*`; `QTTACalibrator` statistics against a reference, and `QTTAAdapter` recovery of clean outputs under an input gain and offset shift.
 - [`unit_test/embedded/`](https://github.com/danmcleran/tinymind/tree/master/unit_test/embedded) — Eight-corner cross-build matrix: `freestanding`, `no_stdlib`, `no_fpu`, `hosted`, `quant_freestanding`, `fp16_freestanding`, `int16_accum_freestanding`, `simd_disabled`. Plus a `simd_prereq_regressions` make target locking the static_assert prerequisite chain via compile-failure checks.
 - [`unit_test/integration/`](https://github.com/danmcleran/tinymind/tree/master/unit_test/integration) — Golden-byte suite. One fixture per exemplar shells out to `make golden` and asserts the int8 byte stream matches a baked-in expected string. Catches silent regressions in the inference path regardless of which SIMD backend dispatch resolves to.
 
