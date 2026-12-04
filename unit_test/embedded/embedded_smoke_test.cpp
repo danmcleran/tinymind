@@ -92,6 +92,7 @@
 #include "qpad.hpp"
 #include "qminmax.hpp"
 #include "qprelu.hpp"
+#include "qresize.hpp"
 #include "qbatchnorm.hpp"
 #include "qlayernorm.hpp"
 #include "qsoftmax.hpp"
@@ -1025,6 +1026,15 @@ bool exerciseQuantPipeline()
     const tinymind::QArgMax<int8_t, int8_t, 1, 4, 1> elt_argmax = {};
     int8_t elt_index[1] = {0};
     elt_argmax.forward(elt_reduced, elt_index);
+    // A nearest and a bilinear resize of the padded map.
+    static const uint16_t rs_rows[2] = {0, 0};
+    static const uint16_t rs_columns[4] = {0, 0, 1, 1};
+    const tinymind::QResizeNearest2D<int8_t, 1, 2, 4, 2, 4> rs_nearest = {rs_rows, rs_columns};
+    int8_t rs_up[2 * 4 * 4];
+    rs_nearest.forward(elt_padded, rs_up);
+    const tinymind::QResizeBilinear2D<int8_t, 2, 4, 4, 3, 3, false, true> rs_bilinear = {};
+    int8_t rs_out[3 * 3 * 4];
+    rs_bilinear.forward(rs_up, rs_out);
     tinymind::Requantizer<int32_t, int8_t> wb_requantizer = {0, 0, 0, 0, 0};
     const bool wb_ok =
         tinymind::checkWeightBlob(wb, sizeof(wb), 0x12345678u, 12u, nullptr) == tinymind::WeightBlobStatus::Ok &&
@@ -1253,6 +1263,7 @@ bool exerciseQuantPipeline()
         && wb_ok && wb_requantizer.shift == 2
         && valueIsLive(cat_out[9])
         && valueIsLive(elt_reduced[3]) && valueIsLive(elt_index[0])
+        && valueIsLive(rs_out[35])
         && valueIsLive(gc_out[31])
         && valueIsLive(tc_out[127])
         && valueIsLive(out16x8[1]) && valueIsLive(act16)

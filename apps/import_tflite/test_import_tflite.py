@@ -633,6 +633,28 @@ def constant_operands():
     return tf.keras.Model(x, L.Lambda(lambda t: tf.argmax(t, axis=-1, output_type=tf.int32))(y))
 
 
+def resize_ops():
+    """RESIZE_NEAREST_NEIGHBOR and RESIZE_BILINEAR in every mode TFLite
+    Micro runs: neither flag (tf.compat.v1's default), align_corners, and
+    half_pixel_centers (tf.image.resize), upsampling
+    and downsampling, by integer and by fractional factors. The first resize
+    maps 26 rows to 22, where TFLite's float32 index differs from the exact
+    quotient (output row 11 reads input row 12, not 13)."""
+    L = tf.keras.layers
+    v1 = tf.compat.v1.image
+    x = L.Input((26, 6, 3))
+    y = L.Conv2D(4, 3, padding="same")(x)                                                  # 26 x 6
+    y = L.Lambda(lambda t: v1.resize_nearest_neighbor(t, (22, 9)))(y)                      # 22 x 9
+    y = L.Lambda(lambda t: v1.resize_bilinear(t, (13, 11), align_corners=True))(y)         # 13 x 11
+    y = L.Lambda(lambda t: tf.image.resize(t, (26, 22)))(y)                                # 26 x 22
+    y = L.Conv2D(4, 3, strides=2)(y)                                                       # 12 x 10
+    y = L.Lambda(lambda t: tf.image.resize(t, (24, 20), method="nearest"))(y)              # 24 x 20
+    y = L.Lambda(lambda t: v1.resize_nearest_neighbor(t, (9, 7), align_corners=True))(y)   # 9 x 7
+    y = L.Lambda(lambda t: tf.image.resize(t, (5, 4)))(y)                                  # 5 x 4
+    y = L.Lambda(lambda t: v1.resize_bilinear(t, (11, 3)))(y)                              # 11 x 3
+    return tf.keras.Model(x, L.Dense(5)(L.Flatten()(y)))
+
+
 def stream_time_h():
     """Time along H, frames of 5 x 3 values. One tensor (a) is read by
     windows of 3 and of 5 frames, so its history serves two offsets; a
@@ -794,7 +816,8 @@ class FlatbufferReader(unittest.TestCase):
                     self.assertEqual(value, ref_value, (o.op, key))
 
     def test_reader_matches_tensorflow(self):
-        for build, seed in ((residual_cnn, 1), (gap_sigmoid, 2), (mlp_tanh, 3), (global_avgpool_relu, 4)):
+        for build, seed in ((residual_cnn, 1), (gap_sigmoid, 2), (mlp_tanh, 3), (global_avgpool_relu, 4),
+                            (elementwise_ops, 21), (constant_operands, 22), (resize_ops, 23)):
             blob = convert(build(), seed=seed)
             self.check(blob)
         self.check(convert(mlp_tanh(), seed=5, int_io=False))
@@ -1093,6 +1116,26 @@ class EndToEnd(unittest.TestCase):
         want = tflm_int8_outputs(blob, qs, False)
         with tempfile.TemporaryDirectory() as d:
             exe, _, _ = build_model(blob, d, "constblob", weights_blob=True)
+            got = run_exe(exe, qs)
+        np.testing.assert_array_equal(got, want)
+
+    def test_resize(self):
+        layers, _ = self.check(resize_ops(), 23, ["RESIZE_NEAREST_NEIGHBOR", "RESIZE_BILINEAR"])
+        modes = {(l.op_type, l.geometry["AlignCorners"], l.geometry["HalfPixelCenters"])
+                 for l in layers if l.op_type.startswith("Resize")}
+        for kind in ("ResizeNearest", "ResizeBilinear"):
+            for flags in ((False, False), (True, False), (False, True)):
+                self.assertIn((kind,) + flags, modes)
+        first = next(l.geometry for l in layers if l.op_type == "ResizeNearest")
+        self.assertEqual((first["InputHeight"], first["OutputHeight"]), (26, 22))
+        rows = tt.cg.nearest_indices(26, 22, False, False)
+        self.assertNotEqual(rows, [min(x * 26 // 22, 25) for x in range(22)],
+                            "the float32 rows differ from the exact quotient")
+        blob = convert(resize_ops(), seed=23)
+        qs = random_inputs(blob, 16, 23)
+        want = tflm_int8_outputs(blob, qs, False)
+        with tempfile.TemporaryDirectory() as d:
+            exe, _, _ = build_model(blob, d, "resizeblob", weights_blob=True)
             got = run_exe(exe, qs)
         np.testing.assert_array_equal(got, want)
 
@@ -1829,6 +1872,19 @@ class Refusals(unittest.TestCase):
         y = L.Dense(200)(x)
         self.refuses(tf.keras.Model(x, L.Lambda(lambda t: tf.argmax(t, axis=-1, output_type=tf.int32))(y)),
                      "indices up to 127")
+
+    def test_resize_limits(self):
+        L = tf.keras.layers
+        # TFLite's bilinear kernel reads input row 1 of a 1-row input when it
+        # resizes it to 62 rows.
+        x = L.Input((1, 2, 3))
+        y = L.Conv2D(4, 1)(x)
+        y = L.Lambda(lambda t: tf.compat.v1.image.resize_bilinear(t, (62, 2)))(y)
+        self.refuses(tf.keras.Model(x, L.Dense(3)(L.Flatten()(y))), "reads past the input")
+        x = L.Input((4, 4, 3))
+        y = L.Lambda(lambda t: tf.image.resize(t, (8, 8), method="nearest"))(L.Conv2D(4, 1)(x))
+        self.refuses(tf.keras.Model(x, L.Dense(3)(L.Flatten()(y))),
+                     "RESIZE_NEAREST_NEIGHBOR is not supported in a 16x8 model", sixteen=True)
 
     def test_sixteen_by_eight_sub(self):
         L = tf.keras.layers
