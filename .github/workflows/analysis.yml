@@ -530,7 +530,11 @@ jobs:
 
   rvv-qemu:
     name: RISC-V vector backend (QEMU)
-    runs-on: ubuntu-latest
+    # Pinned to 24.04: from 25.10 Ubuntu builds riscv64 for the RVA23 profile,
+    # and its static C library uses RVA23 extensions and 64-bit vector
+    # elements, so it traps on the plain rv64 CPU and can never run on a
+    # Zve32x CPU (ELEN 32). 24.04's sysroot is plain rv64gc.
+    runs-on: ubuntu-24.04
     needs: changes
     # The RVV backend (TINYMIND_ENABLE_SIMD_RVV) runs on no runner, so the
     # exhaustive and quantization suites are cross-built for riscv64, linked
