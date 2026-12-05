@@ -48,6 +48,10 @@
  * more than D bytes below the input is safe too; one with the output above
  * the input's start is not, unless the two do not overlap at all.
  *
+ * The OpenMP build (TINYMIND_ENABLE_OPENMP) keeps the order too: it splits
+ * the filters of one output row across threads, and every thread finishes
+ * that row before the next one starts.
+ *
  * QOverlap<Layer>::supported() says whether a layer keeps that order, and
  * displacement() gives the smallest D in bytes. The code generator
  * (apps/import_onnx/tinymind_model_codegen.py, plan_memory) plans with the

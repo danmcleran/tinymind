@@ -225,6 +225,12 @@ BOOST_AUTO_TEST_CASE(test_qoverlap_detects_a_short_displacement)
     fixture.bind(layer, qoverlap_test::PerChannelTag<true>());
     const std::size_t gap = ::tinymind::QOverlap<DirectConv>::displacement();
     BOOST_TEST(gap == 8u * 72u - 7u * 64u);
+#if !TINYMIND_ENABLE_OPENMP
+    // In the OpenMP build the filters of one output row run on several
+    // threads, so this deliberate clobbering is also a data race, which the
+    // TSan job reports. The placement at the displacement below races with
+    // nothing: each row's threads join before the next row starts.
     BOOST_TEST(!(overlappedMatches<DirectConv, int8_t, int8_t>(layer, 0u, 32u)));
+#endif
     BOOST_TEST((overlappedMatches<DirectConv, int8_t, int8_t>(layer, gap, 32u)));
 }
