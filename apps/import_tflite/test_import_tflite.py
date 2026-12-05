@@ -631,6 +631,21 @@ def global_avgpool_relu():
     return tf.keras.Model(x, y)
 
 
+def overlap_chain():
+    # Convolutions and pools on the row-ordered kernels, each with an input
+    # that dies with it: padded and unpadded, strided, max and average pools.
+    L = tf.keras.layers
+    x = L.Input((16, 12, 4))
+    y = L.Conv2D(12, 3, padding="same", activation="relu")(x)
+    y = L.AveragePooling2D(3, strides=1, padding="same")(y)
+    y = L.Conv2D(12, 3, padding="same")(y)
+    y = L.MaxPooling2D(3, strides=1, padding="same")(y)
+    y = L.Conv2D(8, 3, strides=2, padding="valid", activation="relu")(y)
+    y = L.Flatten()(y)
+    y = L.Dense(6)(y)
+    return tf.keras.Model(x, y)
+
+
 def same_pooling():
     """TFLite SAME pooling, every split: 3x3 stride 2 over 9 rows (one row
     before and after) and 11 columns, 2x2 stride 2 over odd sizes (the odd
@@ -1643,6 +1658,38 @@ class EndToEnd(unittest.TestCase):
     def test_in_place_off(self):
         self.check(residual_cnn(), 5, ["ADD"], in_place=False, n=12)
 
+    def test_overlapped_outputs(self):
+        """Layers that write over their dying input give TFLM's outputs, in
+        a smaller arena than with every buffer apart."""
+        layers, gen = self.check(overlap_chain(), 21, ["CONV_2D", "MAX_POOL_2D", "AVERAGE_POOL_2D"])
+        self.assertEqual({layers[i].op_type for i, _, _ in gen.overlapped}, {"Conv", "MaxPool", "AvgPool2D"})
+        _, apart = self.check(overlap_chain(), 21, [], overlap=False, n=4)
+        self.assertEqual(apart.overlapped, [])
+        self.assertLess(gen.plan.arena_size, apart.plan.arena_size)
+        self.assertLessEqual(gen.plan.lower_bound, gen.plan.arena_size)
+
+    def test_overlap_static_assert_catches_a_short_displacement(self):
+        """The generated static_assert must fail to compile when the planner
+        puts an output closer to its input than the kernel allows."""
+        blob = convert(overlap_chain(), seed=21)
+        with tempfile.TemporaryDirectory() as d:
+            build_model(blob, d, "gap")   # the control builds
+        real = tt.cg.overlap_displacement
+        try:
+            tt.cg.overlap_displacement = lambda layer, elem: (None if real(layer, elem) is None
+                                                              else max(0, real(layer, elem) - 64))
+            with tempfile.TemporaryDirectory() as d:
+                with self.assertRaises(subprocess.CalledProcessError):
+                    build_model(blob, d, "gap")
+                done = subprocess.run([GXX, "-std=c++14", "-fsyntax-only", "-DTINYMIND_ENABLE_QUANTIZATION=1",
+                                       "-I" + os.path.join(REPO, "cpp"), "-I" + os.path.join(REPO, "cpp", "include"),
+                                       "-I" + os.path.join(REPO, "include"), "-I" + d,
+                                       os.path.join(d, "gap_driver.cpp")], capture_output=True, text=True)
+        finally:
+            tt.cg.overlap_displacement = real
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("may not write over its input this way", done.stderr)
+
 
 @unittest.skipUnless(HAVE_STACK, "needs tensorflow and tflite-micro")
 @unittest.skipIf(GXX is None, "needs g++")
@@ -1816,6 +1863,8 @@ MLPERF_MODELS = {
     "kws_ref_model.tflite": "aeea436800704fce17b17292e4412630ad856e9d777c044c64ef748a880bd0ae",
     "pretrainedResnet_quant.tflite": "3c002613d1b2475eb51dd78dfb85a546c8ae658dee71cf6ade43b022fe205415",
 }
+# The arenas the generated models need (the docs quote them).
+MLPERF_ARENAS = {"kws_ref_model.tflite": 16000, "pretrainedResnet_quant.tflite": 33792}
 # The streaming wake word model (MLPerf Tiny v1.3), from the same commit.
 MLPERF_STREAMING = ("str_ww_ref_model.tflite", "3af8550895ba7d5c584277102b5075c52dcfa63ba9d2b2240f37c4e6abd5dd2b")
 MLPERF_DIR = os.environ.get("TINYMIND_MLPERF_TFLITE_DIR", os.path.join(
@@ -1843,6 +1892,9 @@ class MLPerfTinyModels(unittest.TestCase):
                 got = run_exe(exe, qs)
             self.assertEqual(int((got != want).sum()), 0, name)
             self.assertGreater(len(np.unique(want)), 10, name)
+            # The arenas the docs quote. ResNet-8's convolutions write over
+            # their dying inputs: 33,792 bytes, against 49,152 apart.
+            self.assertEqual(gen.plan.arena_size, MLPERF_ARENAS[name], name)
 
     @unittest.skipUnless(os.path.exists(os.path.join(MLPERF_DIR, MLPERF_STREAMING[0])),
                          "streaming wake word model not downloaded")

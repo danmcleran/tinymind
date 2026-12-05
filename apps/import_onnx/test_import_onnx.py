@@ -1806,11 +1806,13 @@ class Emitter(unittest.TestCase):
 # Whole-model code generation (tinymind_model_codegen).
 # ---------------------------------------------------------------------------
 
-def simulate_plan(layers, sizes, plan):
+def simulate_plan(layers, sizes, plan, overlap=None):
     """Run the plan on a byte-tagged arena, independently of the planner's
     own bookkeeping: each layer checks that every arena input still holds the
     bytes its producer wrote, then stamps its output. An element-wise layer may
-    write over the input it reads. Returns the first violation, or None."""
+    write over the input it reads, and a layer in overlap over its one input
+    when its output starts at least that many bytes below it. Returns the
+    first violation, or None."""
     last = len(layers) - 1
     arena = [None] * max(plan.arena_size, 1)
     for i, layer in enumerate(layers):
@@ -1825,6 +1827,8 @@ def simulate_plan(layers, sizes, plan):
         o = plan.offsets[i]
         for j in layer.sources:
             if j < 0 or layer.op_type in cg.IN_PLACE_OPS and plan.offsets[j] == o:
+                continue
+            if overlap and i in overlap and plan.offsets[j] - o >= overlap[i]:
                 continue
             if o < plan.offsets[j] + sizes[j] and plan.offsets[j] < o + sizes[i]:
                 return f"layer {i} writes over its input {j}"
@@ -1844,8 +1848,8 @@ class Planner(unittest.TestCase):
 
     def plan(self, layers, sizes, **kw):
         plan = cg.plan_memory(layers, sizes, **kw)
-        cg.check_plan(plan)
-        self.assertIsNone(simulate_plan(layers, sizes, plan))
+        cg.check_plan(plan, layers, kw.get("overlap"))
+        self.assertIsNone(simulate_plan(layers, sizes, plan, kw.get("overlap")))
         self.assertLessEqual(plan.lower_bound, plan.arena_size)
         self.assertLessEqual(plan.arena_size, plan.unshared_size)
         return plan
@@ -1907,6 +1911,78 @@ class Planner(unittest.TestCase):
             for in_place in (True, False):
                 with self.subTest(trial=trial, in_place=in_place):
                     self.plan(layers, sizes, in_place=in_place)
+
+    def test_overlap_shares_bytes_with_a_dying_input(self):
+        # conv0 -> conv1 (output at least 20 bytes below its input) -> dense:
+        # 120 bytes instead of 200.
+        layers = [_rec("Conv", [-1]), _rec("Conv", [0]), _rec("Dense", [1])]
+        sizes = {0: 100, 1: 100, 2: 4}
+        self.assertEqual(self.plan(layers, sizes).arena_size, 200)
+        plan = self.plan(layers, sizes, overlap={1: 20})
+        self.assertEqual(plan.arena_size, 120)
+        self.assertEqual(plan.lower_bound, 120)
+        self.assertEqual(plan.offsets[0] - plan.offsets[1], 20)
+        # Displacements are aligned up: 21 bytes take 24.
+        self.assertEqual(self.plan(layers, sizes, overlap={1: 21}).arena_size, 124)
+        # A displacement as large as the output shares nothing.
+        self.assertEqual(self.plan(layers, sizes, overlap={1: 100}).arena_size, 200)
+
+    def test_overlap_chain_drifts_down(self):
+        # A second overlapped layer (conv2, 8 bytes below conv1) must go
+        # below conv1, which already sits 20 below conv0: 128 bytes, though
+        # no single layer needs more than 120.
+        layers = [_rec("Conv", [-1]), _rec("Conv", [0]), _rec("Conv", [1]), _rec("Dense", [2])]
+        sizes = {0: 100, 1: 100, 2: 40, 3: 4}
+        plan = self.plan(layers, sizes, overlap={1: 20, 2: 8})
+        self.assertEqual(plan.arena_size, 128)
+        self.assertEqual(plan.lower_bound, 120)
+
+    def test_overlap_needs_its_input_to_die(self):
+        # conv0 feeds the add after conv1, so conv1 may not write over it.
+        layers = [_rec("Conv", [-1]), _rec("Conv", [0]), _rec("Add", [1, 0]), _rec("Dense", [2])]
+        sizes = {0: 64, 1: 64, 2: 64, 3: 4}
+        plan = self.plan(layers, sizes, overlap={1: 8})
+        self.assertEqual(plan.arena_size, self.plan(layers, sizes).arena_size)
+        a, b = plan.offsets[0], plan.offsets[1]
+        self.assertTrue(a + 64 <= b or b + 64 <= a)
+
+    def test_overlap_never_grows_the_arena(self):
+        rng = np.random.default_rng(7)
+        for trial in range(300):
+            n = int(rng.integers(3, 12))
+            layers, sizes, overlap = [], {}, {}
+            for i in range(n):
+                if i >= 2 and rng.random() < 0.25:
+                    srcs = [int(rng.integers(0, i)), i - 1]
+                    sizes[i] = sizes[srcs[0]]
+                    if sizes[srcs[1]] != sizes[i]:
+                        srcs[1] = srcs[0]
+                    layers.append(_rec("Add", srcs, name=f"l{i}"))
+                    continue
+                srcs = [int(rng.integers(-1, i)) if i else -1]
+                sizes[i] = int(rng.integers(4, 200))
+                layers.append(_rec("Conv", srcs, name=f"l{i}"))
+                if srcs[0] >= 0 and rng.random() < 0.7:
+                    overlap[i] = int(rng.integers(0, 2 * max(sizes[i], sizes[srcs[0]])))
+            with self.subTest(trial=trial):
+                plain = self.plan(layers, sizes)
+                plan = self.plan(layers, sizes, overlap=overlap)
+                self.assertLessEqual(plan.arena_size, plain.arena_size)
+
+    def test_simulator_catches_a_short_overlap(self):
+        """Moving an overlapped output closer to its input than its
+        displacement allows must fail both checks."""
+        layers = [_rec("Conv", [-1]), _rec("Conv", [0]), _rec("Dense", [1])]
+        sizes = {0: 64, 1: 64, 2: 4}
+        plan = cg.plan_memory(layers, sizes, overlap={1: 16})
+        self.assertEqual(plan.offsets[0] - plan.offsets[1], 16)
+        for b in plan.buffers:
+            if 1 in b.layers:
+                b.offset += 4
+        plan.offsets[1] += 4
+        self.assertIsNotNone(simulate_plan(layers, sizes, plan, {1: 16}))
+        with self.assertRaises(AssertionError):
+            cg.check_plan(plan, layers, {1: 16})
 
     def test_simulator_catches_a_broken_plan(self):
         """The checks above must be able to fail: put every buffer at offset 0."""
@@ -2237,7 +2313,7 @@ def refresh_crcs(data: bytes) -> bytes:
 
 
 def compile_model(layers, workdir, tag, in_place=True, extra=(), int4_dense=False, activation_bits=8,
-                  int4_conv=False, palette_bits=None, palette_per_channel=True):
+                  int4_conv=False, palette_bits=None, palette_per_channel=True, overlap=True):
     """Generate weights.hpp + model.hpp and build a driver around forward().
     Built freestanding (FLOAT=0, STD=0): the generated model must not need
     the host-only builders."""
@@ -2247,7 +2323,7 @@ def compile_model(layers, workdir, tag, in_place=True, extra=(), int4_dense=Fals
     generated = cg.emit_model_header(model, tag, layers, os.path.basename(weights), in_place=in_place,
                                      int4_dense=int4_dense, activation_bits=activation_bits,
                                      int4_conv=int4_conv, palette_bits=palette_bits,
-                                     palette_per_channel=palette_per_channel)
+                                     palette_per_channel=palette_per_channel, overlap=overlap)
     src = MODEL_DRIVER.replace("@HEADER@", os.path.basename(model)).replace("@NS@", tag)
     exe = _compile(src, workdir, f"{tag}_driver",
                    ["-DTINYMIND_ENABLE_QUANTIZATION=1", "-DTINYMIND_ENABLE_FLOAT=0", "-DTINYMIND_ENABLE_STD=0"]
@@ -2319,7 +2395,7 @@ class ModelCodegen(unittest.TestCase):
         for in_place in (True, False):
             exes[in_place], gen = compile_model(layers, self.workdir, f"{tag}_{int(in_place)}", in_place)
             plans[in_place] = gen.plan
-            self.assertIsNone(simulate_plan(layers, gen.sizes, gen.plan))
+            self.assertIsNone(simulate_plan(layers, gen.sizes, gen.plan, gen.overlap))
         want, got, got_no_in_place = run_exes([hand, exes[True], exes[False]],
                                               nhwc_inputs(GRAPH_INPUT_SHAPE, layers[0]))
         np.testing.assert_array_equal(got, want)
@@ -2360,7 +2436,16 @@ class ModelCodegen(unittest.TestCase):
             exe, gen = compile_model(layers, self.workdir, tag)
             want, got = run_exes([hand, exe], nhwc_inputs(INPUT_SHAPE, layers[0]))
             np.testing.assert_array_equal(got, want, err_msg=fmt)
-            self.assertEqual(gen.plan.arena_size, gen.sizes[0] + gen.sizes[1])
+            self.assertIsNone(simulate_plan(layers, gen.sizes, gen.plan, gen.overlap))
+            # The second convolution writes over the first one's output, which
+            # dies there; apart, the two take the arena.
+            self.assertEqual([i for i, _, _ in gen.overlapped], [1])
+            self.assertLess(gen.plan.arena_size, gen.sizes[0] + gen.sizes[1])
+            apart_exe, apart = compile_model(layers, self.workdir, tag + "_apart", overlap=False)
+            (got_apart,) = run_exes([apart_exe], nhwc_inputs(INPUT_SHAPE, layers[0]))
+            np.testing.assert_array_equal(got_apart, want, err_msg=fmt)
+            self.assertEqual(apart.overlapped, [])
+            self.assertEqual(apart.plan.arena_size, gen.sizes[0] + gen.sizes[1])
 
     def test_lut_activations_match_onnx_runtime(self):
         for fmt in ("QDQ", "QOperator"):
@@ -2719,7 +2804,7 @@ class ModelCodegen(unittest.TestCase):
         layers = ti.parse_onnx_model(path)
         exe8, g8 = compile_model(layers, self.workdir, tag + "_8")
         exe16, g16 = compile_model(layers, self.workdir, tag + "_16", activation_bits=16, extra=extra)
-        self.assertIsNone(simulate_plan(layers, g16.sizes, g16.plan))
+        self.assertIsNone(simulate_plan(layers, {j: 2 * v for j, v in g16.sizes.items()}, g16.plan, g16.overlap))
         self.assertEqual(g16.weight_bytes, g8.weight_bytes)
         first = next(l for l in layers if -1 in l.sources)
         last = layers[-1]
@@ -3193,7 +3278,7 @@ class TrainableModels(unittest.TestCase):
                 self.assertEqual(owner.last, end, f"{layers[j].name}: kept tensor dies before backward()")
         self.assertIn(layers[gen.train.first].sources[0], set(gen.train.keep) | {-1})
         check_delta_plan(self, layers, gen.sizes, gen.train)
-        self.assertIsNone(simulate_plan(layers, gen.sizes, gen.plan))
+        self.assertIsNone(simulate_plan(layers, gen.sizes, gen.plan, gen.overlap))
         plain, _ = compile_model(layers, self.workdir, tag + "_plain")
         inputs = nhwc_inputs(input_shape, layers[0], n=6, seed=11)
         classes = gen.sizes[len(layers) - 1]

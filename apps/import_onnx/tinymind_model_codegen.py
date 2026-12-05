@@ -95,7 +95,7 @@ class MemoryPlan:
     offsets: dict            # layer index -> arena offset of its output
     arena_size: int          # bytes the planned arena needs
     unshared_size: int       # bytes if every output had its own buffer
-    lower_bound: int         # bytes live at the busiest layer; no plan beats it
+    lower_bound: int         # bytes live at the busiest layer (an overlapped pair at its least); no plan beats it
     alignment: int
 
 
@@ -112,8 +112,113 @@ IN_PLACE_OPS = ("Relu", "Sigmoid", "Tanh", "HardSwish", "HardSigmoid", "Gelu", "
 LUT_OPS = ("Sigmoid", "Tanh", "HardSwish", "HardSigmoid", "Gelu", "LeakyRelu", "Lookup")
 
 
+def _place_first_fit(buffers) -> None:
+    """TFLite Micro's greedy-by-size: the largest buffer first, each at the
+    lowest aligned offset that overlaps no buffer it is live beside."""
+    placed: list[PlannedBuffer] = []
+    for buf in sorted(buffers, key=lambda b: (-b.size, b.first)):
+        clashes = sorted((p for p in placed if p.first <= buf.last and buf.first <= p.last),
+                         key=lambda p: p.offset)
+        offset = 0
+        for p in clashes:
+            if offset + buf.size <= p.offset:
+                break
+            offset = max(offset, p.offset + p.size)
+        buf.offset = offset
+        placed.append(buf)
+
+
+def _place_overlapping(buffers, below: dict) -> None:
+    """Greedy-by-size placement where some pairs may share bytes.
+
+    below maps id(buffer) to [(source buffer, d)]: the buffer holds a layer's
+    output that may lie over that source, its input, as long as it starts at
+    least d bytes below it (cpp/qoverlap.hpp); the two are live together only
+    during that layer. Offsets may go negative while placing, since an output
+    goes below its input, and are shifted to start at 0 at the end. Each
+    buffer takes the candidate offset that keeps the arena's extent smallest.
+    """
+    above: dict = {}
+    for b in buffers:
+        for src, d in below.get(id(b), ()):
+            above.setdefault(id(src), []).append((b, d))
+    placed: list[PlannedBuffer] = []
+    placed_ids: set = set()
+    lo, hi = 0, 0
+    for buf in sorted(buffers, key=lambda b: (-b.size, b.first)):
+        clashes = [p for p in placed if p.first <= buf.last and buf.first <= p.last]
+        under = {id(q): d for q, d in below.get(id(buf), ()) if id(q) in placed_ids}
+        over = {id(q): d for q, d in above.get(id(buf), ()) if id(q) in placed_ids}
+
+        def fits(x: int) -> bool:
+            for p in clashes:
+                if x + buf.size <= p.offset or p.offset + p.size <= x:
+                    continue
+                if id(p) in under and x <= p.offset - under[id(p)]:
+                    continue
+                if id(p) in over and x >= p.offset + over[id(p)]:
+                    continue
+                return False
+            return True
+
+        candidates = {0}
+        for p in clashes:
+            candidates.add(p.offset + p.size)
+            candidates.add(p.offset - buf.size)
+            if id(p) in under:
+                candidates.add(p.offset - under[id(p)])
+            if id(p) in over:
+                candidates.add(p.offset + over[id(p)])
+        best = None
+        for x in sorted(candidates, key=lambda c: (max(hi, c + buf.size) - min(lo, c) if placed
+                                                   else buf.size, abs(c), c)):
+            if fits(x):
+                best = x
+                break
+        buf.offset = best
+        lo = min(lo, best) if placed else best
+        hi = max(hi, best + buf.size) if placed else best + buf.size
+        placed.append(buf)
+        placed_ids.add(id(buf))
+    for b in buffers:
+        b.offset -= lo
+
+
+def overlap_displacement(layer, elem: int) -> Optional[int]:
+    """The bytes a layer's output must start below its input to overlap it
+    (QOverlap<Layer>::displacement() in cpp/qoverlap.hpp), or None for a
+    layer whose kernel rereads its whole input (depthwise, pointwise, global
+    pooling, dilated or grouped convolutions). The caller excludes int4 and
+    palettized convolutions."""
+    op = layer.op_type
+    g = layer.geometry or {}
+    if op == "Conv":
+        if _is_general_conv(layer) or _is_pointwise(layer):
+            return None
+        out_c = g["NumFilters"]
+    elif op == "MaxPool":
+        out_c = g["InputChannels"]
+    elif op == "AvgPool2D":
+        if g["KernelHeight"] == g["InputHeight"] and g["KernelWidth"] == g["InputWidth"] and not _pool_pads(g):
+            return None
+        out_c = g["InputChannels"]
+    else:
+        return None
+    h, w, c = g["InputHeight"], g["InputWidth"], g["InputChannels"]
+    pad_top = g.get("PadTop", 0)
+    out_h = (h + pad_top + g.get("PadBottom", 0) - g["KernelHeight"]) // g["StrideH"] + 1
+    out_w = (w + g.get("PadLeft", 0) + g.get("PadRight", 0) - g["KernelWidth"]) // g["StrideW"] + 1
+    row_in, row_out = w * c * elem, out_w * out_c * elem
+    worst = 0
+    for r in range(out_h):
+        dead = min(h, max(0, r * g["StrideH"] - pad_top))
+        worst = max(worst, (r + 1) * row_out - dead * row_in)
+    return worst
+
+
 def plan_memory(layers, sizes: dict, alignment: int = 4, in_place: bool = True,
-                skip: frozenset = frozenset(), last_scratch: int = 0, keep: frozenset = frozenset()) -> MemoryPlan:
+                skip: frozenset = frozenset(), last_scratch: int = 0, keep: frozenset = frozenset(),
+                overlap: Optional[dict] = None) -> MemoryPlan:
     """Give every intermediate output an offset into one arena.
 
     A layer's output is live from the layer that writes it to the last layer
@@ -132,6 +237,13 @@ def plan_memory(layers, sizes: dict, alignment: int = 4, in_place: bool = True,
     each at the lowest aligned offset that overlaps no buffer it is live
     beside. The result is never above the unshared total and is usually at
     or near lower_bound, the bytes live during the busiest layer.
+
+    overlap maps a layer index to the bytes its output must start below its
+    input to share bytes with it (overlap_displacement). When that input dies
+    at the layer, the pair may overlap; the planner then also places with
+    overlaps allowed and keeps whichever arena is smaller, so a model never
+    gets a larger arena than without them. lower_bound counts the bytes an
+    overlapped pair needs at the least, max(output, displacement + input).
     """
     n = len(layers)
     last_use = {i: i for i in range(n)}
@@ -170,20 +282,40 @@ def plan_memory(layers, sizes: dict, alignment: int = 4, in_place: bool = True,
         buffers.append(target)
         owner[n - 1] = target
 
-    placed: list[PlannedBuffer] = []
-    for buf in sorted(buffers, key=lambda b: (-b.size, b.first)):
-        clashes = sorted((p for p in placed if p.first <= buf.last and buf.first <= p.last),
-                         key=lambda p: p.offset)
-        offset = 0
-        for p in clashes:
-            if offset + buf.size <= p.offset:
-                break
-            offset = max(offset, p.offset + p.size)
-        buf.offset = offset
-        placed.append(buf)
+    # Pairs that may overlap: a layer with a displacement whose one input is
+    # an activation that dies with it.
+    below: dict = {}
+    saving = {}
+    for i, d in (overlap or {}).items():
+        if i not in owner or d is None:
+            continue
+        srcs = layers[i].sources
+        if len(srcs) != 1 or srcs[0] < 0 or srcs[0] not in owner:
+            continue
+        out_buf, in_buf = owner[i], owner[srcs[0]]
+        if in_buf.last != i or out_buf.first != i or out_buf is in_buf:
+            continue
+        d = _align(d, alignment)
+        if d >= out_buf.size:
+            continue  # the output would clear its input anyway: nothing to share
+        below.setdefault(id(out_buf), []).append((in_buf, d))
+        saving[i] = out_buf.size + in_buf.size - max(out_buf.size, d + in_buf.size)
 
+    _place_first_fit(buffers)
     arena = max((b.offset + b.size for b in buffers), default=0)
-    lower = max((sum(b.size for b in buffers if b.first <= t <= b.last) for t in range(n)), default=0)
+    if below and any(v > 0 for v in saving.values()):
+        first_fit = [b.offset for b in buffers]
+        for b in buffers:
+            b.offset = None
+        _place_overlapping(buffers, below)
+        overlapped = max((b.offset + b.size for b in buffers), default=0)
+        if overlapped < arena:
+            arena = overlapped
+        else:
+            for b, x in zip(buffers, first_fit):
+                b.offset = x
+    lower = max((sum(b.size for b in buffers if b.first <= t <= b.last) - saving.get(t, 0) for t in range(n)),
+                default=0)
     unshared = (sum(_align(sizes[i], alignment) for i in range(n - 1) if i not in skip)
                 + (_align(last_scratch, alignment) if last_scratch else 0))
     offsets = {i: owner[i].offset for i in owner}
@@ -191,8 +323,21 @@ def plan_memory(layers, sizes: dict, alignment: int = 4, in_place: bool = True,
                       unshared_size=unshared, lower_bound=lower, alignment=alignment)
 
 
-def check_plan(plan: MemoryPlan) -> None:
-    """Raise AssertionError if two buffers that are live together overlap."""
+def check_plan(plan: MemoryPlan, layers=None, overlap: Optional[dict] = None) -> None:
+    """Raise AssertionError if two buffers that are live together overlap,
+    other than a layer's output lying at least its displacement below its
+    input (overlap, as given to plan_memory)."""
+    allowed = {}
+    for i, d in (overlap or {}).items():
+        if d is None or layers is None or i not in plan.offsets or len(layers[i].sources) != 1:
+            continue
+        j = layers[i].sources[0]
+        if j in plan.offsets:
+            allowed[(i, j)] = _align(d, plan.alignment)
+    owners = {}
+    for b in plan.buffers:
+        for i in b.layers:
+            owners.setdefault(id(b), []).append(i)
     for a in plan.buffers:
         assert a.offset >= 0 and a.offset % plan.alignment == 0, a
         for b in plan.buffers:
@@ -200,7 +345,14 @@ def check_plan(plan: MemoryPlan) -> None:
                 continue
             live_together = a.first <= b.last and b.first <= a.last
             disjoint = a.offset + a.size <= b.offset or b.offset + b.size <= a.offset
-            assert not live_together or disjoint, (a, b)
+            if not live_together or disjoint:
+                continue
+            # a holds an overlapped output and b its input.
+            ok = any((i, j) in allowed and b.offset - a.offset >= allowed[(i, j)]
+                     for i in owners.get(id(a), ()) for j in owners.get(id(b), ()))
+            ok = ok or any((i, j) in allowed and a.offset - b.offset >= allowed[(i, j)]
+                           for i in owners.get(id(b), ()) for j in owners.get(id(a), ()))
+            assert ok, (a, b)
 
 
 # ----------------------------------------------------------------------------
@@ -949,6 +1101,8 @@ class GeneratedModel:
     train: Optional["TrainPlan"] = None     # set for a trainable model
     stateful: bool = False   # forward() takes a ModelState (an SVDF model)
     adapted: list = field(default_factory=list)   # indices of the layers forwardAdapted() adapts
+    overlapped: list = field(default_factory=list)   # (layer, input, gap): outputs written over their input
+    overlap: dict = field(default_factory=dict)   # layer -> bytes its output must start below its input
 
 
 # ----------------------------------------------------------------------------
@@ -2468,9 +2622,16 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
                       streaming: bool = False, palette_bits: Optional[int] = None,
                       palette_per_channel: bool = True, weights_blob: bool = False,
                       trainable: Optional[dict] = None, train_value_type: str = "float",
-                      adapt: Optional[list] = None, adapt_pixel_step: int = 1) -> GeneratedModel:
+                      adapt: Optional[list] = None, adapt_pixel_step: int = 1,
+                      overlap: bool = True) -> GeneratedModel:
     """Write model.hpp for parsed records whose constants weights_header
     (written by emit_weights_header with the same namespace) holds.
+
+    overlap: let a convolution or pooling layer whose input dies with it
+    write its output over that input, starting far enough below it that no
+    output row lands on an input row the layer still reads
+    (cpp/qoverlap.hpp, plan_memory). The arena never grows; the generated
+    code static_asserts each overlap against QOverlap<Layer>.
 
     int4_dense: run every Dense record as a QDenseInt4 over packed,
     per-channel int4 weights (see requantize_int4()), stored in model.hpp; the
@@ -2633,10 +2794,28 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
                              "needs a rescale no record carries")
 
     det_scratch = detection_scratch_bytes(layers[-1]) if detection else 0
+    overlaps = {}
+    if overlap and stream is None:
+        for i, layer in enumerate(layers[:-1]):
+            if layer.op_type == "Conv" and (int4_conv or palette_bits is not None):
+                continue
+            d = overlap_displacement(layer, elem)
+            if d is not None:
+                overlaps[i] = d
     plan = plan_memory(layers, {j: v * elem for j, v in sizes.items()}, alignment=alignment, in_place=in_place,
                        skip=frozenset(stream.history) if stream is not None else frozenset(),
-                       last_scratch=det_scratch, keep=train.keep if train is not None else frozenset())
-    check_plan(plan)
+                       last_scratch=det_scratch, keep=train.keep if train is not None else frozenset(),
+                       overlap=overlaps)
+    check_plan(plan, layers, overlaps)
+    # The layers whose output shares bytes with their input: (layer, input,
+    # bytes from the output's start to the input's).
+    overlapped = []
+    for i in sorted(overlaps):
+        j = layers[i].sources[0]
+        if i in plan.offsets and j in plan.offsets:
+            gap = plan.offsets[j] - plan.offsets[i]
+            if 0 <= gap < sizes[i] * elem:
+                overlapped.append((i, j, gap))
     if train is not None:
         plan_deltas(layers, sizes, train)
     if adapt_pixel_step < 1:
@@ -2707,6 +2886,8 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
         includes.append("qtrain.hpp")
     if adapted:
         includes.append("qtta.hpp")
+    if overlapped:
+        includes.append("qoverlap.hpp")
 
     p: list[str] = []
     p.append(ti.copyright_block(f"{generator} (model code generation)"))
@@ -3243,6 +3424,12 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
             if spec is not None and isinstance(spec[1], list):
                 p.append(f"        constexpr uint16_t {nm}_train_channels[{len(spec[1])}] = "
                          f"{{{', '.join(str(c) for c in spec[1])}}};\n")
+    for i, _, gap in overlapped:
+        nm = ti.sanitize(layers[i].name)
+        p.append(f"        // {nm} writes its output {gap} bytes below its input, over it.\n"
+                 f"        static_assert(tinymind::QOverlap<{nm}_type>::supported() && "
+                 f"tinymind::QOverlap<{nm}_type>::displacement() <= {gap}u,\n"
+                 f"                      \"{nm}: its kernel may not write over its input this way\");\n")
     p.append("    } // namespace model_detail\n\n")
     blob = None
     if weights_blob:
@@ -3421,7 +3608,8 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
                           weight_bytes=weight_bytes,
                           int4_layers=[int4_records[i] for i in sorted(int4_records)],
                           palette_layers=palette_records, stream=stream, blob=blob,
-                          stateful=bool(stateful), adapted=adapted)
+                          stateful=bool(stateful), adapted=adapted,
+                          overlapped=[(i, j, gap) for i, j, gap in overlapped], overlap=dict(overlaps))
 
 
 def import_onnx_model_with_code(model_path: str, weights_path: str, model_header_path: str,
@@ -3431,7 +3619,8 @@ def import_onnx_model_with_code(model_path: str, weights_path: str, model_header
                                 streaming: bool = False, palette_bits: Optional[int] = None,
                                 palette_per_channel: bool = True, weights_blob: bool = False,
                                 trainable: Optional[dict] = None, train_value_type: str = "float",
-                                adapt: Optional[list] = None, adapt_pixel_step: int = 1):
+                                adapt: Optional[list] = None, adapt_pixel_step: int = 1,
+                                overlap: bool = True):
     """Parse an ONNX model and write both the weights header and model.hpp.
     Returns (layers, GeneratedModel). streaming: write step() instead of
     forward() (see plan_stream). weights_blob: model.hpp binds its trained
@@ -3444,5 +3633,5 @@ def import_onnx_model_with_code(model_path: str, weights_path: str, model_header
                                   palette_bits=palette_bits, palette_per_channel=palette_per_channel,
                                   weights_blob=weights_blob, trainable=trainable,
                                   train_value_type=train_value_type, adapt=adapt,
-                                  adapt_pixel_step=adapt_pixel_step)
+                                  adapt_pixel_step=adapt_pixel_step, overlap=overlap)
     return layers, generated

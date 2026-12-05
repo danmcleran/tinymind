@@ -181,9 +181,25 @@ my_model::forward(input, output, arena);   // int8 NHWC in, int8 out
     needs both at once. A layer's output is live from the layer that writes it
     to the last layer that reads it. An element-wise layer (`Relu`, `Sigmoid`,
     `Tanh`, `Add`) writes over an input that dies there. Placement is TFLite
-    Micro's greedy-by-size. The header states the arena size, the size with
-    one buffer per output (`kModelUnsharedSize`), and the bytes live during
-    the busiest layer (`kModelPeakLiveSize`), which no plan can go below;
+    Micro's greedy-by-size. A convolution or pooling layer whose one input
+    dies with it may also write over that input: these kernels write their
+    output rows in order and never read an input row again once they have
+    moved past it, so an output that starts far enough below its input (the
+    displacement, `QOverlap<Layer>::displacement()` in `cpp/qoverlap.hpp`)
+    only lands on input rows already read. The planner also places the
+    buffers with those overlaps allowed and keeps the smaller arena, so a
+    model never needs more than without them; for each layer it overlaps, the
+    header `static_assert`s that its kernel is one that keeps this order and
+    that its output sits at least the displacement below. MLPerf Tiny's
+    ResNet-8 needs 33,792 bytes this way instead of 49,152. Depthwise,
+    pointwise, global pooling, dilated, grouped, int4 and palettized
+    convolutions read their whole input more than once and are never
+    overlapped. `overlap=False` (`--no-overlap` on the TFLite importer's
+    command line) keeps every output apart from its input. The header states
+    the arena size, the size with one buffer per output
+    (`kModelUnsharedSize`), and the bytes live during the busiest layer, an
+    overlapped pair counted at the least it can take (`kModelPeakLiveSize`),
+    which no plan can go below;
   * `kModelBuffers` (offset, size, live range and the layers stored in each
     buffer) and `kModelLayerNames`, for debugging and plotting;
   * `static_assert`s that each layer type's output size matches the size

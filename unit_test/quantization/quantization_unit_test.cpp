@@ -64,6 +64,7 @@
 #include "qlstmsequence.hpp"
 #include "qsvdf.hpp"
 #include "qtta.hpp"
+#include "qoverlap.hpp"
 #include "qbatchnorm.hpp"
 #include "qlayernorm.hpp"
 #include "qsoftmax.hpp"
@@ -9028,5 +9029,6 @@ BOOST_AUTO_TEST_CASE(qstatic_gbdt_policies_match_qgbdt)
 #include "qdetection_tests.hpp"
 #include "qtrain_tests.hpp"
 #include "qtta_tests.hpp"
+#include "qoverlap_tests.hpp"
 
 BOOST_AUTO_TEST_SUITE_END()

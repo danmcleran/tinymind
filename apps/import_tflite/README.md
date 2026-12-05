@@ -64,6 +64,13 @@ layers at test time (`cpp/qtta.hpp`): the model then has `calibrate()`,
 from Python, pass `adapt=[...]` and `adapt_pixel_step`. See the ONNX
 importer's README for the method and the rules.
 
+A convolution or pooling layer whose input dies with it may write its output
+over that input, starting far enough below it that it only overwrites input
+rows already read (`cpp/qoverlap.hpp`). The planner does this only where it
+makes the arena smaller, and the generated header checks each such layer
+with a `static_assert`. `--no-overlap` (`overlap=False` from Python) keeps
+every output apart from its input; see the ONNX importer's README.
+
 A model with a float input and output (QUANTIZE first, DEQUANTIZE last) is
 imported from the int8 tensors behind them: quantize the input with
 `kModelInputScale` / `kModelInputZeroPoint` and read the output on
@@ -351,7 +358,8 @@ make test PY=.venv/bin/python
     `TINYMIND_MLPERF_TFLITE_DIR`), the keyword-spotting DS-CNN and ResNet-8
     are imported with no hand-written code and must match TFLM on every
     output. They do: the DS-CNN in a 16,000-byte arena (72,076 bytes with one
-    buffer per output), ResNet-8 in 49,152 (114,764).
+    buffer per output), ResNet-8 in 33,792 (114,764), its convolutions
+    writing over inputs that die with them (49,152 with `--no-overlap`).
     The streaming wake word model must match as well, both as `forward()`
     and streamed one frame at a time.
   * Every model driver also runs the model one `forwardLayer()` at a time
