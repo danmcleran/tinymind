@@ -32,8 +32,11 @@
 //   ./onnx_digits_int8            accuracy, agreement with ONNX Runtime, CSVs
 //   ./onnx_digits_int8 --golden   int8 logits of the first 16 test digits
 //   ./onnx_digits_int8 --bench    inference time, as CSV
+//   ./onnx_digits_int8 --drift    accuracy under a simulated sensor drift, with
+//                                 and without test-time adaptation, as CSVs
 
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -55,6 +58,9 @@ namespace
     const char* const kLogitsCsv = "onnx_digits_int8_logits.csv";
     const char* const kInt8Blob = "../models/digits_int8.bin";
     const char* const kQatBlob = "../models/digits_qat_int8.bin";
+    const char* const kTrainSet = "../../optical_digits/optdigits.tra";
+    const char* const kDriftCsv = "onnx_digits_int8_drift.csv";
+    const char* const kDriftStreamCsv = "onnx_digits_int8_drift_stream.csv";
 
     // Two weight-blob slots, as a device keeps the bound blob and the update.
     uint8_t blobSlot[2][digits::blob::kModelBlobSize];
@@ -151,6 +157,220 @@ namespace
         return 0;
     }
 
+    // The drift study (--drift). A sensor whose gain and offset have drifted
+    // reads a pixel intensity x in [0, 1] as gain * x + offset, clipped to
+    // [0, 1]; on the model's input grid (scale 1/255, zero point -128) that is
+    // q' = clamp(round(gain * (q + 128)) + offset * 255) - 128. The gain is in
+    // thousandths and the offset in input steps (1/255).
+    const std::size_t kCalibrationDigits = 256;   // the first training digits
+    const uint32_t kDriftMomentumShift = 5;       // EMA momentum 2^-5
+    const std::size_t kDriftOrders = 10;          // stream orders per drift
+    const std::size_t kQuarter = 4;               // observe one frame in four
+    const int32_t kDriftGains[] = {1000, 800, 600, 400};
+    const int32_t kDriftOffsets[] = {-26, 0, 26, 51, 77};
+
+    int8_t trainImages[kCalibrationDigits][digits::kModelInputSize];
+    std::size_t streamOrder[digits::kTestCount];
+
+    void driftImage(const int8_t* in, int8_t* out, int32_t gainMilli, int32_t offset)
+    {
+        for (std::size_t p = 0; p < digits::kModelInputSize; ++p)
+        {
+            const int32_t x = static_cast<int32_t>(in[p]) + 128;
+            int32_t y = (x * gainMilli + 500) / 1000 + offset;
+            y = (y < 0) ? 0 : ((y > 255) ? 255 : y);
+            out[p] = static_cast<int8_t>(y - 128);
+        }
+    }
+
+    // A shuffle of the test digits (Fisher-Yates over a 32-bit LCG).
+    void shuffleStream(uint32_t seed)
+    {
+        for (std::size_t n = 0; n < digits::kTestCount; ++n)
+        {
+            streamOrder[n] = n;
+        }
+        uint32_t state = seed;
+        for (std::size_t n = digits::kTestCount - 1; n > 0; --n)
+        {
+            state = state * 1664525u + 1013904223u;
+            const std::size_t k = static_cast<std::size_t>(state >> 8) % (n + 1);
+            const std::size_t t = streamOrder[n];
+            streamOrder[n] = streamOrder[k];
+            streamOrder[k] = t;
+        }
+    }
+
+    bool loadCalibrationDigits()
+    {
+        std::FILE* f = std::fopen(kTrainSet, "r");
+        if (f == nullptr)
+        {
+            std::fprintf(stderr, "cannot open %s\n", kTrainSet);
+            return false;
+        }
+        for (std::size_t n = 0; n < kCalibrationDigits; ++n)
+        {
+            int v = 0;
+            for (std::size_t p = 0; p < digits::kModelInputSize; ++p)
+            {
+                if (std::fscanf(f, "%d,", &v) != 1 || v < 0 || v > 16)
+                {
+                    std::fclose(f);
+                    std::fprintf(stderr, "%s: bad pixel in row %zu\n", kTrainSet, n);
+                    return false;
+                }
+                trainImages[n][p] = digits::kPixelToInput[v];
+            }
+            if (std::fscanf(f, "%d", &v) != 1)
+            {
+                std::fclose(f);
+                std::fprintf(stderr, "%s: missing label in row %zu\n", kTrainSet, n);
+                return false;
+            }
+        }
+        std::fclose(f);
+        return true;
+    }
+
+    // Accuracy of forwardAdapted() over the test digits in streamOrder, all
+    // drifted alike, observing every frame (every == 1) or one in every.
+    double adaptedAccuracy(const digits::tta::ModelAdaptationTargets& targets, int32_t gainMilli, int32_t offset,
+                           std::size_t every)
+    {
+        int8_t drifted[digits::kModelInputSize];
+        int8_t logits[digits::kModelOutputSize];
+        digits::tta::initAdaptation(ttaAdaptation, targets, kDriftMomentumShift);
+        std::size_t correct = 0;
+        for (std::size_t i = 0; i < digits::kTestCount; ++i)
+        {
+            const std::size_t n = streamOrder[i];
+            driftImage(images[n], drifted, gainMilli, offset);
+            digits::tta::forwardAdapted(ttaAdaptation, drifted, logits, arena, (i % every) == 0);
+            correct += (argmax(logits) == labels[n]) ? 1u : 0u;
+        }
+        return correct / static_cast<double>(digits::kTestCount);
+    }
+
+    void meanAndDeviation(const double* v, std::size_t n, double& mean, double& deviation)
+    {
+        mean = 0.0;
+        for (std::size_t k = 0; k < n; ++k)
+        {
+            mean += v[k];
+        }
+        mean /= static_cast<double>(n);
+        double squares = 0.0;
+        for (std::size_t k = 0; k < n; ++k)
+        {
+            squares += (v[k] - mean) * (v[k] - mean);
+        }
+        deviation = std::sqrt(squares / static_cast<double>(n - 1));
+    }
+
+    int drift()
+    {
+        if (!loadCalibrationDigits())
+        {
+            return 1;
+        }
+        // The clean targets, from training digits the test stream never sees.
+        int8_t logits[digits::kModelOutputSize];
+        digits::tta::resetCalibration(ttaCalibration);
+        for (std::size_t n = 0; n < kCalibrationDigits; ++n)
+        {
+            digits::tta::calibrate(ttaCalibration, trainImages[n], logits, arena);
+        }
+        digits::tta::calibrationTargets(ttaCalibration, ttaTargets);
+
+        std::FILE* grid = std::fopen(kDriftCsv, "w");
+        if (grid == nullptr)
+        {
+            std::fprintf(stderr, "cannot write %s\n", kDriftCsv);
+            return 1;
+        }
+        std::fprintf(grid, "gain,offset,shipped,adapted_mean,adapted_std,adapted_min,quarter_mean,quarter_std\n");
+        std::printf("drift (gain, offset)   shipped   adapted (10 orders)   observing 1 in 4\n");
+        for (const int32_t gain : kDriftGains)
+        {
+            for (const int32_t offset : kDriftOffsets)
+            {
+                int8_t drifted[digits::kModelInputSize];
+                std::size_t shippedCorrect = 0;
+                for (std::size_t n = 0; n < digits::kTestCount; ++n)
+                {
+                    driftImage(images[n], drifted, gain, offset);
+                    digits::forward(drifted, logits, arena);
+                    shippedCorrect += (argmax(logits) == labels[n]) ? 1u : 0u;
+                }
+                const double shipped = shippedCorrect / static_cast<double>(digits::kTestCount);
+                double every[kDriftOrders];
+                double quarter[kDriftOrders];
+                double worst = 1.0;
+                for (std::size_t k = 0; k < kDriftOrders; ++k)
+                {
+                    shuffleStream(static_cast<uint32_t>(k + 1));
+                    every[k] = adaptedAccuracy(ttaTargets, gain, offset, 1);
+                    quarter[k] = adaptedAccuracy(ttaTargets, gain, offset, kQuarter);
+                    worst = (every[k] < worst) ? every[k] : worst;
+                }
+                double everyMean = 0.0;
+                double everyDeviation = 0.0;
+                double quarterMean = 0.0;
+                double quarterDeviation = 0.0;
+                meanAndDeviation(every, kDriftOrders, everyMean, everyDeviation);
+                meanAndDeviation(quarter, kDriftOrders, quarterMean, quarterDeviation);
+                const double g = gain / 1000.0;
+                const double o = offset / 255.0;
+                std::fprintf(grid, "%.3f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f\n", g, o, shipped, everyMean,
+                             everyDeviation, worst, quarterMean, quarterDeviation);
+                std::printf("(%.1f, %+.2f)           %.4f    %.4f +- %.4f       %.4f +- %.4f\n", g, o, shipped,
+                            everyMean, everyDeviation, quarterMean, quarterDeviation);
+            }
+        }
+        std::fclose(grid);
+
+        // A drift that grows over the stream: the gain falls from 1 to 0.4 and
+        // the offset from 0 to -26/255 across the test digits, in file order.
+        std::FILE* stream = std::fopen(kDriftStreamCsv, "w");
+        if (stream == nullptr)
+        {
+            std::fprintf(stderr, "cannot write %s\n", kDriftStreamCsv);
+            return 1;
+        }
+        std::fprintf(stream, "index,gain,offset,shipped,adapted,quarter\n");
+        digits::tta::ModelAdaptation quarterAdaptation;
+        digits::tta::initAdaptation(ttaAdaptation, ttaTargets, kDriftMomentumShift);
+        digits::tta::initAdaptation(quarterAdaptation, ttaTargets, kDriftMomentumShift);
+        const int32_t last = static_cast<int32_t>(digits::kTestCount) - 1;
+        std::size_t shippedCorrect = 0;
+        std::size_t adaptedCorrect = 0;
+        for (std::size_t n = 0; n < digits::kTestCount; ++n)
+        {
+            const int32_t i = static_cast<int32_t>(n);
+            const int32_t gain = 1000 - (600 * i + last / 2) / last;
+            const int32_t offset = -((26 * i + last / 2) / last);
+            int8_t drifted[digits::kModelInputSize];
+            driftImage(images[n], drifted, gain, offset);
+            digits::forward(drifted, logits, arena);
+            const int shipped = (argmax(logits) == labels[n]) ? 1 : 0;
+            digits::tta::forwardAdapted(ttaAdaptation, drifted, logits, arena);
+            const int adapted = (argmax(logits) == labels[n]) ? 1 : 0;
+            digits::tta::forwardAdapted(quarterAdaptation, drifted, logits, arena, (n % kQuarter) == 0);
+            const int quarter = (argmax(logits) == labels[n]) ? 1 : 0;
+            shippedCorrect += static_cast<std::size_t>(shipped);
+            adaptedCorrect += static_cast<std::size_t>(adapted);
+            std::fprintf(stream, "%zu,%.3f,%.4f,%d,%d,%d\n", n, gain / 1000.0, offset / 255.0, shipped, adapted,
+                         quarter);
+        }
+        std::fclose(stream);
+        std::printf("growing drift (gain 1 -> 0.4, offset 0 -> -0.10): shipped %.4f, adapted %.4f\n",
+                    shippedCorrect / static_cast<double>(digits::kTestCount),
+                    adaptedCorrect / static_cast<double>(digits::kTestCount));
+        std::printf("wrote %s and %s\n", kDriftCsv, kDriftStreamCsv);
+        return 0;
+    }
+
     int bench()
     {
         int8_t logits[digits::kModelOutputSize];
@@ -188,6 +408,10 @@ int main(int argc, char* argv[])
     if (argc > 1 && std::strcmp(argv[1], "--bench") == 0)
     {
         return bench();
+    }
+    if (argc > 1 && std::strcmp(argv[1], "--drift") == 0)
+    {
+        return drift();
     }
 
     std::FILE* results = std::fopen(kResultsCsv, "w");

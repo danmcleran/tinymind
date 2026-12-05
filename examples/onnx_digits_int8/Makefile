@@ -28,6 +28,11 @@ run :
 bench :
 	cd ./output && ./onnx_digits_int8 --bench > onnx_digits_int8_bench.csv && cd ../
 
+# Accuracy under a simulated sensor drift, with and without test-time
+# adaptation (model_adapt.hpp); build with `make release` first.
+drift :
+	cd ./output && ./onnx_digits_int8 --drift && cd ../
+
 golden :
 	cd ./output && ./onnx_digits_int8 --golden > onnx_digits_int8.golden && cd ../
 

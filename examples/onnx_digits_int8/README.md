@@ -319,6 +319,48 @@ Each 16x8 load still carries two activations to int8's four: the 16x8 model
 is 22% slower than int8 there, 13% slower on the Cortex-M0+, and 5% faster
 without the DSP backend. The per-layer split is in the bench README.
 
+### Test-time adaptation under sensor drift
+
+`model_adapt.hpp` adds test-time adaptation (`cpp/qtta.hpp`, after FORGE)
+to the int8 model's three convolutions and its depthwise layer.
+`./onnx_digits_int8 --drift` (`make drift`) measures it on the real test
+digits under a simulated drift of the sensor: each pixel intensity x in
+[0, 1] is read as gain * x + offset, clipped to [0, 1], for gains from 1 to
+0.4 and offsets of -26, 0, 26, 51 and 77 input steps (1/255 each, so
+-0.10 to +0.30). The clean targets come from the first
+256 training digits, which the test stream never contains. The adapted
+model observes every frame with momentum 2^-5, and is run over 10 shuffled
+orders of the test set; the shipped model's accuracy does not depend on the
+order.
+
+| gain, then offset | -0.10 | 0 | +0.10 | +0.20 | +0.30 |
+|---|---:|---:|---:|---:|---:|
+| 1.0 | 97.0 / 97.0 | 97.0 / 97.2 | 96.8 / 96.9 | 94.9 / 96.2 | 89.4 / 94.9 |
+| 0.8 | 96.4 / 97.0 | 97.1 / 97.1 | 96.9 / 97.0 | 95.5 / 96.9 | 90.9 / 96.2 |
+| 0.6 | 90.7 / 96.9 | 95.7 / 97.2 | 96.5 / 97.0 | 95.0 / 96.7 | 90.3 / 96.2 |
+| 0.4 | 69.6 / 96.0 | 86.5 / 97.2 | 91.1 / 96.9 | 90.9 / 96.2 | 82.8 / 95.5 |
+
+Each cell is the shipped model's accuracy (%), then the adapted model's
+mean over the 10 orders, whose standard deviation is at most 0.25 points.
+Averaged over the 20 drifts the shipped model scores 92.0% and the adapted
+one 96.6%. Where nothing has drifted the adaptation costs nothing (97.0%
+shipped, 97.2% adapted), and no cell loses more than 0.04 points to it.
+Observing one frame in four, which cuts the observing pass's cost by four
+on the board, averages 96.5% (worst cell 94.7%).
+
+On a stream whose drift grows (the gain falls from 1 to 0.4 and the offset
+from 0 to -0.10 across the test digits, in file order) the shipped model
+scores 92.1% overall and 74.7% on the last 300 digits; the adapted model
+scores 96.7% and 95.7%.
+
+On the NUCLEO-F411RE observing a frame costs 122k cycles on top of
+`forward()`'s 440k (scalar kernels, `-O3`) or 166k (Arm DSP backend); see
+[`benchmarks/tier1_onboard`](../../benchmarks/tier1_onboard). The drift here
+is simulated on the 8 x 8 digits, which are themselves counts of set pixels
+in 4 x 4 blocks rather than a sensor's raw readings, so it shows what the
+adaptation recovers for a gain and offset shift, not every kind of drift a
+real sensor has.
+
 ## Build and run
 
 ```bash
@@ -327,7 +369,8 @@ make release
 make run      # accuracy, agreement with ONNX Runtime, CSVs in output/
 make bench    # output/onnx_digits_int8_bench.csv: microseconds per inference on the host
 make golden   # output/onnx_digits_int8.golden: int8 logits of the first 16 test digits
-make plot     # output/onnx_digits_int8.png (needs matplotlib in a venv)
+make drift    # output/onnx_digits_int8_drift.csv and _drift_stream.csv: accuracy under sensor drift
+make plot     # output/onnx_digits_int8.png, and _drift.png after make drift (needs matplotlib in a venv)
 ```
 
 `make run` writes `output/onnx_digits_int8.csv` (one row per test digit:
@@ -337,6 +380,12 @@ arena buffers), `output/onnx_digits_int8_summary.csv` (arena, unshared and
 busiest-layer bytes, accuracies and logit errors) and
 `output/onnx_digits_int8_logits.csv` (each of the first 256 digits' logits
 from the float-activation reference, the int8 model and the 16x8 model).
+`make drift` writes `output/onnx_digits_int8_drift.csv` (one row per gain
+and offset: the shipped accuracy, and the adapted accuracy's mean, standard
+deviation and minimum over the 10 orders, every frame and one in four
+observed) and `output/onnx_digits_int8_drift_stream.csv` (one row per digit
+of the growing drift: its gain and offset, and whether each model was
+right).
 
 ## Regenerating the model
 
