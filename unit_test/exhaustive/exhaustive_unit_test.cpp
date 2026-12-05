@@ -490,6 +490,15 @@ BOOST_AUTO_TEST_CASE(int8_dot_sve_direct)
 }
 #endif
 
+#if TINYMIND_ENABLE_SIMD_RVV
+BOOST_AUTO_TEST_CASE(int8_dot_rvv_direct)
+{
+    // RVV code is vector-length agnostic too: record the VLEN a run used.
+    std::printf("rvv vector length: %u bits\n", static_cast<unsigned>(tinymind::simd::rvv::vectorBits()));
+    checkInt8DotBackend("rvv-direct", &tinymind::simd::rvv::int8DotWithZeroPoint);
+}
+#endif
+
 #if TINYMIND_ENABLE_SIMD_NEON_FP16
 namespace {
 

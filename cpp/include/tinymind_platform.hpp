@@ -172,6 +172,10 @@
  *                                       Independent of MVE-I per Arm
  *                                       Helium docs (a core may
  *                                       implement either alone).
+ * TINYMIND_ENABLE_SIMD_RVV          - RISC-V Vector extension (RVV 1.0),
+ *                                       V or any embedded subset from
+ *                                       Zve32x up. Requires the target to
+ *                                       define __riscv_vector.
  * TINYMIND_ENABLE_SIMD_ARM_DSP       - AArch32 DSP extension (SMLAD /
  *                                       SXTB16 packed int16 MACs) on
  *                                       Cortex-M4 / M7 / M33 / M35P /
@@ -259,6 +263,10 @@
 
 #ifndef TINYMIND_ENABLE_SIMD_ARM_DSP
 #define TINYMIND_ENABLE_SIMD_ARM_DSP 0
+#endif
+
+#ifndef TINYMIND_ENABLE_SIMD_RVV
+#define TINYMIND_ENABLE_SIMD_RVV 0
 #endif
 
 #ifndef TINYMIND_ENABLE_SIMD_AVX2

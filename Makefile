@@ -611,6 +611,92 @@ check-simd-arm-sve-native :
 
 check-simd-arm : check-simd-arm-neon check-simd-arm-dotprod check-simd-arm-clang check-simd-arm-sve
 
+# RISC-V Vector backend (TINYMIND_ENABLE_SIMD_RVV; CI job "RISC-V vector
+# backend (QEMU)"). No runner has RVV, so the suites are cross-built, linked
+# statically and run under qemu-riscv64. RVV code is vector-length agnostic,
+# so each build runs at several VLENs, and the target checks that the
+# exhaustive suite ran the rvv backend both dispatched and called directly,
+# at the VLEN it asked for.
+#
+#   gcc, V        -march=rv64gcv: exhaustive at RVV_V_VLENS, quantization
+#                 at the shortest and longest.
+#   gcc, Zve32x   -march=rv64gc_zve32x, the embedded profile (ELEN 32), on
+#                 a CPU with Zve32f and no V: exhaustive at RVV_ZVE_VLENS,
+#                 quantization at the first. GCC 13 takes the slide-down
+#                 reduction here (see simd_rvv.hpp); newer GCC, vredsum.
+#   clang, Zve32x the same profile with the slide-down reduction forced
+#                 (-DTINYMIND_RVV_FOLD_REDUCTION=1), so it is tested where
+#                 GCC is new enough to take vredsum: both suites at one
+#                 VLEN, built with -fno-vectorize -fno-slp-vectorize
+#                 (the intrinsics are unaffected; Clang otherwise vectorizes
+#                 the scalar reference too, and the exhaustive cases took
+#                 over 25 minutes under emulation instead of 8).
+#
+# QEMU leaves tail-agnostic and mask-agnostic elements undisturbed unless
+# told otherwise, which would hide a kernel that relies on them; every CPU
+# here sets them to all ones, as hardware may.
+comma          := ,
+RVV_GCC        ?= riscv64-linux-gnu-g++
+RVV_CLANG      ?= $(CLANG_CXX) --target=riscv64-linux-gnu
+QEMU_RISCV64   ?= qemu-riscv64
+RVV_V_VLENS    ?= 128 256 512 1024
+RVV_ZVE_VLENS  ?= 64 128 512
+RVV_CLANG_VLEN ?= 128
+RVV_AGNOSTIC    = $(comma)rvv_ta_all_1s=true$(comma)rvv_ma_all_1s=true
+RVV_FILTER      = test_suite_exhaustive/int8_dot_backend_every_lane:test_suite_exhaustive/int8_dot_rvv_direct
+RVV_DEFS        = -static -DTINYMIND_ENABLE_SIMD_RVV=1 -isystem $(RVV_BOOST_DIR)
+# The suites add -I$(BOOST_HOME), which on a host is /usr or /usr/include: a
+# cross build must not see the host's C headers there before its own sysroot.
+# It gets a directory that holds only a link to the host's Boost headers,
+# as a system directory (-isystem, which makes GCC drop the -I), so Boost's
+# own warnings stay out of -Wpedantic -Werror as they do natively.
+RVV_BOOST_DIR  ?= $(or $(TMPDIR),/tmp)/tinymind-rvv-boost
+
+# $(1) label, $(2) compiler and flags, $(3) QEMU -cpu prefix (vlen= is
+# appended), $(4) VLENs for the exhaustive cases, $(5) VLENs for the
+# quantization suite.
+define rvv_suites
+	@echo "=== check-simd-rvv: $(1): build ==="
+	@cd unit_test/exhaustive && $(MAKE) clean >/dev/null 2>&1 && \
+	  $(MAKE) CC="$(2) $(RVV_DEFS)" BOOST_HOME=$(RVV_BOOST_DIR) >/dev/null 2>&1 || \
+	  { echo "check-simd-rvv FAIL ($(1)): unit_test/exhaustive does not build"; exit 1; }
+	@cd unit_test/quantization && $(MAKE) clean >/dev/null 2>&1 && \
+	  $(MAKE) CC="$(2) $(RVV_DEFS)" BOOST_HOME=$(RVV_BOOST_DIR) >/dev/null 2>&1 || \
+	  { echo "check-simd-rvv FAIL ($(1)): unit_test/quantization does not build"; exit 1; }
+	@for vl in $(4); do \
+		echo "=== check-simd-rvv: $(1): exhaustive, VLEN $$vl ==="; \
+		log=unit_test/exhaustive/output/rvv-$$vl.log; \
+		( cd unit_test/exhaustive/output && timeout 3600 $(QEMU_RISCV64) -cpu $(3)$(RVV_AGNOSTIC),vlen=$$vl ./exhaustive_unit_test \
+		  --run_test='$(RVV_FILTER)' ) > $$log 2>&1; status=$$?; cat $$log; \
+		test $$status -eq 0 || { echo "check-simd-rvv FAIL ($(1)): exhaustive at VLEN $$vl"; exit 1; }; \
+		grep -q "rvv vector length: $$vl bits" $$log || \
+		  { echo "check-simd-rvv FAIL ($(1)): expected VLEN $$vl"; exit 1; }; \
+		for b in rvv rvv-direct; do \
+			grep -q "int8 dot, $$b:" $$log || \
+			  { echo "check-simd-rvv FAIL ($(1)): backend $$b did not run at VLEN $$vl"; exit 1; }; \
+		done; \
+	done
+	@for vl in $(5); do \
+		echo "=== check-simd-rvv: $(1): quantization, VLEN $$vl ==="; \
+		( cd unit_test/quantization/output && timeout 3600 $(QEMU_RISCV64) -cpu $(3)$(RVV_AGNOSTIC),vlen=$$vl ./quantization_unit_test \
+		  --run_test='$(SIMD_ARM_SKIP_SCALAR_16X8)' ) || \
+		  { echo "check-simd-rvv FAIL ($(1)): unit_test/quantization at VLEN $$vl"; exit 1; }; \
+	done
+endef
+
+check-simd-rvv :
+	@command -v $(RVV_GCC) >/dev/null 2>&1 || { echo "ERROR: $(RVV_GCC) not found. sudo apt install g++-riscv64-linux-gnu"; exit 1; }
+	@command -v $(QEMU_RISCV64) >/dev/null 2>&1 || { echo "ERROR: $(QEMU_RISCV64) not found. sudo apt install qemu-user"; exit 1; }
+	@command -v $(CLANG_CXX) >/dev/null 2>&1 || { echo "ERROR: $(CLANG_CXX) not found. sudo apt install clang"; exit 1; }
+	@boost=; for d in $(BOOST_HOME)/boost $(BOOST_HOME)/include/boost /usr/include/boost; do \
+	  if [ -d $$d ]; then boost=$$d; break; fi; done; \
+	  test -n "$$boost" || { echo "ERROR: Boost headers not found (set BOOST_HOME)"; exit 1; }; \
+	  mkdir -p $(RVV_BOOST_DIR) && ln -sfn $$boost $(RVV_BOOST_DIR)/boost
+	$(call rvv_suites,gcc V,$(RVV_GCC) -march=rv64gcv,rv64$(comma)v=true,$(RVV_V_VLENS),$(firstword $(RVV_V_VLENS)) $(lastword $(RVV_V_VLENS)))
+	$(call rvv_suites,gcc Zve32x,$(RVV_GCC) -march=rv64gc_zve32x,rv64$(comma)v=false$(comma)zve32f=true,$(RVV_ZVE_VLENS),$(firstword $(RVV_ZVE_VLENS)))
+	$(call rvv_suites,clang Zve32x,$(RVV_CLANG) -fno-vectorize -fno-slp-vectorize -DTINYMIND_RVV_FOLD_REDUCTION=1 -march=rv64gc_zve32x,rv64$(comma)v=false$(comma)zve32f=true,$(RVV_CLANG_VLEN),$(RVV_CLANG_VLEN))
+	@echo "check-simd-rvv: rvv dispatched and bit-exact (gcc V at VLEN $(RVV_V_VLENS); gcc Zve32x at $(RVV_ZVE_VLENS); clang Zve32x, slide-down reduction, at $(RVV_CLANG_VLEN))"
+
 # The examples unit_test/integration shells out to. That suite compiles nothing
 # itself -- it runs `examples/*/output/<name> --golden` and compares bytes -- so
 # covering it under clang means building its inputs with clang first. Worth

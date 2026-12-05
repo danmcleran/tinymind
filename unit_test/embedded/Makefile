@@ -128,7 +128,7 @@ simd_disabled:
 		-DTINYMIND_ENABLE_SIMD_SVE2=0 -DTINYMIND_ENABLE_SIMD_HELIUM_MVE_I=0 \
 		-DTINYMIND_ENABLE_SIMD_HELIUM_MVE_F=0 -DTINYMIND_ENABLE_SIMD_AVX2=0 \
 		-DTINYMIND_ENABLE_SIMD_AVX_VNNI=0 -DTINYMIND_ENABLE_SIMD_AVX512F=0 \
-		-DTINYMIND_ENABLE_SIMD_AVX512_VNNI=0 -DTINYMIND_ENABLE_OPENMP=0
+		-DTINYMIND_ENABLE_SIMD_AVX512_VNNI=0 -DTINYMIND_ENABLE_SIMD_RVV=0 -DTINYMIND_ENABLE_OPENMP=0
 
 # Phase 14 compile-failure regression. Locks the invariant that dependent
 # SIMD gates without their prerequisite fail at compile time with a
@@ -154,6 +154,8 @@ simd_prereq_regressions:
 	@! $(CC) $(WARN) $(EXPECT_FAIL) -c $(SOURCES) -o /dev/null $(INCLUDES) -DTINYMIND_ENABLE_QUANTIZATION=1 -DTINYMIND_ENABLE_SIMD_AVX512_VNNI=1 2>/dev/null
 	@echo "[prereq] ARM_DSP=1 on a target without __ARM_FEATURE_DSP must fail"
 	@$(CC) $(WARN) $(EXPECT_FAIL) -c $(SOURCES) -o /dev/null $(INCLUDES) -DTINYMIND_ENABLE_QUANTIZATION=1 -DTINYMIND_ENABLE_SIMD_ARM_DSP=1 2>&1 | grep -q "requires a core with the Arm DSP extension"
+	@echo "[prereq] RVV=1 on a target without __riscv_vector must fail"
+	@$(CC) $(WARN) $(EXPECT_FAIL) -c $(SOURCES) -o /dev/null $(INCLUDES) -DTINYMIND_ENABLE_QUANTIZATION=1 -DTINYMIND_ENABLE_SIMD_RVV=1 2>&1 | grep -q "requires a RISC-V target with vector instructions"
 	@echo "[prereq] all prerequisite checks behaved as expected"
 
 # -----------------------------------------------------------------------------
