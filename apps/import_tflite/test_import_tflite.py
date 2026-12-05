@@ -2030,9 +2030,15 @@ class TflmPersonDetect(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             exe, layers, gen = build_model(blob, d, "persondetect")
             got = run_exe(exe, qs)
+            exe_all, _, every = build_model(blob, d, "persondetectall", overlap="all")
+            got_all = run_exe(exe_all, qs)
         self.assertEqual(int((got != want).sum()), 0)
+        self.assertEqual(int((got_all != want).sum()), 0)
         self.assertEqual((layers[0].op_type, layers[0].geometry["NumFilters"]), ("Conv", 8))
         self.assertEqual(gen.plan.arena_size, 55296)
+        # With its depthwise and pointwise layers allowed to overlap too.
+        self.assertTrue(every.banded)
+        self.assertEqual(every.plan.arena_size, 46080)
 
 
 @unittest.skipUnless(HAVE_STACK, "needs tensorflow and tflite-micro")

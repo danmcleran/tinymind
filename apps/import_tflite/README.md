@@ -425,8 +425,9 @@ make test PY=.venv/bin/python
     imported as a plain convolution, bit-exact with TFLM, and refused in a
     16x8 model. TFLM's `person_detect` (a MobileNet v1 over 96x96 grey
     images, whose first depthwise layer has depth multiplier 8 over one
-    channel) is bit-exact with TFLM in a 55,296-byte arena when a TensorFlow
-    Lite Micro tree is present (`TINYMIND_TFLM_DIR`).
+    channel) is bit-exact with TFLM in a 55,296-byte arena (46,080 with
+    `--overlap-all`) when a TensorFlow Lite Micro tree is present
+    (`TINYMIND_TFLM_DIR`).
   * Transposed convolutions (`Conv2DTranspose`: SAME 3x3 at stride 2 with a
     fused ReLU, VALID 2x2 at stride 2, VALID 3x3 at strides 1 and 2),
     bit-exact with TFLM in the `constexpr` and weight-blob builds. Shifting
