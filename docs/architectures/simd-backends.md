@@ -36,6 +36,7 @@ All default `0`. Set both the gate and the matching `-march=` flag.
 | `TINYMIND_ENABLE_SIMD_HELIUM_MVE_I` | Armv8.1-M Helium MVE-I | M-profile integer vector (Cortex-M55 / M85). Mutually exclusive with NEON / SVE |
 | `TINYMIND_ENABLE_SIMD_HELIUM_MVE_F` | Armv8.1-M Helium MVE-F | M-profile float vector. Same exclusivity rule |
 | `TINYMIND_ENABLE_SIMD_ARM_DSP` | AArch32 DSP extension | Cortex-M4 / M7 / M33 / M35P. `SMLAD` does two int16 MACs per cycle; four int8 values per word load, widened with `SXTB16`. Requires `__ARM_FEATURE_DSP`. Clang bare-metal defaults to strict alignment, so pass `-munaligned-access` or word loads split into byte loads |
+| `TINYMIND_ENABLE_SIMD_RVV` | RISC-V Vector extension (RVV 1.0) | The full V extension or any embedded subset from Zve32x up (ELEN 32, the profile RISC-V microcontrollers ship). Vector-length agnostic, like SVE: one binary runs at any VLEN. Requires a target that defines `__riscv_vector` |
 | `TINYMIND_ENABLE_SIMD_AVX2` | x86 AVX2 | 256-bit baseline. Avoids `PMADDUBSW` (saturates on pair-sum) |
 | `TINYMIND_ENABLE_SIMD_AVX_VNNI` | AVX2 + AVX-VNNI | Tiger Lake / Alder Lake / Raptor Lake — `VPDPBUSD` over 256-bit vectors |
 | `TINYMIND_ENABLE_SIMD_AVX512F` | AVX-512 Foundation | 512-bit baseline |
@@ -52,6 +53,7 @@ Each `cpp/include/simd/simd_*.hpp` header opens with a `static_assert` enforcing
 - `AVX_VNNI` requires `AVX2`
 - `AVX512_VNNI` requires `AVX512F`
 - `HELIUM_MVE_I` and `HELIUM_MVE_F` are M-profile only — mutually exclusive with `NEON` and `SVE`
+- `RVV` requires a RISC-V target with vector instructions: the header `#error`s unless the toolchain defines `__riscv_vector` (`-march=rv64gcv`, `-march=rv32imc_zve32x`, ...)
 - `ARM_DSP` requires a target with the DSP extension: the header `#error`s unless the toolchain defines `__ARM_FEATURE_DSP`, so enabling it for a Cortex-M0+ or an AArch64 build fails at compile time rather than at link time on a missing intrinsic
 
 Misconfiguration like `DOTPROD=1, NEON=0` fails at compile time with a readable message. The `simd_prereq_regressions` make target in `unit_test/embedded/Makefile` locks the regression by checking that misconfigured builds fail.
@@ -61,6 +63,7 @@ Misconfiguration like `DOTPROD=1, NEON=0` fails at compile time with a readable 
 The public entry point is `tinymind::simd::int8DotWithZeroPoint` in [`cpp/include/simd/simd_dispatch.hpp`](https://github.com/danmcleran/tinymind/blob/master/cpp/include/simd/simd_dispatch.hpp), plus a templated `dotProductWithZeroPoint<Input, Weight, Accum>` that specializes on `int8_t / int8_t / int32_t`. When multiple gates are enabled in the same build, dispatch resolves to the strongest:
 
 - **x86:** `AVX512_VNNI > AVX512F > AVX_VNNI > AVX2 > scalar`
+- **RISC-V:** `RVV > scalar`
 - **Arm:** `SVE > NEON_DOTPROD > NEON > HELIUM_MVE_I > ARM_DSP > scalar`. SVE comes first because its gate requires the NEON gate, so anywhere later it could never be selected. Every Helium core also has the DSP extension, and MVE's 16-lane reduction beats SMLAD's two lanes
 
 `tinymind::simd::activeBackendName()` returns the resolved choice as a `const char*` for benchmark reports.
@@ -73,13 +76,14 @@ The AVX2 backend deliberately avoids `PMADDUBSW`: that instruction saturates on 
 
 ## How the backends are validated
 
-Every Arm backend and AVX2 is executed in CI, not just compiled, and each is checked bit-exact against the scalar reference (the float gates against a model of their own lane arithmetic). These are blocking checks on every pull request:
+Every Arm backend, the RISC-V vector backend and AVX2 are executed in CI, not just compiled, and each is checked bit-exact against the scalar reference (the float gates against a model of their own lane arithmetic). These are blocking checks on every pull request:
 
 | Backends | Where they run | What is checked |
 |---|---|---|
 | AVX2 | GitHub x86 runner | int8 suites under ASan+UBSan with the backend dispatched, a scalar-vs-AVX2 differential fuzz harness, and a Clang build |
 | NEON, NEON dot product, NEON fp16, SVE | GitHub arm64 runner; SVE also under `qemu-aarch64` at 128-, 256-, 512- and 2048-bit vectors | int8 suites and golden-output examples under ASan+UBSan with each backend dispatched; every backend also called directly against the scalar reference for every lane, every length 0-300 and every offset |
 | `ARM_DSP` (SMLAD) | QEMU `mps2-an386` (Cortex-M4), bare metal | Bit-exact sweep built with GCC and with Clang, plus UBSan images in trap mode; the image must contain an `smlad`, so a silent scalar fallback fails. A CBMC proof also shows it equals the scalar reference for every input |
+| `RVV` | `qemu-riscv64`: the V extension at VLEN 128, 256, 512 and 1024; Zve32x on a CPU without V at VLEN 64, 128 and 512 | The int8 dot product dispatched and called directly, bit-exact for every lane, every length 0-300 and every offset; the quantization suite with the layers dispatched to it. GCC and Clang. QEMU sets tail- and mask-agnostic elements to all ones, as hardware may |
 | `HELIUM_MVE_I`, `HELIUM_MVE_F` | QEMU `mps3-an547` (Cortex-M55), bare metal | MVE-I int8 dot product dispatched and bit-exact; MVE-F fp32 dot product bit-exact against a model of its lane arithmetic; GCC, Clang and UBSan images |
 
 The AVX-512 backends are compiled in CI (the Clang build of every example builds `perf_matrix`'s AVX-512 variants) but run only on a host that has the instructions, and AVX-VNNI is not run in CI.

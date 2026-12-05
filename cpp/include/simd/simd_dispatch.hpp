@@ -42,7 +42,10 @@
  *
  * Backend precedence, highest to lowest:
  *   AVX512_VNNI > AVX512F > AVX_VNNI > AVX2 >
- *   SVE > NEON_DOTPROD > NEON > HELIUM_MVE_I > ARM_DSP > scalar
+ *   SVE > NEON_DOTPROD > NEON > HELIUM_MVE_I > ARM_DSP > RVV > scalar
+ *
+ * RVV is a RISC-V extension, so no other gate can be on beside it; its
+ * place in the order is nominal.
  *
  * SVE sits above the NEON backends because enabling it is the explicit
  * request for it: the SVE gate requires the NEON gate (every SVE core has
@@ -71,6 +74,7 @@
 #include "simd_sve2.hpp"
 #include "simd_helium_mve_i.hpp"
 #include "simd_helium_mve_f.hpp"
+#include "simd_rvv.hpp"
 #include "simd_arm_dsp.hpp"
 #include "simd_avx2.hpp"
 #include "simd_avx_vnni.hpp"
@@ -148,6 +152,8 @@ namespace tinymind { namespace simd {
         return helium_mve_i::int8DotWithZeroPoint(x, w, n, zp);
 #elif TINYMIND_ENABLE_SIMD_ARM_DSP
         return arm_dsp::int8DotWithZeroPoint(x, w, n, zp);
+#elif TINYMIND_ENABLE_SIMD_RVV
+        return rvv::int8DotWithZeroPoint(x, w, n, zp);
 #else
         return int8DotWithZeroPointScalar(x, w, n, zp);
 #endif
@@ -409,6 +415,8 @@ namespace tinymind { namespace simd {
         return "helium_mve_i";
 #elif TINYMIND_ENABLE_SIMD_ARM_DSP
         return "arm_dsp";
+#elif TINYMIND_ENABLE_SIMD_RVV
+        return "rvv";
 #else
         return "scalar";
 #endif
