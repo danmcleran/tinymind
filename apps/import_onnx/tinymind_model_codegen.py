@@ -184,15 +184,27 @@ def _place_overlapping(buffers, below: dict) -> None:
         b.offset -= lo
 
 
-def overlap_displacement(layer, elem: int) -> Optional[int]:
+def overlap_displacement(layer, elem: int, band_rows: Optional[int] = None) -> Optional[int]:
     """The bytes a layer's output must start below its input to overlap it
     (QOverlap<Layer>::displacement() in cpp/qoverlap.hpp), or None for a
     layer whose kernel rereads its whole input (depthwise, pointwise, global
     pooling, dilated or grouped convolutions). The caller excludes int4 and
-    palettized convolutions."""
+    palettized convolutions.
+
+    band_rows: the displacement of a depthwise or pointwise layer run in
+    bands of that many output rows (QBanded in cpp/qbanded.hpp), or None for
+    a layer with fewer output rows than that or of another kind; the other
+    layers then give None."""
     op = layer.op_type
     g = layer.geometry or {}
-    if op == "Conv":
+    if band_rows is not None:
+        if op == "Conv" and _is_pointwise(layer):
+            out_c = g["NumFilters"]
+        elif op in ("DepthwiseConv", "AveragePool") and not _is_general_conv(layer):
+            out_c = g["InputChannels"]
+        else:
+            return None
+    elif op == "Conv":
         if _is_general_conv(layer) or _is_pointwise(layer):
             return None
         out_c = g["NumFilters"]
@@ -209,10 +221,13 @@ def overlap_displacement(layer, elem: int) -> Optional[int]:
     out_h = (h + pad_top + g.get("PadBottom", 0) - g["KernelHeight"]) // g["StrideH"] + 1
     out_w = (w + g.get("PadLeft", 0) + g.get("PadRight", 0) - g["KernelWidth"]) // g["StrideW"] + 1
     row_in, row_out = w * c * elem, out_w * out_c * elem
+    band = 1 if band_rows is None else band_rows
+    if band >= out_h:
+        return None if band_rows is not None else 0
     worst = 0
-    for r in range(out_h):
-        dead = min(h, max(0, r * g["StrideH"] - pad_top))
-        worst = max(worst, (r + 1) * row_out - dead * row_in)
+    for r in range((out_h + band - 1) // band):
+        dead = min(h, max(0, r * band * g["StrideH"] - pad_top))
+        worst = max(worst, min(out_h, (r + 1) * band) * row_out - dead * row_in)
     return worst
 
 
@@ -1103,6 +1118,7 @@ class GeneratedModel:
     adapted: list = field(default_factory=list)   # indices of the layers forwardAdapted() adapts
     overlapped: list = field(default_factory=list)   # (layer, input, gap): outputs written over their input
     overlap: dict = field(default_factory=dict)   # layer -> bytes its output must start below its input
+    banded: dict = field(default_factory=dict)    # layer -> rows per band (QBanded), overlap="all"
 
 
 # ----------------------------------------------------------------------------
@@ -2623,7 +2639,7 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
                       palette_per_channel: bool = True, weights_blob: bool = False,
                       trainable: Optional[dict] = None, train_value_type: str = "float",
                       adapt: Optional[list] = None, adapt_pixel_step: int = 1,
-                      overlap: bool = True) -> GeneratedModel:
+                      overlap=True, overlap_band_rows: int = 1) -> GeneratedModel:
     """Write model.hpp for parsed records whose constants weights_header
     (written by emit_weights_header with the same namespace) holds.
 
@@ -2632,6 +2648,10 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
     output row lands on an input row the layer still reads
     (cpp/qoverlap.hpp, plan_memory). The arena never grows; the generated
     code static_asserts each overlap against QOverlap<Layer>.
+    overlap="all": also depthwise and pointwise layers, which reread their
+    input until they finish; a layer that then overlaps its input is run in
+    bands of overlap_band_rows output rows (QBanded, cpp/qbanded.hpp), at a
+    cost in speed and flash. Int8 models without training or adaptation.
 
     int4_dense: run every Dense record as a QDenseInt4 over packed,
     per-channel int4 weights (see requantize_int4()), stored in model.hpp; the
@@ -2794,12 +2814,22 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
                              "needs a rescale no record carries")
 
     det_scratch = detection_scratch_bytes(layers[-1]) if detection else 0
+    if overlap not in (True, False, "all"):
+        raise ValueError(f"overlap must be True, False or 'all', not {overlap!r}")
+    if overlap_band_rows < 1:
+        raise ValueError("overlap_band_rows must be at least 1")
     overlaps = {}
+    banded = {}   # layer -> rows per band, for the depthwise and pointwise layers run as QBanded
     if overlap and stream is None:
         for i, layer in enumerate(layers[:-1]):
             if layer.op_type == "Conv" and (int4_conv or palette_bits is not None):
                 continue
             d = overlap_displacement(layer, elem)
+            if d is None and overlap == "all" and activation_bits == 8 and not int4_conv \
+                    and palette_bits is None and train is None and i not in adapted:
+                d = overlap_displacement(layer, elem, overlap_band_rows)
+                if d is not None:
+                    banded[i] = overlap_band_rows
             if d is not None:
                 overlaps[i] = d
     plan = plan_memory(layers, {j: v * elem for j, v in sizes.items()}, alignment=alignment, in_place=in_place,
@@ -2816,6 +2846,8 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
             gap = plan.offsets[j] - plan.offsets[i]
             if 0 <= gap < sizes[i] * elem:
                 overlapped.append((i, j, gap))
+    # Band only the layers that overlap: banding costs speed and flash.
+    banded = {i: banded[i] for i, _, _ in overlapped if i in banded}
     if train is not None:
         plan_deltas(layers, sizes, train)
     if adapt_pixel_step < 1:
@@ -2888,6 +2920,8 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
         includes.append("qtta.hpp")
     if overlapped:
         includes.append("qoverlap.hpp")
+    if banded:
+        includes.append("qbanded.hpp")
 
     p: list[str] = []
     p.append(ti.copyright_block(f"{generator} (model code generation)"))
@@ -3601,15 +3635,24 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
         p.append(f"}} // namespace {nested_namespace}\n")
     p.append(f"}} // namespace {namespace}\n")
 
+    text = "".join(p)
+    for i in sorted(banded):
+        nm = ti.sanitize(layers[i].name)
+        text, count = re.subn(
+            r"typedef (tinymind::Q(?:DepthwiseConv2D|PointwiseConv2D|PointwiseConv2DPerChannel)<[^;]*>) "
+            + re.escape(nm) + r"_type;",
+            lambda m: f"typedef tinymind::QBanded<{m.group(1)}, {banded[i]}> {nm}_type;", text)
+        assert count == 1, (nm, count)
     with open(path, "w") as f:
-        f.write("".join(p))
+        f.write(text)
     return GeneratedModel(plan=plan, sizes=sizes, input_size=in_size, train=train,
                           output_size=layers[-1].geometry["MaxDetections"] if detection else sizes[last],
                           weight_bytes=weight_bytes,
                           int4_layers=[int4_records[i] for i in sorted(int4_records)],
                           palette_layers=palette_records, stream=stream, blob=blob,
                           stateful=bool(stateful), adapted=adapted,
-                          overlapped=[(i, j, gap) for i, j, gap in overlapped], overlap=dict(overlaps))
+                          overlapped=[(i, j, gap) for i, j, gap in overlapped], overlap=dict(overlaps),
+                          banded=dict(banded))
 
 
 def import_onnx_model_with_code(model_path: str, weights_path: str, model_header_path: str,
@@ -3620,7 +3663,7 @@ def import_onnx_model_with_code(model_path: str, weights_path: str, model_header
                                 palette_per_channel: bool = True, weights_blob: bool = False,
                                 trainable: Optional[dict] = None, train_value_type: str = "float",
                                 adapt: Optional[list] = None, adapt_pixel_step: int = 1,
-                                overlap: bool = True):
+                                overlap=True, overlap_band_rows: int = 1):
     """Parse an ONNX model and write both the weights header and model.hpp.
     Returns (layers, GeneratedModel). streaming: write step() instead of
     forward() (see plan_stream). weights_blob: model.hpp binds its trained
@@ -3633,5 +3676,6 @@ def import_onnx_model_with_code(model_path: str, weights_path: str, model_header
                                   palette_bits=palette_bits, palette_per_channel=palette_per_channel,
                                   weights_blob=weights_blob, trainable=trainable,
                                   train_value_type=train_value_type, adapt=adapt,
-                                  adapt_pixel_step=adapt_pixel_step, overlap=overlap)
+                                  adapt_pixel_step=adapt_pixel_step, overlap=overlap,
+                                  overlap_band_rows=overlap_band_rows)
     return layers, generated

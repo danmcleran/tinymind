@@ -2447,6 +2447,28 @@ class ModelCodegen(unittest.TestCase):
             self.assertEqual(apart.overlapped, [])
             self.assertEqual(apart.plan.arena_size, gen.sizes[0] + gen.sizes[1])
 
+    def test_banded_overlap_matches_hand_wiring(self):
+        """overlap="all": the depthwise and pointwise layers that overlap
+        their dying input run in bands of rows, per tensor and per channel,
+        bit-exact with the hand-wired program."""
+        for fmt, per_channel in (("QDQ", False), ("QOperator", True)):
+            tag = f"cg_band_{fmt}_{int(per_channel)}"
+            torch.manual_seed(4)
+            path = export_and_quantize(ChainNet(False), CHAIN_INPUT_SHAPE, self.workdir, fmt, per_channel, tag)
+            layers = ti.parse_onnx_model(path)
+            hand = compile_graph_harness(layers, self.workdir, tag + "_hand")
+            exe, gen = compile_model(layers, self.workdir, tag, overlap="all")
+            _, conv = compile_model(layers, self.workdir, tag + "_conv")
+            want, got = run_exes([hand, exe], nhwc_inputs(CHAIN_INPUT_SHAPE, layers[0]))
+            np.testing.assert_array_equal(got, want, err_msg=fmt)
+            self.assertIsNone(simulate_plan(layers, gen.sizes, gen.plan, gen.overlap))
+            self.assertTrue(gen.banded, fmt)
+            self.assertEqual(conv.banded, {})
+            self.assertLessEqual(gen.plan.arena_size, conv.plan.arena_size)
+            with open(os.path.join(self.workdir, f"{tag}_model.hpp")) as f:
+                text = f.read()
+            self.assertEqual(text.count("tinymind::QBanded<"), len(gen.banded))
+
     def test_lut_activations_match_onnx_runtime(self):
         for fmt in ("QDQ", "QOperator"):
             tag = f"cg_act_{fmt}"

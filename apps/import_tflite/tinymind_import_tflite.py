@@ -1844,7 +1844,7 @@ def import_tflite_model_with_code(model_path: str, weights_path: str, model_head
                                   palette_bits: Optional[int] = None, palette_per_channel: bool = True,
                                   weights_blob: bool = False, trainable: Optional[dict] = None,
                                   train_value_type: str = "float", adapt: Optional[list] = None,
-                                  adapt_pixel_step: int = 1, overlap: bool = True):
+                                  adapt_pixel_step: int = 1, overlap=True, overlap_band_rows: int = 1):
     """Parse a .tflite model and write weights.hpp and model.hpp. Returns
     (layers, GeneratedModel). int4_dense / int4_conv requantize those layers'
     weights to packed int4 as for an ONNX model (the result then no longer
@@ -1860,7 +1860,9 @@ def import_tflite_model_with_code(model_path: str, weights_path: str, model_head
     adapt at test time, with generated calibrate() and forwardAdapted() (see
     the code generator's plan_adaptation). overlap: let convolutions and
     pools write their output over an input that dies with them (see the code
-    generator's plan_memory and cpp/qoverlap.hpp)."""
+    generator's plan_memory and cpp/qoverlap.hpp); "all" also depthwise and
+    pointwise layers, run in bands of overlap_band_rows output rows
+    (cpp/qbanded.hpp)."""
     layers = import_tflite_model(model_path, weights_path, namespace)
     # A 16x8 model's records carry their int16 grids; generate them as such.
     bits = 16 if layers[0].activation_bits == 16 else 8
@@ -1871,7 +1873,8 @@ def import_tflite_model_with_code(model_path: str, weights_path: str, model_head
                                      generator=GENERATOR, streaming=streaming, palette_bits=palette_bits,
                                      palette_per_channel=palette_per_channel, weights_blob=weights_blob,
                                      trainable=trainable, train_value_type=train_value_type,
-                                     adapt=adapt, adapt_pixel_step=adapt_pixel_step, overlap=overlap)
+                                     adapt=adapt, adapt_pixel_step=adapt_pixel_step, overlap=overlap,
+                                     overlap_band_rows=overlap_band_rows)
     return layers, generated
 
 
@@ -1918,6 +1921,11 @@ def main(argv=None) -> int:
     ap.add_argument("--no-overlap", action="store_true",
                     help="keep every layer's output apart from its input in the arena (by default a convolution "
                          "or pool whose input dies with it may write over that input)")
+    ap.add_argument("--overlap-all", action="store_true",
+                    help="also let depthwise and pointwise layers write over their dying input, running them in "
+                         "bands of rows (smaller arena, slower layers; see cpp/qbanded.hpp)")
+    ap.add_argument("--overlap-band-rows", type=int, default=1, metavar="N",
+                    help="with --overlap-all, output rows per band (default: 1)")
     args = ap.parse_args(argv)
     os.makedirs(args.out_dir, exist_ok=True)
     adapt = [n for item in args.adapt for n in item.split(",") if n] if args.adapt else None
@@ -1938,7 +1946,8 @@ def main(argv=None) -> int:
         nested_namespace=args.nested_namespace, streaming=args.streaming, palette_bits=args.palette_bits,
         palette_per_channel=palette_per_channel, weights_blob=args.weights_blob, trainable=trainable,
         train_value_type=args.train_value_type, adapt=adapt, adapt_pixel_step=args.adapt_pixel_step,
-        overlap=not args.no_overlap)
+        overlap=False if args.no_overlap else ("all" if args.overlap_all else True),
+        overlap_band_rows=args.overlap_band_rows)
     if gen.blob is not None:
         blob = cg.weights_blob(layers, args.palette_bits, palette_per_channel, model_version=args.model_version)
         with open(os.path.join(args.out_dir, args.blob), "wb") as f:

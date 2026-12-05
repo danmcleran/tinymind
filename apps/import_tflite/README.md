@@ -68,7 +68,11 @@ A convolution or pooling layer whose input dies with it may write its output
 over that input, starting far enough below it that it only overwrites input
 rows already read (`cpp/qoverlap.hpp`). The planner does this only where it
 makes the arena smaller, and the generated header checks each such layer
-with a `static_assert`. `--no-overlap` (`overlap=False` from Python) keeps
+with a `static_assert`. `--overlap-all` (`overlap="all"`) does the same for
+depthwise and pointwise layers, running each one that overlaps in bands of
+`--overlap-band-rows` output rows (`cpp/qbanded.hpp`): smaller arenas, slower
+layers (the keyword-spotting DS-CNN: 11,840 bytes instead of 16,000, 19%
+more cycles on the F411). `--no-overlap` (`overlap=False` from Python) keeps
 every output apart from its input; see the ONNX importer's README.
 
 A model with a float input and output (QUANTIZE first, DEQUANTIZE last) is
@@ -360,6 +364,7 @@ make test PY=.venv/bin/python
     output. They do: the DS-CNN in a 16,000-byte arena (72,076 bytes with one
     buffer per output), ResNet-8 in 33,792 (114,764), its convolutions
     writing over inputs that die with them (49,152 with `--no-overlap`).
+    With `--overlap-all` the DS-CNN matches as well, in 11,840 bytes.
     The streaming wake word model must match as well, both as `forward()`
     and streamed one frame at a time.
   * Every model driver also runs the model one `forwardLayer()` at a time

@@ -194,8 +194,19 @@ my_model::forward(input, output, arena);   // int8 NHWC in, int8 out
     ResNet-8 needs 33,792 bytes this way instead of 49,152. Depthwise,
     pointwise, global pooling, dilated, grouped, int4 and palettized
     convolutions read their whole input more than once and are never
-    overlapped. `overlap=False` (`--no-overlap` on the TFLite importer's
-    command line) keeps every output apart from its input. The header states
+    overlapped by default. `overlap="all"` (`--overlap-all`) overlaps the
+    depthwise and pointwise layers too: those that then share bytes with
+    their input run one band of `overlap_band_rows` output rows at a time
+    (`QBanded`, `cpp/qbanded.hpp`), each band the same kernel over the input
+    rows it reads, so the outputs are unchanged. Banding repeats each
+    channel's set-up once per band, so it costs speed: on the F411 at `-O3`,
+    MLPerf Tiny's keyword-spotting DS-CNN needs an 11,840-byte arena instead
+    of 16,000 and takes 9.52M cycles instead of 7.98M with the Arm DSP
+    backend (19% more), 17.07M instead of 15.70M without it (9% more); with
+    two-row bands, 14,400 bytes and 8.91M cycles. Int8 models without
+    training or adaptation only. `overlap=False` (`--no-overlap` on the
+    TFLite importer's command line) keeps every output apart from its
+    input. The header states
     the arena size, the size with one buffer per output
     (`kModelUnsharedSize`), and the bytes live during the busiest layer, an
     overlapped pair counted at the least it can take (`kModelPeakLiveSize`),
