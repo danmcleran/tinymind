@@ -661,6 +661,18 @@ def separable_chain():
     return tf.keras.Model(x, y)
 
 
+def one_channel_multiplier():
+    # A depthwise convolution with a depth multiplier over a one-channel
+    # input, as person_detect starts: TensorFlow Lite keeps it as
+    # DEPTHWISE_CONV_2D, but it is a plain convolution.
+    L = tf.keras.layers
+    x = L.Input((10, 9, 1))
+    y = L.DepthwiseConv2D(3, padding="same", depth_multiplier=6, activation="relu")(x)
+    y = L.DepthwiseConv2D(3, strides=2, padding="same", activation="relu")(y)
+    y = L.Conv2D(8, 1, activation="relu")(y)
+    return tf.keras.Model(x, L.Dense(5)(L.Flatten()(y)))
+
+
 def same_pooling():
     """TFLite SAME pooling, every split: 3x3 stride 2 over 9 rows (one row
     before and after) and 11 columns, 2x2 stride 2 over odd sizes (the odd
@@ -1623,6 +1635,20 @@ class EndToEnd(unittest.TestCase):
                 got = np.transpose(x.reshape(dims), p).reshape(-1)
                 np.testing.assert_array_equal(got, np.transpose(x, perm).reshape(-1), (shape, perm))
 
+    def test_depth_multiplier_on_one_channel(self):
+        """A depth multiplier over one input channel is imported as the plain
+        convolution it is (it was imported as a depthwise layer with more
+        outputs than channels, whose header failed to compile); 16x8 models
+        refuse it with the other multipliers."""
+        layers, _ = self.check(one_channel_multiplier(), 23, ["DEPTHWISE_CONV_2D"])
+        self.assertEqual(layers[0].op_type, "Conv")
+        self.assertEqual((layers[0].geometry["InputChannels"], layers[0].geometry["NumFilters"]), (1, 6))
+        self.assertEqual(layers[1].op_type, "DepthwiseConv")
+        blob = convert(one_channel_multiplier(), seed=23, sixteen=True)
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaisesRegex(ValueError, "depth multiplier"):
+                build_model(blob, d, "w23")
+
     def test_dilated_and_grouped_convolutions(self):
         """Dilated, grouped and depth-multiplier convolutions, against
         TensorFlow Lite's reference kernels (TFLM does not run the dilated
@@ -1982,6 +2008,37 @@ TFLM_SVDF_MODELS = ("tensorflow/lite/micro/models/keyword_scrambled.tflite",
                     "tensorflow/lite/micro/models/keyword_scrambled_8bit.tflite")
 TFLM_LSTM_MODELS = ("tensorflow/lite/micro/examples/mnist_lstm/trained_lstm_int8.tflite",
                     "third_party/xtensa/examples/micro_speech_lstm/micro_speech_lstm.tflite")
+
+
+TFLM_PERSON_DETECT = "tensorflow/lite/micro/models/person_detect.tflite"
+
+
+@unittest.skipUnless(HAVE_STACK, "needs tensorflow and tflite-micro")
+@unittest.skipIf(GXX is None, "needs g++")
+@unittest.skipUnless(os.path.exists(os.path.join(TFLM_DIR, TFLM_PERSON_DETECT)),
+                     "a TensorFlow Lite Micro source tree (set TINYMIND_TFLM_DIR)")
+class TflmPersonDetect(unittest.TestCase):
+    """TFLM's person detection model (a MobileNet v1 over 96x96 grey images,
+    whose first depthwise layer has a depth multiplier of 8 over its one
+    input channel) computes TFLM's outputs bit for bit."""
+
+    def test_person_detect(self):
+        with open(os.path.join(TFLM_DIR, TFLM_PERSON_DETECT), "rb") as f:
+            blob = f.read()
+        qs = random_inputs(blob, 6, 5)
+        want = tflm_int8_outputs(blob, qs, False)
+        with tempfile.TemporaryDirectory() as d:
+            exe, layers, gen = build_model(blob, d, "persondetect")
+            got = run_exe(exe, qs)
+            exe_all, _, every = build_model(blob, d, "persondetectall", overlap="all")
+            got_all = run_exe(exe_all, qs)
+        self.assertEqual(int((got != want).sum()), 0)
+        self.assertEqual(int((got_all != want).sum()), 0)
+        self.assertEqual((layers[0].op_type, layers[0].geometry["NumFilters"]), ("Conv", 8))
+        self.assertEqual(gen.plan.arena_size, 55296)
+        # With its depthwise and pointwise layers allowed to overlap too.
+        self.assertTrue(every.banded)
+        self.assertEqual(every.plan.arena_size, 46080)
 
 
 @unittest.skipUnless(HAVE_STACK, "needs tensorflow and tflite-micro")
