@@ -168,6 +168,7 @@ apps/import_tflite/
 |---|---|
 | `CONV_2D` (SAME or VALID, strides; fused NONE / RELU / RELU6 / RELU_N1_TO_1) | `QConv2D`, or `QConv2DPerChannel` for per-channel weights; `QPointwiseConv2D` / `QPointwiseConv2DPerChannel` for an unpadded stride-1 1x1 kernel |
 | `DEPTHWISE_CONV_2D` (depth multiplier 1) | `QDepthwiseConv2D` |
+| `DEPTHWISE_CONV_2D` with a depth multiplier over a one-channel input (as `person_detect` starts) | `QConv2D` / `QConv2DPerChannel`, the plain convolution it is |
 | `TRANSPOSE_CONV` (a constant or run-time-computed output shape, SAME or VALID, an optional bias) | `QConvTranspose2D`, with TFLM's padding |
 | `CONV_2D` / `DEPTHWISE_CONV_2D` with dilation, groups (a filter depth that divides the input's) or a depth multiplier above 1; the `SPACE_TO_BATCH_ND` -> convolution -> `BATCH_TO_SPACE_ND` the converter writes for a Keras dilated convolution | `QConv2DGeneral` |
 | `FULLY_CONNECTED` | `QDense`, or `QConv2DPerChannel` with a 1x1 kernel for per-channel weights |
@@ -420,6 +421,12 @@ make test PY=.venv/bin/python
     the `constexpr` and weight-blob builds; the grouped and depth-multiplier
     ones alone bit-exact with TFLM too. Reading every group's input from the
     first group's channels fails it.
+  * A depthwise convolution with depth multiplier 6 over a one-channel input,
+    imported as a plain convolution, bit-exact with TFLM, and refused in a
+    16x8 model. TFLM's `person_detect` (a MobileNet v1 over 96x96 grey
+    images, whose first depthwise layer has depth multiplier 8 over one
+    channel) is bit-exact with TFLM in a 55,296-byte arena when a TensorFlow
+    Lite Micro tree is present (`TINYMIND_TFLM_DIR`).
   * Transposed convolutions (`Conv2DTranspose`: SAME 3x3 at stride 2 with a
     fused ReLU, VALID 2x2 at stride 2, VALID 3x3 at strides 1 and 2),
     bit-exact with TFLM in the `constexpr` and weight-blob builds. Shifting

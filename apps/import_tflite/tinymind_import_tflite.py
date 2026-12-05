@@ -40,7 +40,8 @@ biases, batch 1):
 
     CONV_2D             -> QConv2D / QConv2DPerChannel (SAME or VALID padding,
                            strides, fused NONE / RELU / RELU6 / RELU_N1_TO_1)
-    DEPTHWISE_CONV_2D   -> QDepthwiseConv2D (depth multiplier 1)
+    DEPTHWISE_CONV_2D   -> QDepthwiseConv2D (depth multiplier 1); with a depth
+                           multiplier over one input channel, QConv2D
     CONV_2D / DEPTHWISE_CONV_2D with dilation, groups (a filter depth that
       divides the input's) or a depth multiplier above 1, and the
       SPACE_TO_BATCH_ND -> CONV_2D -> BATCH_TO_SPACE_ND the converter writes
@@ -910,6 +911,7 @@ def parse_tflite_model(model) -> list:
             oh_t, ow_t, f = nhwc(y, label)
             wq, ws, qdim = weights(wt, label, )
             groups = 1
+            multiplier = False
             if depthwise:
                 if wq.shape[0] != 1 or wq.shape[3] % c != 0:
                     raise ValueError(f"{label}: depthwise weights {list(wq.shape)} for {c} input channels")
@@ -923,7 +925,10 @@ def parse_tflite_model(model) -> list:
                     # Depth multiplier M: output channel c * M + m reads input
                     # channel c, a grouped convolution with C groups (OHWI, one
                     # input channel per filter).
+                    # With one input channel that is a plain convolution
+                    # (one group), which QConv2D runs.
                     groups = c
+                    multiplier = True
                     tm_w = np.ascontiguousarray(np.transpose(wq[0], (2, 0, 1))[..., None])
             else:
                 f_w, kh, kw, wc = wq.shape
@@ -965,8 +970,9 @@ def parse_tflite_model(model) -> list:
                 # group per channel and one input channel per filter.
                 groups = c
                 tm_w = np.ascontiguousarray(tm_w[..., None])
-            if general:
+            if general or multiplier:
                 refuse_wide(label, "a dilated or grouped convolution, or a depth multiplier above 1,")
+            if general:
                 # QConv2DGeneral (only these records carry the keys, so other
                 # models' headers are unchanged).
                 geometry.update({"DilationH": dh, "DilationW": dw, "Groups": groups})
@@ -978,7 +984,7 @@ def parse_tflite_model(model) -> list:
                 raise ValueError(f"{label}: TFLite Micro reads the int32 bias of an int16 depthwise convolution as "
                                  "int64; convert the 16x8 model with int64 biases (the converter's default)")
             add_record(op, ti.OnnxQuantizedLayer(
-                op_type="DepthwiseConv" if depthwise and not general else "Conv", name=name, input_name=T[x].name,
+                op_type="DepthwiseConv" if depthwise and not general and not multiplier else "Conv", name=name, input_name=T[x].name,
                 input_scale=s_in, input_zp=z_in, output_scale=s_out, output_zp=z_out, output_name=T[y].name,
                 weight=tm_w.astype(np.int8), weight_scale=ws[0], weight_scales=ws, per_channel=len(ws) > 1,
                 bias=b_q, bias_scale=s_in * ws[0], multipliers=mults, shifts=shifts,
