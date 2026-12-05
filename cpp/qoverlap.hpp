@@ -63,25 +63,35 @@
  * Kernels that are not specialized, because they read the whole input more
  * than once: QDepthwiseConv2D (channel-outer), QPointwiseConv2D and its
  * per-channel form (filter-outer over all pixels), QGlobalAvgPool2D, and the
- * int4, palettized and general convolutions.
+ * int4, palettized and general convolutions. qbanded.hpp wraps the depthwise
+ * and pointwise layers so that they work through bands of rows, and
+ * specializes QOverlap for the wrapped forms.
  */
 
 namespace tinymind
 {
     namespace detail
     {
-        /** The smallest D of the rule above, in bytes. */
+        /**
+         * The smallest D of the rule above, in bytes. bandRows > 1 is for a
+         * layer that finishes bands of that many output rows in order but may
+         * write anywhere in a band while it reads that band's input rows
+         * (QBanded in qbanded.hpp): every byte of band r must then land below
+         * the first input row band r reads.
+         */
         constexpr std::size_t overlapDisplacement(std::size_t inputHeight, std::size_t outputHeight,
                                                   std::size_t strideH, std::size_t padTop,
-                                                  std::size_t inputRowBytes, std::size_t outputRowBytes)
+                                                  std::size_t inputRowBytes, std::size_t outputRowBytes,
+                                                  std::size_t bandRows = 1)
         {
             std::size_t worst = 0;
-            for (std::size_t r = 0; r < outputHeight; ++r)
+            for (std::size_t r = 0; r * bandRows < outputHeight; ++r)
             {
-                const std::size_t start = r * strideH;
+                const std::size_t start = r * bandRows * strideH;
                 std::size_t lo = (start > padTop) ? (start - padTop) : 0;
                 lo = (lo < inputHeight) ? lo : inputHeight;
-                const std::size_t written = (r + 1) * outputRowBytes;
+                const std::size_t rowsDone = ((r + 1) * bandRows < outputHeight) ? (r + 1) * bandRows : outputHeight;
+                const std::size_t written = rowsDone * outputRowBytes;
                 const std::size_t dead = lo * inputRowBytes;
                 const std::size_t need = (written > dead) ? (written - dead) : 0;
                 worst = (need > worst) ? need : worst;

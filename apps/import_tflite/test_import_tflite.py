@@ -646,6 +646,21 @@ def overlap_chain():
     return tf.keras.Model(x, y)
 
 
+def separable_chain():
+    # Depthwise-separable blocks, as in the keyword-spotting DS-CNN: padded
+    # and strided depthwise layers and widening and narrowing pointwise ones.
+    L = tf.keras.layers
+    x = L.Input((14, 6, 4))
+    y = L.Conv2D(24, 3, padding="same", activation="relu")(x)
+    y = L.DepthwiseConv2D(3, padding="same", activation="relu")(y)
+    y = L.Conv2D(16, 1, activation="relu")(y)
+    y = L.DepthwiseConv2D(3, strides=2, padding="same", activation="relu")(y)
+    y = L.Conv2D(32, 1, activation="relu")(y)
+    y = L.Flatten()(y)
+    y = L.Dense(5)(y)
+    return tf.keras.Model(x, y)
+
+
 def same_pooling():
     """TFLite SAME pooling, every split: 3x3 stride 2 over 9 rows (one row
     before and after) and 11 columns, 2x2 stride 2 over odd sizes (the odd
@@ -1668,6 +1683,43 @@ class EndToEnd(unittest.TestCase):
         self.assertLess(gen.plan.arena_size, apart.plan.arena_size)
         self.assertLessEqual(gen.plan.lower_bound, gen.plan.arena_size)
 
+    def test_banded_overlap(self):
+        """overlap="all" runs the depthwise and pointwise layers that overlap
+        their input in bands of rows (QBanded) and still gives TFLM's outputs,
+        in a smaller arena; a taller band needs more."""
+        layers, conv = self.check(separable_chain(), 31, ["DEPTHWISE_CONV_2D", "CONV_2D"], n=8)
+        self.assertEqual(conv.banded, {})
+        _, gen = self.check(separable_chain(), 31, [], n=24, overlap="all")
+        self.assertEqual({layers[i].op_type for i in gen.banded}, {"DepthwiseConv", "Conv"})
+        self.assertTrue(set(gen.banded) <= {i for i, _, _ in gen.overlapped})
+        self.assertLess(gen.plan.arena_size, conv.plan.arena_size)
+        _, tall = self.check(separable_chain(), 31, [], n=8, overlap="all", overlap_band_rows=3)
+        self.assertTrue(all(b == 3 for b in tall.banded.values()))
+        self.assertLessEqual(gen.plan.arena_size, tall.plan.arena_size)
+        with self.assertRaises(ValueError):
+            self.check(separable_chain(), 31, [], n=2, overlap="banded")
+
+    def test_banded_static_assert_catches_a_short_displacement(self):
+        blob = convert(separable_chain(), seed=31)
+        real = tt.cg.overlap_displacement
+
+        def short(layer, elem, band_rows=None):
+            d = real(layer, elem, band_rows)
+            return None if d is None else (max(0, d - 96) if band_rows is not None else d)
+
+        try:
+            tt.cg.overlap_displacement = short
+            with tempfile.TemporaryDirectory() as d:
+                with self.assertRaises(subprocess.CalledProcessError):
+                    build_model(blob, d, "band", overlap="all")
+                done = subprocess.run([GXX, "-std=c++14", "-fsyntax-only", "-DTINYMIND_ENABLE_QUANTIZATION=1",
+                                       "-I" + os.path.join(REPO, "cpp"), "-I" + os.path.join(REPO, "cpp", "include"),
+                                       "-I" + os.path.join(REPO, "include"), "-I" + d,
+                                       os.path.join(d, "band_driver.cpp")], capture_output=True, text=True)
+        finally:
+            tt.cg.overlap_displacement = real
+        self.assertIn("may not write over its input this way", done.stderr)
+
     def test_overlap_static_assert_catches_a_short_displacement(self):
         """The generated static_assert must fail to compile when the planner
         puts an output closer to its input than the kernel allows."""
@@ -1865,6 +1917,7 @@ MLPERF_MODELS = {
 }
 # The arenas the generated models need (the docs quote them).
 MLPERF_ARENAS = {"kws_ref_model.tflite": 16000, "pretrainedResnet_quant.tflite": 33792}
+MLPERF_ARENAS_ALL = {"kws_ref_model.tflite": 11840}   # overlap="all"
 # The streaming wake word model (MLPerf Tiny v1.3), from the same commit.
 MLPERF_STREAMING = ("str_ww_ref_model.tflite", "3af8550895ba7d5c584277102b5075c52dcfa63ba9d2b2240f37c4e6abd5dd2b")
 MLPERF_DIR = os.environ.get("TINYMIND_MLPERF_TFLITE_DIR", os.path.join(
@@ -1895,6 +1948,13 @@ class MLPerfTinyModels(unittest.TestCase):
             # The arenas the docs quote. ResNet-8's convolutions write over
             # their dying inputs: 33,792 bytes, against 49,152 apart.
             self.assertEqual(gen.plan.arena_size, MLPERF_ARENAS[name], name)
+            if name in MLPERF_ARENAS_ALL:
+                # With the depthwise and pointwise layers banded as well.
+                with tempfile.TemporaryDirectory() as d:
+                    exe, _, every = build_model(blob, d, "mlperf", overlap="all")
+                    got = run_exe(exe, qs)
+                self.assertEqual(int((got != want).sum()), 0, name)
+                self.assertEqual(every.plan.arena_size, MLPERF_ARENAS_ALL[name], name)
 
     @unittest.skipUnless(os.path.exists(os.path.join(MLPERF_DIR, MLPERF_STREAMING[0])),
                          "streaming wake word model not downloaded")
