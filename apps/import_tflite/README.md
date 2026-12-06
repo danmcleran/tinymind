@@ -368,6 +368,15 @@ make test PY=.venv/bin/python
     With `--overlap-all` the DS-CNN matches as well, in 11,840 bytes.
     The streaming wake word model must match as well, both as `forward()`
     and streamed one frame at a time.
+  * A chain whose convolution, average pool and max pool each have one
+    output row compiles and matches TFLM with overlap on: each starts a
+    whole output row below its input. The planner once placed such a layer
+    at no displacement, and the generated header failed its own
+    `static_assert`.
+  * The half-pixel nearest resize goes to a fractional size (12 x 10 to
+    23 x 17): doubling exactly, its indices equal those without the flag, so
+    a kernel that ignored the flag would pass. Dropping the flag makes 229
+    of 240 outputs differ from TFLM.
   * Every model driver also runs the model one `forwardLayer()` at a time
     over fresh garbage, overwriting the input after `kModelInputLastReader`,
     and requires the same output; and it checks that the hook is called once

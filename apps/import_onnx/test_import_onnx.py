@@ -2105,6 +2105,58 @@ class PaletteClustering(unittest.TestCase):
 
 
 @unittest.skipIf(GXX is None, "needs g++")
+class OverlapMirror(unittest.TestCase):
+    """Runs without onnx: the planner's overlap_displacement equals the
+    displacement cpp/qoverlap.hpp asserts in the generated header, for every
+    geometry of a small sweep. A layer with one output row once planned at
+    0 bytes where the header asks for a whole output row, and its model.hpp
+    failed its own static_assert."""
+
+    def test_planner_matches_qoverlap(self):
+        checks = []
+        for h in range(1, 8):
+            for kh in range(1, 5):
+                for sh in (1, 2, 3):
+                    for pt in (0, 1, 2):
+                        for pb in (0, 1):
+                            if h + pt + pb < kh:
+                                continue
+                            for c, w in ((1, 3), (3, 2)):
+                                g = {"InputHeight": h, "InputWidth": w, "InputChannels": c,
+                                     "KernelHeight": kh, "KernelWidth": 1, "StrideH": sh, "StrideW": 1,
+                                     "PadTop": pt, "PadBottom": pb, "PadLeft": 0, "PadRight": 0}
+                                out_h = (h + pt + pb - kh) // sh + 1
+                                pool = _rec("MaxPool", [-1])
+                                pool.geometry = g
+                                d = cg.overlap_displacement(pool, 1)
+                                self.assertIsNotNone(d)
+                                checks.append((h, out_h, sh, pt, w * c, w * c, 1, d))
+                                if pt >= kh or pb >= kh:
+                                    continue
+                                dw = _rec("DepthwiseConv", [-1])
+                                dw.geometry = g
+                                for band in (1, 2, 3):
+                                    d = cg.overlap_displacement(dw, 1, band)
+                                    if band >= out_h:
+                                        self.assertIsNone(d)
+                                    else:
+                                        checks.append((h, out_h, sh, pt, w * c, w * c, band, d))
+        self.assertIn(1, {c[1] for c in checks})
+        src = ['#include "qoverlap.hpp"']
+        for i, (h, oh, sh, pt, ri, ro, band, d) in enumerate(checks):
+            src.append(f"static_assert(tinymind::detail::overlapDisplacement({h}u, {oh}u, {sh}u, {pt}u, {ri}u, "
+                       f"{ro}u, {band}u) == {d}u, \"case {i}\");")
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "mirror.cpp")
+            with open(path, "w") as f:
+                f.write("\n".join(src) + "\n")
+            done = subprocess.run([GXX, "-std=c++14", "-fsyntax-only", "-DTINYMIND_ENABLE_QUANTIZATION=1",
+                                   "-I" + os.path.join(REPO, "cpp"), "-I" + os.path.join(REPO, "cpp", "include"),
+                                   path], capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr[:2000])
+
+
+@unittest.skipIf(GXX is None, "needs g++")
 class BuilderMirrors(unittest.TestCase):
     """Runs without onnx: the constants model.hpp bakes in equal what the
     host-only C++ builders compute for the same scales."""

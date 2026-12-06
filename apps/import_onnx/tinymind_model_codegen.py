@@ -222,8 +222,8 @@ def overlap_displacement(layer, elem: int, band_rows: Optional[int] = None) -> O
     out_w = (w + g.get("PadLeft", 0) + g.get("PadRight", 0) - g["KernelWidth"]) // g["StrideW"] + 1
     row_in, row_out = w * c * elem, out_w * out_c * elem
     band = 1 if band_rows is None else band_rows
-    if band >= out_h:
-        return None if band_rows is not None else 0
+    if band_rows is not None and band >= out_h:
+        return None   # one band is the whole layer: nothing to band
     worst = 0
     for r in range((out_h + band - 1) // band):
         dead = min(h, max(0, r * band * g["StrideH"] - pad_top))

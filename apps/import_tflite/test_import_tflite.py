@@ -646,6 +646,20 @@ def overlap_chain():
     return tf.keras.Model(x, y)
 
 
+def one_row_chain():
+    # A convolution and pools with one output row, each over a dying input:
+    # the convolution reads four rows, the pools their input's only row.
+    # Each must start a whole output row below its input.
+    L = tf.keras.layers
+    x = L.Input((8, 6, 3))
+    y = L.Conv2D(4, 3, padding="same", activation="relu")(x)
+    y = L.AveragePooling2D(2)(y)                                   # 4 x 3
+    y = L.Conv2D(6, (4, 1))(y)                                     # 1 x 3
+    y = L.AveragePooling2D((1, 2), strides=1)(y)                   # 1 x 2, not global
+    y = L.MaxPooling2D((1, 2), strides=1)(y)                       # 1 x 1
+    return tf.keras.Model(x, L.Dense(5)(L.Flatten()(y)))
+
+
 def separable_chain():
     # Depthwise-separable blocks, as in the keyword-spotting DS-CNN: padded
     # and strided depthwise layers and widening and narrowing pointwise ones.
@@ -815,7 +829,10 @@ def resize_ops():
     half_pixel_centers (tf.image.resize), upsampling
     and downsampling, by integer and by fractional factors. The first resize
     maps 26 rows to 22, where TFLite's float32 index differs from the exact
-    quotient (output row 11 reads input row 12, not 13)."""
+    quotient (output row 11 reads input row 12, not 13). The half-pixel
+    nearest resize goes to a fractional size: doubling exactly, its indices
+    equal those without the flag, so a kernel that ignored the flag would
+    pass."""
     L = tf.keras.layers
     v1 = tf.compat.v1.image
     x = L.Input((26, 6, 3))
@@ -824,7 +841,7 @@ def resize_ops():
     y = L.Lambda(lambda t: v1.resize_bilinear(t, (13, 11), align_corners=True))(y)         # 13 x 11
     y = L.Lambda(lambda t: tf.image.resize(t, (26, 22)))(y)                                # 26 x 22
     y = L.Conv2D(4, 3, strides=2)(y)                                                       # 12 x 10
-    y = L.Lambda(lambda t: tf.image.resize(t, (24, 20), method="nearest"))(y)              # 24 x 20
+    y = L.Lambda(lambda t: tf.image.resize(t, (23, 17), method="nearest"))(y)              # 23 x 17
     y = L.Lambda(lambda t: v1.resize_nearest_neighbor(t, (9, 7), align_corners=True))(y)   # 9 x 7
     y = L.Lambda(lambda t: tf.image.resize(t, (5, 4)))(y)                                  # 5 x 4
     y = L.Lambda(lambda t: v1.resize_bilinear(t, (11, 3)))(y)                              # 11 x 3
@@ -1521,6 +1538,10 @@ class EndToEnd(unittest.TestCase):
         rows = tt.cg.nearest_indices(26, 22, False, False)
         self.assertNotEqual(rows, [min(x * 26 // 22, 25) for x in range(22)],
                             "the float32 rows differ from the exact quotient")
+        half = next(l.geometry for l in layers if l.op_type == "ResizeNearest" and l.geometry["HalfPixelCenters"])
+        for i, o in ((half["InputHeight"], half["OutputHeight"]), (half["InputWidth"], half["OutputWidth"])):
+            self.assertNotEqual(tt.cg.nearest_indices(i, o, False, True), tt.cg.nearest_indices(i, o, False, False),
+                                "the half-pixel resize must read other pixels than one without the flag")
         blob = convert(resize_ops(), seed=23)
         qs = random_inputs(blob, 16, 23)
         want = tflm_int8_outputs(blob, qs, False)
@@ -1708,6 +1729,20 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(apart.overlapped, [])
         self.assertLess(gen.plan.arena_size, apart.plan.arena_size)
         self.assertLessEqual(gen.plan.lower_bound, gen.plan.arena_size)
+
+    def test_one_output_row(self):
+        """A convolution or pool with one output row overlaps its input a
+        whole output row below it, as cpp/qoverlap.hpp asks: the planner once
+        gave such a layer 0 bytes, and its model.hpp failed its own
+        static_assert."""
+        layers, gen = self.check(one_row_chain(), 32, ["CONV_2D", "MAX_POOL_2D", "AVERAGE_POOL_2D"])
+        one_row = [l for l in layers if l.op_type in ("Conv", "MaxPool", "AvgPool2D")
+                   and l.geometry["InputHeight"] - l.geometry["KernelHeight"] < l.geometry["StrideH"]
+                   and not (l.geometry.get("PadTop", 0) or l.geometry.get("PadBottom", 0))]
+        self.assertEqual({l.op_type for l in one_row}, {"Conv", "MaxPool", "AvgPool2D"})
+        for l in one_row:
+            self.assertGreater(tt.cg.overlap_displacement(l, 1), 0, l.name)
+        self.assertTrue(gen.overlapped, "the chain must overlap some layer")
 
     def test_banded_overlap(self):
         """overlap="all" runs the depthwise and pointwise layers that overlap

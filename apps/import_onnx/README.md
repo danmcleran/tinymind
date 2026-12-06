@@ -463,7 +463,10 @@ planner tests need no onnx. They check hand-built graphs and 400 random
 graphs, with and without in-place layers, against a simulator that tags
 every arena byte with the layer that wrote it and fails when a layer reads
 an input that was overwritten. Planting a planner bug (every buffer at offset
-0) fails both the simulator and the compiled comparisons.
+0) fails both the simulator and the compiled comparisons. The planner's
+overlap displacement must equal the one `cpp/qoverlap.hpp` asserts for every
+geometry of a sweep, banded and not, including layers with one output row,
+which the planner once placed at no displacement at all.
 
 Five more cover `int4_dense`, `int4_conv` and quantization-aware training:
 
