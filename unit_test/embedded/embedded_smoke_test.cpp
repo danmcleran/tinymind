@@ -898,6 +898,19 @@ bool exerciseQuantPipeline()
     tinymind::QAbstentionGate ug_gate;
     ug_gate.init(ug_threshold, 4u);
     const bool ug_abstained = ug_gate.abstain(255u);
+    static const int8_t ut_a[3] = {100, -100, -128};
+    static const int8_t ut_b[3] = {-20, 60, -128};
+    static const int8_t ut_fa[2] = {40, 5};
+    static const int8_t ut_fb[2] = {5, 40};
+    tinymind::QTemporalUncertainty<3, 2> ut_tracker;
+    ut_tracker.init(-128, 0);
+    const uint8_t ut_first = ut_tracker.update(ut_a, ut_fa);
+    size_t ut_class = 9;
+    const tinymind::QTemporalUncertainty<3, 2>::Scores ut_s = ut_tracker.observe(ut_b, ut_fb, &ut_class);
+    const uint8_t ut_default = ut_tracker.score(ut_s);
+    static const int32_t ut_weights[4] = {16384, 4096, 8192, 4096};
+    ut_tracker.setCombiner(ut_weights, -12288);
+    const uint8_t ut_fitted = ut_tracker.score(ut_s);
 
     // Packed int4 dense layer: 3 inputs (odd, so row 1 starts mid-byte) x 2 outputs.
     static const int8_t i4_codes[6] = {-8, 7, 0, 3, -1, 5};
@@ -1357,6 +1370,8 @@ bool exerciseQuantPipeline()
         && valueIsLive(km_score) && valueIsLive(dg_score)
         && ug_score == 240u && ug_class == 0u && ug_prob_score == 2767u && ug_threshold == 240u
         && ug_quantile.threshold() == 240u && ug_abstained && ug_gate.rateQ16 == 4096u
+        && ut_first == 6u && ut_class == 1u && ut_s.disagreement == 15077u && ut_s.drift == 24702u
+        && ut_s.flips == 65536u && ut_s.confidence == 23912u && ut_default == 124u && ut_fitted == 168u
         && valueIsLive(i4_out[0])
         && valueIsLive(pal_out[0])
         && det_out.count == 2u && det_out.classes[0] == 0 && det_out.boxes[1].ymin > 0.5f

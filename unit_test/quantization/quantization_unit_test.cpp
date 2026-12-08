@@ -41,6 +41,8 @@
 #include <vector>
 #include <algorithm>
 #include <random>
+#include <array>
+#include <deque>
 
 #include "qaffine.hpp"
 #include "qcalibration.hpp"
