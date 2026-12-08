@@ -34,6 +34,13 @@
 //   ./onnx_digits_int8 --bench    inference time, as CSV
 //   ./onnx_digits_int8 --drift    accuracy under a simulated sensor drift, with
 //                                 and without test-time adaptation, as CSVs
+//   ./onnx_digits_int8 --uncertainty-train
+//                                 frames of the training digits for the
+//                                 uncertainty combiner's host fitter
+//   ./onnx_digits_int8 --uncertainty
+//                                 how well three uncertainty scores flag
+//                                 wrong predictions on a simulated camera
+//                                 stream of the test digits, as CSVs
 
 #include <chrono>
 #include <cmath>
@@ -48,6 +55,9 @@
 #include "model_int16x8.hpp"
 #include "model_adapt.hpp"
 #include "reference.hpp"
+#include "qsoftmax.hpp"
+#include "quncertainty.hpp"
+#include "uncertainty_combiner.hpp"
 
 namespace
 {
@@ -371,6 +381,378 @@ namespace
         return 0;
     }
 
+    // The uncertainty study (--uncertainty-train, --uncertainty). A camera
+    // watches each digit for kFramesPerDigit frames; every frame adds its
+    // own pixel noise (each 0-16 count moves by up to kNoise, clipped), and
+    // in a drift episode the sensor's gain and offset have drifted as in
+    // the drift study. The model's logits go through an integer softmax and,
+    // with the 256 values of the layer before the classifier, into
+    // QTemporalUncertainty; its confidence input is the logit margin. A
+    // frame is labelled 1 when its prediction is wrong.
+    const std::size_t kTrainingCount = 3823;      // optdigits.tra
+    const std::size_t kFramesPerDigit = 6;
+    const int32_t kNoise = 3;
+    const std::size_t kEpisodeDigits = 50;        // digits per drift episode
+    const std::size_t kNoiseSeeds = 5;
+    const char* const kUncertaintyTrainCsv = "onnx_digits_int8_uncertainty_train.csv";
+    const char* const kUncertaintyCsv = "onnx_digits_int8_uncertainty.csv";
+    const char* const kUncertaintyCurveCsv = "onnx_digits_int8_uncertainty_curve.csv";
+    const uint32_t kAbstainAlphaQ16 = 6554u;      // 0.1
+
+    uint8_t trainingPixels[kTrainingCount][digits::kModelInputSize];
+    int trainingLabels[kTrainingCount];
+
+    typedef tinymind::QTemporalUncertainty<digits::kModelOutputSize, 256> Tracker;
+    int32_t softmaxLut[256];
+    tinymind::QSoftmax1D<int8_t, int8_t, 1, digits::kModelOutputSize> softmax;
+
+    struct PenultimateHook
+    {
+        int8_t features[256];
+        void before(std::size_t) {}
+        void after(std::size_t layer, const int8_t* values, std::size_t count)
+        {
+            if (layer == 5 && count == 256)
+            {
+                std::memcpy(features, values, count);
+            }
+        }
+    };
+
+    bool loadTrainingSet()
+    {
+        std::FILE* f = std::fopen(kTrainSet, "r");
+        if (f == nullptr)
+        {
+            std::fprintf(stderr, "cannot open %s\n", kTrainSet);
+            return false;
+        }
+        for (std::size_t n = 0; n < kTrainingCount; ++n)
+        {
+            int v = 0;
+            for (std::size_t p = 0; p < digits::kModelInputSize; ++p)
+            {
+                if (std::fscanf(f, "%d,", &v) != 1 || v < 0 || v > 16)
+                {
+                    std::fclose(f);
+                    std::fprintf(stderr, "%s: bad pixel in row %zu\n", kTrainSet, n);
+                    return false;
+                }
+                trainingPixels[n][p] = static_cast<uint8_t>(v);
+            }
+            if (std::fscanf(f, "%d", &trainingLabels[n]) != 1)
+            {
+                std::fclose(f);
+                std::fprintf(stderr, "%s: missing label in row %zu\n", kTrainSet, n);
+                return false;
+            }
+        }
+        std::fclose(f);
+        return true;
+    }
+
+    // The softmax's exp table, as qcalibration.hpp's buildQSoftmaxExpLUT
+    // builds it (2^30 scale) for the logits' scale.
+    void initSoftmax()
+    {
+        for (std::size_t i = 0; i < 256; ++i)
+        {
+            const double e = std::exp((static_cast<double>(i) - 255.0) * static_cast<double>(digits::kModelOutputScale));
+            softmaxLut[i] = static_cast<int32_t>(std::llround(e * 1073741824.0));
+        }
+        softmax.exp_lut = softmaxLut;
+        softmax.output_zero_point = -128;
+        softmax.qmin = -128;
+        softmax.qmax = 127;
+    }
+
+    uint32_t nextRandom(uint32_t& state)
+    {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    }
+
+    // One camera frame of a digit: noise on the 0-16 counts, then the drift.
+    void cameraFrame(const uint8_t* pixel, int32_t gainMilli, int32_t offset, uint32_t& state, int8_t* out)
+    {
+        int8_t clean[digits::kModelInputSize];
+        for (std::size_t p = 0; p < digits::kModelInputSize; ++p)
+        {
+            int32_t v = static_cast<int32_t>(pixel[p]) +
+                        static_cast<int32_t>(nextRandom(state) % static_cast<uint32_t>(2 * kNoise + 1)) - kNoise;
+            v = (v < 0) ? 0 : ((v > 16) ? 16 : v);
+            clean[p] = digits::kPixelToInput[v];
+        }
+        driftImage(clean, out, gainMilli, offset);
+    }
+
+    // The three scores and whether the prediction was wrong, for one frame.
+    struct FrameRecord
+    {
+        uint8_t maxProb;
+        uint8_t margin;
+        uint8_t temporal;
+        uint8_t wrong;
+    };
+
+    /*
+     * A stream of digits (in the order given), kFramesPerDigit frames each.
+     * drift 0: none; 1: one fixed drift (gain 0.6, offset +0.10); 2: drift
+     * episodes of kEpisodeDigits digits, alternately none and one drawn from
+     * the drift study's grid. Writes one record per frame; when csv is not
+     * null, also each frame's softmax, features, margin and C++ features,
+     * for the host fitter.
+     */
+    std::size_t runStream(const uint8_t (*pixel)[digits::kModelInputSize], const int* label, std::size_t count,
+                          int drift, uint32_t seed, Tracker& tracker, FrameRecord* records, std::FILE* csv)
+    {
+        uint32_t state = seed;
+        uint32_t episodeState = seed ^ 0x9E3779B9u;
+        int32_t gain = 1000;
+        int32_t offset = 0;
+        tracker.reset();
+        std::size_t frames = 0;
+        for (std::size_t i = 0; i < count; ++i)
+        {
+            const std::size_t n = (i * 7919u) % count;   // 7919 is prime: a fixed shuffle
+            if (drift == 1)
+            {
+                gain = 600;
+                offset = 26;
+            }
+            else if (drift == 2 && (i % kEpisodeDigits) == 0)
+            {
+                const bool drifted = ((i / kEpisodeDigits) % 2u) == 1u;
+                gain = drifted ? kDriftGains[1 + nextRandom(episodeState) % 3u] : 1000;
+                offset = drifted ? kDriftOffsets[nextRandom(episodeState) % 5u] : 0;
+            }
+            for (std::size_t k = 0; k < kFramesPerDigit; ++k)
+            {
+                int8_t input[digits::kModelInputSize];
+                int8_t logits[digits::kModelOutputSize];
+                int8_t probabilities[digits::kModelOutputSize];
+                cameraFrame(pixel[n], gain, offset, state, input);
+                PenultimateHook hook;
+                digits::forward(input, logits, arena, hook);
+                softmax.forward(logits, probabilities);
+                const uint32_t margin = tinymind::qMarginUncertainty(logits, digits::kModelOutputSize);
+                std::size_t predicted = 0;
+                const Tracker::Scores s = tracker.observe(probabilities, hook.features, &predicted, margin * 257u);
+                FrameRecord& r = records[frames++];
+                r.maxProb = tinymind::qMaxProbUncertainty(probabilities, digits::kModelOutputSize);
+                r.margin = static_cast<uint8_t>(margin);
+                r.temporal = tracker.score(s);
+                r.wrong = (static_cast<int>(predicted) != label[n]) ? 1u : 0u;
+                if (csv != nullptr)
+                {
+                    std::fprintf(csv, "%d,%u,%u", (i == 0 && k == 0) ? 1 : 0, r.wrong, margin * 257u);
+                    for (std::size_t c = 0; c < digits::kModelOutputSize; ++c)
+                    {
+                        std::fprintf(csv, ",%d", probabilities[c]);
+                    }
+                    for (std::size_t c = 0; c < 256; ++c)
+                    {
+                        std::fprintf(csv, ",%d", hook.features[c]);
+                    }
+                    std::fprintf(csv, ",%u,%u,%u,%u\n", s.disagreement, s.drift, s.flips, s.confidence);
+                }
+            }
+        }
+        return frames;
+    }
+
+    // Area under the ROC curve of a score for the wrong frames, ties half.
+    double auroc(const FrameRecord* records, std::size_t n, uint8_t FrameRecord::*score)
+    {
+        // Counts per score value (scores are 0-255).
+        double wrong[256] = {0.0};
+        double right[256] = {0.0};
+        double wrongTotal = 0.0;
+        double rightTotal = 0.0;
+        for (std::size_t i = 0; i < n; ++i)
+        {
+            if (records[i].wrong)
+            {
+                wrong[records[i].*score] += 1.0;
+                wrongTotal += 1.0;
+            }
+            else
+            {
+                right[records[i].*score] += 1.0;
+                rightTotal += 1.0;
+            }
+        }
+        double area = 0.0;
+        double rightBelow = 0.0;
+        for (std::size_t v = 0; v < 256; ++v)
+        {
+            area += wrong[v] * (rightBelow + 0.5 * right[v]);
+            rightBelow += right[v];
+        }
+        return area / (wrongTotal * rightTotal);
+    }
+
+    // Accuracy on the frames kept when the gate abstains on the least
+    // certain fraction abstain of them (ties broken by frame order).
+    double selectiveAccuracy(const FrameRecord* records, std::size_t n, uint8_t FrameRecord::*score, double abstain)
+    {
+        const std::size_t keep = n - static_cast<std::size_t>(abstain * static_cast<double>(n) + 0.5);
+        std::size_t kept = 0;
+        std::size_t correct = 0;
+        for (std::size_t v = 0; v < 256 && kept < keep; ++v)
+        {
+            for (std::size_t i = 0; i < n && kept < keep; ++i)
+            {
+                if (records[i].*score == v)
+                {
+                    ++kept;
+                    correct += records[i].wrong ? 0u : 1u;
+                }
+            }
+        }
+        return correct / static_cast<double>(kept);
+    }
+
+    FrameRecord trainRecords[kTrainingCount * kFramesPerDigit];
+    FrameRecord testRecords[digits::kTestCount * kFramesPerDigit];
+
+    // --uncertainty-train: the training digits' frames, for the host fitter.
+    int uncertaintyTrain()
+    {
+        if (!loadTrainingSet())
+        {
+            return 1;
+        }
+        initSoftmax();
+        std::FILE* csv = std::fopen(kUncertaintyTrainCsv, "w");
+        if (csv == nullptr)
+        {
+            std::fprintf(stderr, "cannot write %s\n", kUncertaintyTrainCsv);
+            return 1;
+        }
+        Tracker tracker;
+        tracker.init(-128, digits::kpw_Conv_OutputZeroPoint);
+        const std::size_t frames =
+            runStream(trainingPixels, trainingLabels, kTrainingCount, 2, 1u, tracker, trainRecords, csv);
+        std::fclose(csv);
+        std::size_t wrong = 0;
+        for (std::size_t i = 0; i < frames; ++i)
+        {
+            wrong += trainRecords[i].wrong;
+        }
+        std::printf("wrote %s: %zu frames, %zu wrong\n", kUncertaintyTrainCsv, frames, wrong);
+        return 0;
+    }
+
+    // --uncertainty: the test digits, scored with the fitted combiner.
+    int uncertainty()
+    {
+        if (!loadTrainingSet())
+        {
+            return 1;
+        }
+        initSoftmax();
+        Tracker tracker;
+        tracker.init(-128, digits::kpw_Conv_OutputZeroPoint);
+        tracker.setCombiner(kUncertaintyWeights, kUncertaintyBias);
+
+        // Thresholds for abstaining on at most a tenth of clean frames, from
+        // the training digits without drift.
+        const std::size_t trainFrames =
+            runStream(trainingPixels, trainingLabels, kTrainingCount, 0, 1u, tracker, trainRecords, nullptr);
+        tinymind::QScoreHistogram<256> histogram[3];
+        for (std::size_t i = 0; i < trainFrames; ++i)
+        {
+            histogram[0].add(trainRecords[i].maxProb);
+            histogram[1].add(trainRecords[i].margin);
+            histogram[2].add(trainRecords[i].temporal);
+        }
+
+        uint8_t FrameRecord::*const scores[3] = {&FrameRecord::maxProb, &FrameRecord::margin, &FrameRecord::temporal};
+        const char* const scoreNames[3] = {"max_softmax", "margin", "temporal"};
+        const char* const driftNames[3] = {"none", "fixed", "episodes"};
+
+        std::FILE* summary = std::fopen(kUncertaintyCsv, "w");
+        std::FILE* curve = std::fopen(kUncertaintyCurveCsv, "w");
+        if (summary == nullptr || curve == nullptr)
+        {
+            std::fprintf(stderr, "cannot write %s or %s\n", kUncertaintyCsv, kUncertaintyCurveCsv);
+            return 1;
+        }
+        std::fprintf(summary, "drift,score,accuracy,auroc_mean,auroc_std,selective_10_mean,selective_20_mean,"
+                              "gate_abstain_mean,gate_accepted_accuracy_mean\n");
+        std::fprintf(curve, "abstain,max_softmax,margin,temporal\n");
+        std::printf("drift      score         accuracy  AUROC (5 seeds)    acc @10%% abstain  @20%%   gate abstains  accepted acc\n");
+        for (int drift = 0; drift < 3; ++drift)
+        {
+            double area[3][kNoiseSeeds];
+            double sel10[3] = {0.0};
+            double sel20[3] = {0.0};
+            double gateRate[3] = {0.0};
+            double gateAccuracy[3] = {0.0};
+            double accuracy = 0.0;
+            for (std::size_t seed = 0; seed < kNoiseSeeds; ++seed)
+            {
+                const std::size_t frames = runStream(&pixels[0], labels, digits::kTestCount, drift,
+                                                     static_cast<uint32_t>(101 + seed), tracker, testRecords, nullptr);
+                std::size_t right = 0;
+                for (std::size_t i = 0; i < frames; ++i)
+                {
+                    right += testRecords[i].wrong ? 0u : 1u;
+                }
+                accuracy += right / static_cast<double>(frames) / kNoiseSeeds;
+                for (std::size_t s = 0; s < 3; ++s)
+                {
+                    area[s][seed] = auroc(testRecords, frames, scores[s]);
+                    sel10[s] += selectiveAccuracy(testRecords, frames, scores[s], 0.1) / kNoiseSeeds;
+                    sel20[s] += selectiveAccuracy(testRecords, frames, scores[s], 0.2) / kNoiseSeeds;
+                    const uint32_t threshold = histogram[s].conformalThreshold(kAbstainAlphaQ16);
+                    std::size_t abstained = 0;
+                    std::size_t acceptedRight = 0;
+                    for (std::size_t i = 0; i < frames; ++i)
+                    {
+                        if (testRecords[i].*scores[s] > threshold)
+                        {
+                            ++abstained;
+                        }
+                        else
+                        {
+                            acceptedRight += testRecords[i].wrong ? 0u : 1u;
+                        }
+                    }
+                    gateRate[s] += abstained / static_cast<double>(frames) / kNoiseSeeds;
+                    gateAccuracy[s] += acceptedRight / static_cast<double>(frames - abstained) / kNoiseSeeds;
+                }
+                if (drift == 2 && seed == 0)
+                {
+                    for (int a = 0; a <= 50; ++a)
+                    {
+                        const double fraction = a / 100.0;
+                        std::fprintf(curve, "%.2f,%.4f,%.4f,%.4f\n", fraction,
+                                     selectiveAccuracy(testRecords, frames, scores[0], fraction),
+                                     selectiveAccuracy(testRecords, frames, scores[1], fraction),
+                                     selectiveAccuracy(testRecords, frames, scores[2], fraction));
+                    }
+                }
+            }
+            for (std::size_t s = 0; s < 3; ++s)
+            {
+                double mean = 0.0;
+                double deviation = 0.0;
+                meanAndDeviation(area[s], kNoiseSeeds, mean, deviation);
+                std::fprintf(summary, "%s,%s,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f\n", driftNames[drift], scoreNames[s],
+                             accuracy, mean, deviation, sel10[s], sel20[s], gateRate[s], gateAccuracy[s]);
+                std::printf("%-10s %-12s  %.4f    %.4f +- %.4f    %.4f           %.4f  %.4f         %.4f\n",
+                            driftNames[drift], scoreNames[s], accuracy, mean, deviation, sel10[s], sel20[s],
+                            gateRate[s], gateAccuracy[s]);
+            }
+        }
+        std::fclose(summary);
+        std::fclose(curve);
+        std::printf("wrote %s and %s\n", kUncertaintyCsv, kUncertaintyCurveCsv);
+        return 0;
+    }
+
     int bench()
     {
         int8_t logits[digits::kModelOutputSize];
@@ -412,6 +794,14 @@ int main(int argc, char* argv[])
     if (argc > 1 && std::strcmp(argv[1], "--drift") == 0)
     {
         return drift();
+    }
+    if (argc > 1 && std::strcmp(argv[1], "--uncertainty-train") == 0)
+    {
+        return uncertaintyTrain();
+    }
+    if (argc > 1 && std::strcmp(argv[1], "--uncertainty") == 0)
+    {
+        return uncertainty();
     }
 
     std::FILE* results = std::fopen(kResultsCsv, "w");

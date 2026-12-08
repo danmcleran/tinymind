@@ -66,13 +66,14 @@ int main()
     std::vector<UNC_T> p(UNC_C), f(UNC_F ? UNC_F : 1);
     for (int i = 0; i < n; ++i)
     {
-        int reset, v;
-        if (std::scanf("%d", &reset) != 1) return 2;
+        int reset, v, confidence;
+        if (std::scanf("%d %d", &reset, &confidence) != 2) return 2;
         if (reset) t.reset();
         for (int k = 0; k < UNC_C; ++k) { if (std::scanf("%d", &v) != 1) return 3; p[k] = static_cast<UNC_T>(v); }
         for (int k = 0; k < UNC_F; ++k) { if (std::scanf("%d", &v) != 1) return 4; f[k] = static_cast<UNC_T>(v); }
         std::size_t pred = 0;
-        const typename tinymind::QTemporalUncertainty<UNC_C, UNC_F, UNC_T>::Scores s = t.observe(p.data(), UNC_F ? f.data() : 0, &pred);
+        const uint32_t c = (confidence < 0) ? t.kConfidenceFromProbabilities : static_cast<uint32_t>(confidence);
+        const typename tinymind::QTemporalUncertainty<UNC_C, UNC_F, UNC_T>::Scores s = t.observe(p.data(), UNC_F ? f.data() : 0, &pred, c);
         std::printf("%zu %u %u %u %u %d %u\n", pred, s.disagreement, s.drift, s.flips, s.confidence, t.logitQ12(s), t.score(s));
     }
     return 0;
@@ -100,7 +101,7 @@ def random_stream(rng, n, classes, nfeat, bits):
 
 @unittest.skipIf(GXX is None, "no host g++")
 class MirrorMatchesHeader(unittest.TestCase):
-    def run_driver(self, classes, nfeat, bits, probs, feats, starts, pz, fz, w, b, header=None):
+    def run_driver(self, classes, nfeat, bits, probs, feats, starts, pz, fz, w, b, header=None, confidence=None):
         with tempfile.TemporaryDirectory() as d:
             src = os.path.join(d, "driver.cpp")
             exe = os.path.join(d, "driver")
@@ -117,7 +118,8 @@ class MirrorMatchesHeader(unittest.TestCase):
                            check=True)
             lines = ["%d %d %d %d %d %d %d %d" % (pz, fz, w[0], w[1], w[2], w[3], b, len(probs))]
             for t in range(len(probs)):
-                row = [int(starts[t])] + [int(v) for v in probs[t]]
+                c = -1 if confidence is None or confidence[t] < 0 else int(confidence[t])
+                row = [int(starts[t]), c] + [int(v) for v in probs[t]]
                 if nfeat:
                     row += [int(v) for v in feats[t]]
                 lines.append(" ".join(str(v) for v in row))
@@ -129,12 +131,15 @@ class MirrorMatchesHeader(unittest.TestCase):
         probs, feats, starts = random_stream(rng, 300, classes, nfeat, bits)
         w = [int(v) for v in rng.integers(-40000, 40000, size=4)]
         b = int(rng.integers(-30000, 30000))
-        got = self.run_driver(classes, nfeat, bits, probs, feats, starts, pz, fz, w, b)
+        # A caller-supplied confidence on about a third of the frames.
+        confidence = np.where(rng.random(len(probs)) < 0.33, rng.integers(0, 70000, size=len(probs)), -1)
+        got = self.run_driver(classes, nfeat, bits, probs, feats, starts, pz, fz, w, b, confidence=confidence)
         tracker = tu.TemporalTracker(pz, fz)
         for t in range(len(probs)):
             if starts[t]:
                 tracker.reset()
-            s, pred = tracker.observe(probs[t], None if feats is None else feats[t])
+            c = None if confidence[t] < 0 else int(confidence[t])
+            s, pred = tracker.observe(probs[t], None if feats is None else feats[t], c)
             want = [pred] + s + [tu.logit_q12(s, w, b), tu.score(s, w, b)]
             self.assertEqual(got[t], want, "frame %d" % t)
 
@@ -215,6 +220,21 @@ class FittedCombiner(unittest.TestCase):
         p2, f2, l2 = self.synthetic(6)
         x2 = tu.stream_features(p2, f2)
         self.assertGreater(tu.auroc([tu.score(r, wq, bq) for r in x2], l2), tu.auroc(x2[:, 3], l2) + 0.1)
+
+    def test_small_spread_feature_is_not_shrunk(self):
+        # The informative feature sits near 1 with a small spread, like a
+        # confidence; a second one is wide and only weakly informative. A
+        # penalty on raw-scale weights would shrink the first to nothing.
+        rng = np.random.default_rng(9)
+        n = 20000
+        y = (rng.random(n) < 0.1).astype(np.int64)
+        x = np.zeros((n, 4), dtype=np.int64)
+        x[:, 3] = np.clip(np.round((0.95 + 0.01 * rng.standard_normal(n) + 0.02 * y) * 65536), 0, 65536)
+        x[:, 0] = np.clip(np.round((0.5 + 0.25 * rng.standard_normal(n) + 0.05 * y) * 65536), 0, 65536)
+        w, b = tu.fit_combiner(x, y)
+        fitted = tu.auroc((x / 65536.0) @ w + b, y)
+        self.assertGreater(fitted, tu.auroc(x[:, 3], y) - 0.005)
+        self.assertGreater(w[3], 10.0)
 
     def test_constant_feature_gets_no_weight(self):
         probs, _, labels = self.synthetic(7, 800)

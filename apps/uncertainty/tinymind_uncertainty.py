@@ -39,7 +39,8 @@ distribution) or 0, quantizes it, and writes the weights as C++.
 frames.npz holds `probabilities` (N x C, the stored softmax output), `labels`
 (N, 0 or 1), and optionally `features` (N x F), `stream_start` (N, true where
 a new stream begins, as after tracker.reset()), `probability_zero_point`
-(default -128) and `feature_zero_point` (default 0).
+(default -128), `feature_zero_point` (default 0) and `confidence` (N, a Q16
+single-frame score that replaces 1 - p_max, as passed to observe()).
 
 numpy only.
 """
@@ -166,12 +167,17 @@ class TemporalTracker:
     def reset(self):
         self.history = []
 
-    def observe(self, probabilities, features=None):
+    def observe(self, probabilities, features=None, confidence=None):
+        """confidence: an optional Q16 single-frame score that replaces
+        1 - p_max, as observe()'s confidenceQ16 does."""
         probabilities = [int(v) for v in probabilities]
         predicted = max(range(len(probabilities)), key=lambda i: (probabilities[i], -i))
         total = sum(max(0, v - self.pz) for v in probabilities)
         best = max(0, probabilities[predicted] - self.pz)
-        confidence = 65536 if total == 0 else ((total - best) * 65536 + (total >> 1)) // total
+        if confidence is not None:
+            confidence = min(int(confidence), 65536)
+        else:
+            confidence = 65536 if total == 0 else ((total - best) * 65536 + (total >> 1)) // total
         sums = [0, 0, 0]
         weight_sum = 0
         for lag, w in zip(LAGS, LAG_WEIGHTS):
@@ -207,27 +213,35 @@ def score(scores, weights_q12, bias_q12):
 
 
 def stream_features(probabilities, features=None, stream_start=None,
-                    probability_zero_point=-128, feature_zero_point=0):
-    """The N x 4 integer features the device computes for a run of frames."""
+                    probability_zero_point=-128, feature_zero_point=0, confidence=None):
+    """The N x 4 integer features the device computes for a run of frames.
+    confidence (N, Q16), when given, is passed to every observe()."""
     tracker = TemporalTracker(probability_zero_point, feature_zero_point)
     out = np.zeros((len(probabilities), 4), dtype=np.int64)
     for t in range(len(probabilities)):
         if stream_start is not None and stream_start[t]:
             tracker.reset()
         f = None if features is None else features[t]
-        out[t], _ = tracker.observe(probabilities[t], f)
+        c = None if confidence is None else confidence[t]
+        out[t], _ = tracker.observe(probabilities[t], f, c)
     return out
 
 
 def fit_combiner(features_q16, labels, l2=1e-3, iterations=50):
     """Logistic regression on the features (as fractions) by Newton's method.
 
-    Returns float weights (4) and bias. A feature with no spread (drift when
-    the stream has no feature vectors) keeps weight 0."""
+    The features are standardized before fitting, so the L2 penalty (l2 per
+    frame) weighs every feature alike whatever its spread, and the weights
+    are mapped back to the raw features. Returns float weights (4) and bias.
+    A feature with no spread (drift when the stream has no feature vectors)
+    keeps weight 0."""
     x = np.asarray(features_q16, dtype=np.float64) / 65536.0
     y = np.asarray(labels, dtype=np.float64)
-    used = x.std(axis=0) > 0
-    design = np.hstack([x[:, used], np.ones((len(x), 1))])
+    mean = x.mean(axis=0)
+    spread = x.std(axis=0)
+    used = spread > 0
+    z = (x[:, used] - mean[used]) / spread[used]
+    design = np.hstack([z, np.ones((len(x), 1))])
     theta = np.zeros(design.shape[1])
     ridge = l2 * len(x) * np.eye(design.shape[1])
     ridge[-1, -1] = 0.0
@@ -240,8 +254,9 @@ def fit_combiner(features_q16, labels, l2=1e-3, iterations=50):
         if np.max(np.abs(step)) < 1e-10:
             break
     weights = np.zeros(4)
-    weights[used] = theta[:-1]
-    return weights, float(theta[-1])
+    weights[used] = theta[:-1] / spread[used]
+    bias = float(theta[-1] - np.sum(theta[:-1] * mean[used] / spread[used]))
+    return weights, bias
 
 
 def quantize_combiner(weights, bias):
@@ -300,8 +315,9 @@ def main(argv=None):
     stream_start = data["stream_start"] if "stream_start" in data else None
     pz = int(data["probability_zero_point"]) if "probability_zero_point" in data else -128
     fz = int(data["feature_zero_point"]) if "feature_zero_point" in data else 0
+    confidence = data["confidence"] if "confidence" in data else None
 
-    x = stream_features(probabilities, features, stream_start, pz, fz)
+    x = stream_features(probabilities, features, stream_start, pz, fz, confidence)
     weights, bias = fit_combiner(x, labels, args.l2)
     wq, bq = quantize_combiner(weights, bias)
     scores = [score(row, wq, bq) for row in x]

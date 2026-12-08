@@ -373,7 +373,7 @@ namespace quncertainty_test
         int32_t pz;
         int32_t fz;
 
-        std::array<uint32_t, 4> observe(const std::vector<T>& p, const std::vector<T>& f)
+        std::array<uint32_t, 4> observe(const std::vector<T>& p, const std::vector<T>& f, int64_t confidence = -1)
         {
             const std::size_t predicted = static_cast<std::size_t>(std::max_element(p.begin(), p.end()) - p.begin());
             int64_t total = 0;
@@ -384,6 +384,10 @@ namespace quncertainty_test
             const int64_t best = std::max<int32_t>(0, static_cast<int32_t>(p[predicted]) - pz);
             std::array<uint32_t, 4> s;
             s[3] = (total == 0) ? 65536u : static_cast<uint32_t>(((total - best) * 65536 + total / 2) / total);
+            if (confidence >= 0)
+            {
+                s[3] = static_cast<uint32_t>(std::min<int64_t>(confidence, 65536));
+            }
 
             const std::size_t lags[3] = {1, 2, 4};
             const uint64_t weights[3] = {4, 2, 1};
@@ -566,8 +570,12 @@ BOOST_AUTO_TEST_CASE(quncertainty_temporal_tracker_matches_its_definition)
             f[i] = static_cast<int8_t>(static_cast<int32_t>(rng() % 256u) - 128);
         }
         std::size_t predicted = 99;
-        const ::tinymind::QTemporalUncertainty<C, F>::Scores s = tracker.observe(p.data(), f.data(), &predicted);
-        const std::array<uint32_t, 4> r = reference.observe(p, f);
+        // Every third frame passes its own confidence, some above 65536.
+        const int64_t confidence = (frame % 3 == 1) ? static_cast<int64_t>(rng() % 70000u) : -1;
+        const ::tinymind::QTemporalUncertainty<C, F>::Scores s =
+            (confidence >= 0) ? tracker.observe(p.data(), f.data(), &predicted, static_cast<uint32_t>(confidence))
+                              : tracker.observe(p.data(), f.data(), &predicted);
+        const std::array<uint32_t, 4> r = reference.observe(p, f, confidence);
         BOOST_TEST_REQUIRE(predicted == reference.history.back().predicted);
         BOOST_TEST_REQUIRE(s.disagreement == r[0]);
         BOOST_TEST_REQUIRE(s.drift == r[1]);

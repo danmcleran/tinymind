@@ -361,6 +361,62 @@ in 4 x 4 blocks rather than a sensor's raw readings, so it shows what the
 adaptation recovers for a gain and offset shift, not every kind of drift a
 real sensor has.
 
+### Uncertainty: flagging wrong predictions on a stream
+
+`./onnx_digits_int8 --uncertainty` (`make uncertainty`) measures how well
+three scores from `cpp/quncertainty.hpp` flag the frames whose prediction is
+wrong. The test digits are real, but the stream is simulated: a camera
+watches each digit for 6 frames, every frame adds its own pixel noise (each
+0-16 count moves by up to 3, clipped), and the digits follow one another in
+a fixed shuffle. Three conditions: no drift; a fixed drift (gain 0.6, offset
++0.10, as in the drift study); and drift episodes of 50 digits, alternately
+undrifted and drifted by a gain and offset drawn from the drift grid.
+
+The scores, each larger for a less certain frame:
+
+  * max-softmax: `qMaxProbUncertainty` on the integer softmax of the logits;
+  * logit margin: `qMarginUncertainty`, the gap between the two largest
+    logits;
+  * temporal: `QTemporalUncertainty` over the softmax and the 256 values of
+    the layer before the classifier (Jensen-Shannon divergence, feature
+    drift and class flips at lags 1, 2 and 4), with the margin as its
+    confidence input, combined by a logistic map.
+
+The combiner in `uncertainty_combiner.hpp` was fitted on 22,938 frames of the
+training digits in drift episodes (`make uncertainty-fit`, which runs
+`fit_uncertainty.py` with `apps/uncertainty`). The host fitter recomputes
+every frame's features with its Python mirror first, and they equal the
+tracker's on every frame. AUROC is the chance that a wrong frame scores above
+a right one (0.5 is chance), as the mean and standard deviation over 5 noise
+seeds:
+
+| drift | accuracy | max-softmax | logit margin | temporal |
+|---|---:|---:|---:|---:|
+| none | 95.5% | 0.891 ± 0.008 | 0.939 ± 0.003 | 0.950 ± 0.002 |
+| fixed | 93.1% | 0.904 ± 0.005 | 0.917 ± 0.003 | 0.929 ± 0.001 |
+| episodes | 92.0% | 0.891 ± 0.009 | 0.912 ± 0.008 | 0.924 ± 0.008 |
+
+The temporal score ranks wrong frames best in every condition, by about
+0.01 over the margin and 0.02 to 0.06 over max-softmax. In accuracy that is
+small: abstaining on the least certain 10% of the frames in drift episodes
+keeps 96.4% accurate with the temporal score against 95.9% with either
+single-frame score, and at 20% the three are within 0.2 points (98.2% to
+98.3%). Most of the gain over max-softmax comes from the margin itself: the
+int8 softmax saturates near a probability of 1 and ties many confident
+frames, which is why the tracker is given the margin as its confidence
+input.
+
+As a drift alarm, a threshold chosen to abstain on a tenth of the clean
+training frames abstains on 12.1% of the clean test frames (slightly more,
+since the model fits its training digits better) and on 25.8% under the fixed
+drift and 23.8% in drift episodes, with the temporal score; the two
+single-frame scores behave alike.
+
+The noise, the frame count and the episodes are choices made for this
+demonstration, and the digits are 4 x 4 block counts rather than a camera's
+frames, so the figures show the method working on real digits, not the gain
+to expect from a real camera stream.
+
 ## Build and run
 
 ```bash
@@ -370,7 +426,9 @@ make run      # accuracy, agreement with ONNX Runtime, CSVs in output/
 make bench    # output/onnx_digits_int8_bench.csv: microseconds per inference on the host
 make golden   # output/onnx_digits_int8.golden: int8 logits of the first 16 test digits
 make drift    # output/onnx_digits_int8_drift.csv and _drift_stream.csv: accuracy under sensor drift
-make plot     # output/onnx_digits_int8.png, and _drift.png after make drift (needs matplotlib in a venv)
+make uncertainty  # output/onnx_digits_int8_uncertainty.csv and _uncertainty_curve.csv
+make uncertainty-fit PY=<venv python>  # refit uncertainty_combiner.hpp (numpy); rebuild after it
+make plot     # output/onnx_digits_int8.png, and _drift.png / _uncertainty.png after those runs (needs matplotlib in a venv)
 ```
 
 `make run` writes `output/onnx_digits_int8.csv` (one row per test digit:
@@ -385,7 +443,13 @@ and offset: the shipped accuracy, and the adapted accuracy's mean, standard
 deviation and minimum over the 10 orders, every frame and one in four
 observed) and `output/onnx_digits_int8_drift_stream.csv` (one row per digit
 of the growing drift: its gain and offset, and whether each model was
-right).
+right). `make uncertainty` writes `output/onnx_digits_int8_uncertainty.csv`
+(one row per drift condition and score: accuracy, AUROC mean and standard
+deviation over the 5 noise seeds, accuracy at 10% and 20% abstention, and
+the clean-data gate's abstention rate and the accuracy of the frames it
+accepts) and `output/onnx_digits_int8_uncertainty_curve.csv` (accuracy
+against the fraction abstained on, drift episodes, one seed);
+`--uncertainty-train` writes the training frames the fitter reads.
 
 ## Regenerating the model
 
