@@ -107,6 +107,7 @@
 #include "qfft1d.hpp"
 #include "qmel.hpp"
 #include "qanomaly.hpp"
+#include "quncertainty.hpp"
 #include "qdetection.hpp"
 #include "qtrain.hpp"
 #include "qint4.hpp"
@@ -879,6 +880,25 @@ bool exerciseQuantPipeline()
     const tinymind::QDiagGaussianAnomaly<4, 1> dg = {dg_means, dg_precision, dg_bias};
     const int32_t dg_score = dg.score(km_a);
 
+    // Uncertainty gate: a conformal threshold from three clean scores, a
+    // tracked quantile and the abstention gate.
+    static const int8_t ug_logits[4] = {40, -3, 25, -60};
+    size_t ug_class = 9;
+    const uint8_t ug_score = tinymind::qMarginUncertainty(ug_logits, 4, &ug_class);
+    static const int16_t ug_probs[3] = {1200, 30000, 1567};
+    const uint16_t ug_prob_score = tinymind::qMaxProbUncertainty(ug_probs, 3);
+    tinymind::QScoreHistogram<256> ug_hist;
+    ug_hist.add(200u);
+    ug_hist.add(240u);
+    ug_hist.add(ug_score);
+    const uint32_t ug_threshold = ug_hist.conformalThreshold(16384u);
+    tinymind::QStreamingQuantile ug_quantile;
+    ug_quantile.init(ug_threshold, 6554u, 256u, 255u);
+    ug_quantile.update(255u);
+    tinymind::QAbstentionGate ug_gate;
+    ug_gate.init(ug_threshold, 4u);
+    const bool ug_abstained = ug_gate.abstain(255u);
+
     // Packed int4 dense layer: 3 inputs (odd, so row 1 starts mid-byte) x 2 outputs.
     static const int8_t i4_codes[6] = {-8, 7, 0, 3, -1, 5};
     uint8_t i4_packed[tinymind::int4PackedBytes(6)] = {0, 0, 0};
@@ -1335,6 +1355,8 @@ bool exerciseQuantPipeline()
         && valueIsLive(rfft_re[0]) && valueIsLive(rfft_mag[0])
         && valueIsLive(mel_out[0]) && valueIsLive(mfcc_out[0])
         && valueIsLive(km_score) && valueIsLive(dg_score)
+        && ug_score == 240u && ug_class == 0u && ug_prob_score == 2767u && ug_threshold == 240u
+        && ug_quantile.threshold() == 240u && ug_abstained && ug_gate.rateQ16 == 4096u
         && valueIsLive(i4_out[0])
         && valueIsLive(pal_out[0])
         && det_out.count == 2u && det_out.classes[0] == 0 && det_out.boxes[1].ymin > 0.5f

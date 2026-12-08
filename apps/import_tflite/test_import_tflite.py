@@ -2169,6 +2169,96 @@ class TflmSvdfModels(unittest.TestCase):
         self.assertGreaterEqual(moving, 4, "too few of the cut models' outputs move to prove anything")
 
 
+UNCERTAINTY_DRIVER = r"""
+#include <cstdint>
+#include <cstdio>
+#include "@HEADER@"
+
+int main()
+{
+    typedef @NS@::ModelActivationType T;
+    static T input[@NS@::kModelInputSize];
+    static T output[@NS@::kModelOutputSize];
+    alignas(@NS@::kModelArenaAlignment) static T arena[@NS@::kModelArenaSize > 0 ? @NS@::kModelArenaSize : 1];
+    for (;;)
+    {
+        for (std::size_t i = 0; i < @NS@::kModelInputSize; ++i)
+        {
+            int v;
+            if (std::scanf("%d", &v) != 1) { return 0; }
+            input[i] = static_cast<T>(v);
+        }
+        @NS@::forward(input, output, arena);
+        std::size_t predicted = 999;
+        const unsigned score = @NS@::modelUncertainty(output, &predicted);
+        for (std::size_t i = 0; i < @NS@::kModelOutputSize; ++i)
+        {
+            std::printf("%d ", static_cast<int>(output[i]));
+        }
+        std::printf("%u %u\n", score, static_cast<unsigned>(predicted));
+    }
+}
+"""
+
+
+@unittest.skipUnless(HAVE_STACK and GXX, "needs tensorflow, tflite-micro and g++")
+class UncertaintyScores(unittest.TestCase):
+    """uncertainty=True adds modelUncertainty(): the score of
+    cpp/quncertainty.hpp for the model's output, computed here from TFLM's
+    outputs by its definition."""
+
+    def check(self, model, seed, sixteen, softmax):
+        blob = convert(model, seed=seed, sixteen=sixteen)
+        qs = random_inputs(blob, 48, seed)
+        want = tflm_int8_outputs(blob, qs, False)
+        tag = f"unc{seed}"
+        with tempfile.TemporaryDirectory() as d:
+            _, layers, _ = build_model(blob, d, tag, uncertainty=True)
+            with open(os.path.join(d, f"{tag}_model.hpp")) as f:
+                text = f.read()
+            src = os.path.join(d, "unc_driver.cpp")
+            with open(src, "w") as f:
+                f.write(UNCERTAINTY_DRIVER.replace("@HEADER@", f"{tag}_model.hpp").replace("@NS@", tag))
+            exe = os.path.join(d, "unc_driver")
+            subprocess.run([GXX, "-std=c++14", "-O1", "-Wall", "-Wextra", "-Werror", "-Wpedantic",
+                            "-DTINYMIND_ENABLE_QUANTIZATION=1", "-DTINYMIND_ENABLE_FLOAT=0",
+                            "-DTINYMIND_ENABLE_STD=0", "-I" + os.path.join(REPO, "cpp"),
+                            "-I" + os.path.join(REPO, "cpp", "include"), "-I" + os.path.join(REPO, "include"),
+                            "-I" + d, src, "-o", exe], check=True)
+            got = run_exe(exe, qs)
+        self.assertEqual(layers[-1].op_type == "Softmax", softmax)
+        self.assertIn("qMaxProbUncertainty" if softmax else "qMarginUncertainty", text)
+        outputs, scores, predicted = got[:, :-2], got[:, -2], got[:, -1]
+        self.assertTrue(np.array_equal(outputs, want), "the outputs differ from TFLM")
+        top = np.sort(want, axis=1)
+        if softmax:
+            expected = (32767 if sixteen else 127) - top[:, -1]
+        else:
+            expected = (65535 if sixteen else 255) - (top[:, -1] - top[:, -2])
+        self.assertTrue(np.array_equal(scores, expected), f"scores {scores[:8]} != {expected[:8]}")
+        self.assertTrue(np.array_equal(predicted, np.argmax(want, axis=1)))
+        self.assertGreater(len(np.unique(scores)), 4, "the scores are degenerate; the test proves little")
+
+    def test_softmax_output(self):
+        self.check(residual_cnn(), 51, False, True)
+
+    def test_logit_output(self):
+        self.check(separable_chain(), 52, False, False)
+
+    def test_sixteen_by_eight(self):
+        self.check(residual_cnn(), 53, True, True)
+        self.check(mlp_tanh(), 54, True, False)
+
+    def test_refusals_and_default(self):
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaisesRegex(ValueError, "uncertainty= needs an output of at least two class scores"):
+                build_model(convert(constant_operands(), seed=55), d, "argmax", uncertainty=True)
+            # Without the option the header is unchanged: no score function.
+            build_model(convert(residual_cnn(), seed=56), d, "plain")
+            with open(os.path.join(d, "plain_model.hpp")) as f:
+                self.assertNotIn("quncertainty", f.read())
+
+
 @unittest.skipUnless(HAVE_STACK and GXX, "needs tensorflow, tflite-micro and g++")
 class SixteenByEight(unittest.TestCase):
     """16x8 models (int16 activations, int8 weights) compute TFLM's outputs
