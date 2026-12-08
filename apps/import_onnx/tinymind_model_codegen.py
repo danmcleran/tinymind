@@ -1088,6 +1088,38 @@ def palettize_int8(codes, bits: int, per_channel: bool = True) -> Palette:
                    indices=indices.reshape(w.shape), tables=tables, codes=out.reshape(w.shape))
 
 
+def layer_palettes(layers, palette_bits: Optional[int], palette_per_channel: bool, lut_ok: bool = True) -> dict:
+    """The layers to run over palettized weights: layer index -> (bits,
+    per_channel). palette_bits palettizes every Dense, Conv and
+    DepthwiseConv record. Without it, a record whose source stored its
+    weights as a lookup table (weight_lut_bits, TFLite Micro's DECODE LUT
+    compression) keeps that index width when lut_ok and its codes fit it
+    without loss: one table per output channel if every channel has at
+    most 2^bits distinct codes and the source kept per-channel tables, else
+    one table if the whole tensor does. A table along another axis than the
+    output channel (TFLite Micro allows the last one) is re-cut that way.
+    Anything else keeps plain int8 weights, so the result is always the
+    source's."""
+    import numpy as np
+    kinds = ("Dense", "Conv", "DepthwiseConv")
+    if palette_bits is not None:
+        return {i: (palette_bits, palette_per_channel) for i, l in enumerate(layers) if l.op_type in kinds}
+    out = {}
+    if not lut_ok:
+        return out
+    for i, layer in enumerate(layers):
+        bits = getattr(layer, "weight_lut_bits", None)
+        if bits is None or layer.op_type not in kinds or layer.weight is None or _is_general_conv(layer):
+            continue
+        k = 1 << int(bits)
+        w = np.asarray(layer.weight).reshape(np.asarray(layer.weight).shape[0], -1)
+        if layer.weight_lut_per_channel and all(len(np.unique(r)) <= k for r in w):
+            out[i] = (int(bits), True)
+        elif len(np.unique(w)) <= k:
+            out[i] = (int(bits), False)
+    return out
+
+
 def pack_palette_indices(indices, bits: int) -> list:
     """TFLite Micro's LUT index packing (as packPaletteIndices): one
     big-endian bit stream, element 0 in the most significant bits of byte 0,
@@ -2639,7 +2671,7 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
                       palette_per_channel: bool = True, weights_blob: bool = False,
                       trainable: Optional[dict] = None, train_value_type: str = "float",
                       adapt: Optional[list] = None, adapt_pixel_step: int = 1,
-                      overlap=True, overlap_band_rows: int = 1) -> GeneratedModel:
+                      overlap=True, overlap_band_rows: int = 1, lut_palettes: bool = True) -> GeneratedModel:
     """Write model.hpp for parsed records whose constants weights_header
     (written by emit_weights_header with the same namespace) holds.
 
@@ -2652,6 +2684,16 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
     input until they finish; a layer that then overlaps its input is run in
     bands of overlap_band_rows output rows (QBanded, cpp/qbanded.hpp), at a
     cost in speed and flash. Int8 models without training or adaptation.
+
+    lut_palettes: run a record whose source stored its weights as a lookup
+    table (weight_lut_bits, TFLite Micro's DECODE LUT compression) over
+    palettized weights with that index width, so model.hpp keeps the
+    source's compressed size (see layer_palettes). False stores the decoded
+    int8 weights instead: more flash, but a palettized convolution reads its
+    whole input once per filter and so never overlaps its input, which can
+    cost arena. Without int8 activations and weights (activation_bits=16,
+    int4), streaming, weights_blob, training or adaptation, records keep
+    plain int8 weights either way.
 
     int4_dense: run every Dense record as a QDenseInt4 over packed,
     per-channel int4 weights (see requantize_int4()), stored in model.hpp; the
@@ -2788,6 +2830,9 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
         if wide or int4_dense or int4_conv or palette_bits is not None:
             raise ValueError("streaming covers int8 activations with int8 weights")
         layers, stream = plan_stream(layers, alignment)
+    palettes = layer_palettes(layers, palette_bits, palette_per_channel,
+                              lut_ok=not (wide or int4_dense or int4_conv or streaming or weights_blob
+                                          or trainable is not None or adapt is not None or not lut_palettes))
 
     in_size = None
     for layer in layers:
@@ -2822,11 +2867,11 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
     banded = {}   # layer -> rows per band, for the depthwise and pointwise layers run as QBanded
     if overlap and stream is None:
         for i, layer in enumerate(layers[:-1]):
-            if layer.op_type == "Conv" and (int4_conv or palette_bits is not None):
+            if layer.op_type == "Conv" and (int4_conv or i in palettes):
                 continue
             d = overlap_displacement(layer, elem)
             if d is None and overlap == "all" and activation_bits == 8 and not int4_conv \
-                    and palette_bits is None and train is None and i not in adapted:
+                    and i not in palettes and train is None and i not in adapted:
                 d = overlap_displacement(layer, elem, overlap_band_rows)
                 if d is not None:
                     banded[i] = overlap_band_rows
@@ -2902,7 +2947,7 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
         includes.append("qpointwiseconv2d.hpp")
     if (int4_dense and "Dense" in ops) or (int4_conv and ({"Conv", "DepthwiseConv"} & set(ops))):
         includes.append("qint4.hpp")
-    if palette_bits is not None and ({"Dense", "Conv", "DepthwiseConv"} & set(ops)):
+    if palettes:
         includes.append("qpalette.hpp")
     if any(_is_general_conv(l) for l in layers):
         includes.append("qconvgeneral.hpp")
@@ -3162,13 +3207,14 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
             p.append(f"        static_assert({nm}_type::{size_name} == {n}, \"{nm}: output size\");\n")
             body.append(f"        model_detail::{nm}_layer.forward({src}, {dst});\n")
             continue
-        if palette_bits is not None and layer.op_type in ("Dense", "Conv", "DepthwiseConv"):
-            pal = palette_records.setdefault(i, palettize_int8(layer.weight, palette_bits, palette_per_channel))
-            packed = pack_palette_indices(pal.indices.reshape(-1).tolist(), palette_bits)
+        if i in palettes:
+            pal_bits, pal_per_channel = palettes[i]
+            pal = palette_records.setdefault(i, palettize_int8(layer.weight, pal_bits, pal_per_channel))
+            packed = pack_palette_indices(pal.indices.reshape(-1).tolist(), pal_bits)
             table_values = [v for t in pal.tables for v in t]
             weight_bytes += len(packed) + len(table_values)
             changed = int((pal.codes.astype("int64") != layer.weight.astype("int64")).sum())
-            p.append(f"        // {palette_bits}-bit palette, {'one table per channel' if palette_per_channel else 'one table'} "
+            p.append(f"        // {pal_bits}-bit palette, {'one table per channel' if pal_per_channel else 'one table'} "
                      f"of {pal.stride}: {len(packed)} index bytes + {len(table_values)} table bytes, "
                      f"against {layer.weight.size} as int8; {changed} of {layer.weight.size} codes moved.\n")
             prow = [", ".join(f"{v:3d}" for v in packed[r:r + 16]) for r in range(0, len(packed), 16)]
@@ -3181,7 +3227,7 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
             outs = g["NumOutputs"] if layer.op_type == "Dense" else (
                 g["NumFilters"] if layer.op_type == "Conv" else g["InputChannels"])
             rq_array(outs)
-            tail = f"{palette_bits}, {'true' if palette_per_channel else 'false'}, {pal.stride}"
+            tail = f"{pal_bits}, {'true' if pal_per_channel else 'false'}, {pal.stride}"
             if layer.op_type == "Dense":
                 p.append(f"        typedef tinymind::QDensePalettized<int8_t, int32_t, int8_t, {g['NumInputs']}, "
                          f"{g['NumOutputs']}, {tail}> {nm}_type;\n")

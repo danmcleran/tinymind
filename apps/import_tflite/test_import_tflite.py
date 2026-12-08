@@ -103,10 +103,12 @@ def randomize(model, seed):
     return model
 
 
-def convert(model, seed=0, input_spread=1.0, int_io=True, calib=96, sixteen=False, int32_bias=False):
+def convert(model, seed=0, input_spread=1.0, int_io=True, calib=96, sixteen=False, int32_bias=False,
+            per_tensor=False):
     """Full-integer int8 conversion with a random representative set; with
     sixteen, TFLite's 16x8 scheme (int16 activations, int8 weights, int64
-    biases, or int32 ones with int32_bias)."""
+    biases, or int32 ones with int32_bias); with per_tensor, one weight
+    scale per tensor instead of one per output channel."""
     randomize(model, seed)
     rng = np.random.default_rng(seed)
     shape = tuple(model.input_shape[1:])
@@ -118,6 +120,8 @@ def convert(model, seed=0, input_spread=1.0, int_io=True, calib=96, sixteen=Fals
     c = tf.lite.TFLiteConverter.from_keras_model(model)
     c.optimizations = [tf.lite.Optimize.DEFAULT]
     c.representative_dataset = representative
+    if per_tensor:
+        c._experimental_disable_per_channel = True
     if sixteen:
         c.target_spec.supported_ops = [tf.lite.OpsSet.EXPERIMENTAL_TFLITE_BUILTINS_ACTIVATIONS_INT16_WEIGHTS_INT8]
         if int32_bias:
@@ -2017,6 +2021,26 @@ class MLPerfTinyModels(unittest.TestCase):
                 self.assertEqual(int((got != want).sum()), 0, name)
                 self.assertEqual(every.plan.arena_size, MLPERF_ARENAS_ALL[name], name)
 
+    def test_lut_compressed_resnet8(self):
+        """ResNet-8 with its weights clustered to 16 values per channel and
+        compressed by TFLite Micro's tool: bit-exact with TFLM running the
+        compressed model, in exactly TFLM's compressed weight bytes, or in
+        the plain model's arena with lut_palettes=False."""
+        name = "pretrainedResnet_quant.tflite"
+        with open(os.path.join(MLPERF_DIR, name), "rb") as f:
+            blob, lut_bytes = lut_compress(builtin_opcodes(f.read()), 4)
+        qs = random_inputs(blob, 16, 1)
+        want = tflm_int8_outputs(blob, qs, False)
+        self.assertGreater(len(np.unique(want)), 10)
+        for palettes, weight_bytes, arena in ((True, 44056, 49152), (False, 77360, 33792)):
+            with tempfile.TemporaryDirectory() as d:
+                exe, layers, gen = build_model(blob, d, "lut", lut_palettes=palettes)
+                got = run_exe(exe, qs)
+            self.assertEqual(int((got != want).sum()), 0, palettes)
+            self.assertEqual((gen.weight_bytes, gen.plan.arena_size), (weight_bytes, arena), palettes)
+            self.assertEqual(len(gen.palette_layers), 10 if palettes else 0)
+        self.assertEqual(lut_bytes, 44056)
+
     @unittest.skipUnless(os.path.exists(os.path.join(MLPERF_DIR, MLPERF_STREAMING[0])),
                          "streaming wake word model not downloaded")
     def test_streaming_wakeword(self):
@@ -2745,6 +2769,226 @@ class Adaptation(unittest.TestCase):
                 tt.main([model, "--namespace", "digits", "--out-dir", d, "--adapt", "fc7"])
             with self.assertRaisesRegex(ValueError, "excludes"):
                 tt.main([model, "--namespace", "digits", "--out-dir", d, "--adapt", "conv0", "--streaming"])
+
+
+def lut_modules():
+    """TFLite Micro's compression tool (the pip package's Python modules)."""
+    import importlib
+    base = "tflite_micro.tensorflow.lite.micro."
+    return (importlib.import_module(base + "compression.compress"),
+            importlib.import_module(base + "compression.spec"),
+            importlib.import_module(base + "compression.lut"),
+            importlib.import_module(base + "tools.model_editor"))
+
+
+WEIGHT_OPS = ("CONV_2D", "DEPTHWISE_CONV_2D", "FULLY_CONNECTED")
+
+
+def builtin_opcodes(blob):
+    """The model with every operator code's builtin_code set. An older
+    converter (the MLPerf Tiny models') writes only deprecated_builtin_code,
+    and TFLite Micro's compression tool then merges every operator code
+    into one: the compressed model runs SOFTMAX in every layer."""
+    import flatbuffers
+    m = schema.ModelT.InitFromObj(schema.Model.GetRootAsModel(blob, 0))
+    for code in m.operatorCodes:
+        code.builtinCode = max(code.builtinCode, code.deprecatedBuiltinCode)
+    b = flatbuffers.Builder(0)
+    b.Finish(m.Pack(b), file_identifier=b"TFL3")
+    return bytes(b.Output())
+
+
+def cluster_codes(a, k, axis):
+    """At most k distinct int8 codes per slice along axis (every code when
+    axis is None): each slice's codes snapped to k evenly spaced levels
+    between its extremes."""
+    a = a.astype(np.int32)
+    moved = a.reshape(1, -1) if axis is None else np.moveaxis(a, axis, 0).reshape(a.shape[axis], -1)
+    out = np.empty_like(moved)
+    for r, row in enumerate(moved):
+        lo, hi = int(row.min()), int(row.max())
+        if len(np.unique(row)) <= k or hi == lo:
+            out[r] = row
+            continue
+        levels = np.round(np.linspace(lo, hi, k)).astype(np.int32)
+        out[r] = levels[np.abs(row[:, None] - levels[None, :]).argmin(axis=1)]
+    if axis is None:
+        return out.reshape(a.shape).astype(np.int8)
+    shape = (a.shape[axis],) + tuple(d for i, d in enumerate(a.shape) if i != axis)
+    return np.moveaxis(out.reshape(shape), 0, axis).astype(np.int8)
+
+
+def lut_compress(blob, bits, per_tensor=False, last_axis=False, biases=False):
+    """Cluster every weight tensor's codes to at most 2^bits values per
+    table, then compress the model with TFLite Micro's own tool (LUT
+    method, DECODE operators). One table per channel along the weights'
+    quantized dimension (one table for a tensor with one scale), or along
+    the last axis with last_axis, or one per tensor; with biases, the int32 biases too (one table per channel when
+    they have per-channel scales). Returns the compressed flatbuffer and its
+    encoded index plus value-table bytes over the weight tensors."""
+    compress, spec, _, me = lut_modules()
+    ops = fb.read_tflite(blob).operators
+    weights = sorted({op.inputs[1] for op in ops if op.op in WEIGHT_OPS})
+    bias_ts = sorted({op.inputs[2] for op in ops if op.op in WEIGHT_OPS and len(op.inputs) > 2
+                      and op.inputs[2] >= 0}) if biases else []
+    m = me.read(blob)
+    sg = m.subgraphs[0]
+    specs = []
+    for t in weights:
+        tensor = sg.tensors[t]
+        a = np.frombuffer(bytes(tensor.buffer.data), np.int8).reshape(tensor.shape)
+        scales = tensor.quantization.scales
+        one_scale = not isinstance(scales, list) or len(scales) == 1
+        axis = None if per_tensor or (one_scale and not last_axis) else (
+            a.ndim - 1 if last_axis else (tensor.quantization.axis or 0))
+        tensor.buffer.data = cluster_codes(a, 1 << bits, axis).tobytes()
+        mode = spec.PerTensor() if axis is None else spec.PerChannel(axis)
+        specs.append(spec.Tensor(0, t, [spec.LookUpTableCompression(bits, mode)]))
+    for t in bias_ts:
+        tensor = sg.tensors[t]
+        per_channel = isinstance(tensor.quantization.scales, list) and len(tensor.quantization.scales) > 1
+        n = 1 if per_channel else len(np.unique(np.frombuffer(bytes(tensor.buffer.data), np.int32)))
+        specs.append(spec.Tensor(0, t, [spec.LookUpTableCompression(
+            max(1, (n - 1).bit_length()), spec.PerChannel(0) if per_channel else spec.PerTensor())]))
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        compressed = bytes(compress.compress(bytes(m.build()), specs))
+    cm = fb.read_tflite(compressed)
+    lut_bytes = 0
+    for op in cm.operators:
+        if op.op == "CUSTOM:" + tt.TFLM_DECODE:
+            for k, out in enumerate(op.outputs):
+                if cm.tensors[out].type == fb.INT8:
+                    lut_bytes += cm.tensors[op.inputs[2 * k]].data.size
+                    lut_bytes += cm.tensors[op.inputs[2 * k + 1]].data.size - tt.DECODE_DCM_BYTES
+    return compressed, lut_bytes
+
+
+@unittest.skipUnless(HAVE_STACK, "needs tensorflow and tflite-micro")
+class LutCompression(unittest.TestCase):
+    """Models compressed by TFLite Micro's own tool (LUT method, TFLM_DECODE
+    operators): decoded on the host, the weight layers palettized with the
+    tool's index width, bit-exact with TFLM running the compressed model."""
+
+    def run_lut(self, model, seed, bits, n=32, **kwargs):
+        options = {k: kwargs.pop(k) for k in ("weights_blob", "lut_palettes") if k in kwargs}
+        blob, lut_bytes = lut_compress(convert(model, seed=seed, per_tensor=kwargs.get("per_tensor", False)),
+                                       bits, **kwargs)
+        names = [o.op for o in fb.read_tflite(blob).operators]
+        self.assertIn("CUSTOM:" + tt.TFLM_DECODE, names)
+        qs = random_inputs(blob, n, seed)
+        want = tflm_int8_outputs(blob, qs, False)
+        with tempfile.TemporaryDirectory() as d:
+            exe, layers, gen = build_model(blob, d, f"lut{seed}", **options)
+            got = run_exe(exe, qs)
+        mismatches = int((got != want).sum())
+        self.assertEqual(mismatches, 0, f"{mismatches} of {want.size} outputs differ from TFLM")
+        return layers, gen, lut_bytes
+
+    def weight_layers(self, layers):
+        return [i for i, l in enumerate(layers) if l.op_type in ("Conv", "DepthwiseConv", "Dense")]
+
+    def test_per_channel_tables(self):
+        # Conv, depthwise (tables along its last axis, the channels), a
+        # pointwise conv and two FULLY_CONNECTED; the biases compressed too.
+        layers, gen, lut_bytes = self.run_lut(residual_cnn(), 41, 4, biases=True)
+        weighted = self.weight_layers(layers)
+        self.assertEqual(sorted(gen.palette_layers), weighted)
+        for i in weighted:
+            self.assertEqual(layers[i].weight_lut_bits, 4)
+            self.assertEqual((gen.palette_layers[i].bits, gen.palette_layers[i].per_channel), (4, True))
+        # The generated weights take what TFLM's compressed tensors take:
+        # the same index bits and the same value tables.
+        self.assertEqual(gen.weight_bytes, lut_bytes)
+
+    def test_per_tensor_tables(self):
+        for model, seed, bits in ((separable_chain(), 42, 3), (mlp_tanh(), 43, 2), (residual_cnn(), 44, 7)):
+            layers, gen, lut_bytes = self.run_lut(model, seed, bits, per_tensor=True)
+            weighted = self.weight_layers(layers)
+            self.assertEqual(sorted(gen.palette_layers), weighted)
+            for i in weighted:
+                self.assertEqual((gen.palette_layers[i].bits, gen.palette_layers[i].per_channel), (bits, False))
+            self.assertEqual(gen.weight_bytes, lut_bytes)
+
+    def test_layouts_tflm_reads_otherwise(self):
+        # TFLite Micro's compressor also writes one table for a per-channel
+        # tensor, or tables along the last axis of a CONV_2D's weights, but
+        # its kernel ignores that and follows the quantization scales: TFLM
+        # then runs other weights than were encoded. Both are refused.
+        for kwargs, pattern in (({"per_tensor": True}, "compressed with one table, but TFLite Micro's kernel "
+                                 "decodes it with a table per slice of axis 0"),
+                                ({"last_axis": True}, "compressed with a table per slice of axis 3, but TFLite "
+                                 "Micro's kernel decodes it with a table per slice of axis 0")):
+            blob, _ = lut_compress(convert(residual_cnn(), seed=45), 3, **kwargs)
+            with self.assertRaisesRegex(ValueError, pattern):
+                tt.parse_tflite_model(blob)
+
+    def test_options_without_palettes(self):
+        # weights_blob, and lut_palettes=False, keep plain int8 weights (the
+        # decoded codes), still TFLM's results.
+        for options in ({"weights_blob": True}, {"lut_palettes": False}):
+            layers, gen, _ = self.run_lut(residual_cnn(), 46, 4, **options)
+            self.assertEqual(gen.palette_layers, {}, str(options))
+            self.assertTrue(all(layers[i].weight_lut_bits == 4 for i in self.weight_layers(layers)))
+
+    def test_decode_matches_the_tool(self):
+        # decode_lut against TFLite Micro's own packing, for every index
+        # width, per-tensor and per-channel tables along the first and last
+        # axes, short tables (a stride below 2^bits), and int8 / int16 /
+        # int32 values.
+        _, _, lut, _ = lut_modules()
+        rng = np.random.default_rng(7)
+        cases = 0
+        for bits in range(1, 8):
+            for dtype, ftype in ((np.int8, fb.INT8), (np.int16, fb.INT16), (np.int32, fb.INT32)):
+                for axis in (None, 0, 2):
+                    shape = (3, 5, 4)
+                    k = int(rng.integers(1, (1 << bits) + 1))
+                    channels = 1 if axis is None else shape[axis]
+                    info = np.iinfo(dtype)
+                    tables = [np.sort(rng.choice(np.arange(max(info.min, -100000), min(info.max, 100000)),
+                                                 size=k, replace=False)).astype(dtype) for _ in range(channels)]
+                    idx = rng.integers(0, k, size=shape)
+                    if axis is None:
+                        values = tables[0][idx]
+                    else:
+                        ch = np.indices(shape)[axis]
+                        values = np.stack([tables[c] for c in range(channels)])[ch, idx]
+                    anc = lut.LutAncillaryData(bitwidth=bits, axis=lut.LutAncillaryData.PER_TENSOR_AXIS
+                                               if axis is None else axis, value_table_stride=k,
+                                               value_tables=lut.pack_lookup_tables(tables, k))
+                    dcm = bytes([tt.DECODE_TYPE_LUT, 1, 0, 0]) + anc.to_user_data()
+                    ancillary = np.frombuffer(dcm + anc.to_bytes(), np.uint8)
+                    encoded = np.frombuffer(lut.pack_indices(idx, bits), np.uint8)
+                    # The quantization TFLM's kernel follows: a scale per
+                    # channel along the table axis (the first or the last).
+                    out = fb.Tensor(index=0, name="w", shape=list(shape), type=ftype,
+                                    scales=[1.0] * channels, quantized_dimension=0 if axis is None else axis)
+                    got, got_bits, per_channel = tt.decode_lut(encoded, ancillary, out, "case")
+                    self.assertEqual(got.dtype, np.dtype(dtype))
+                    np.testing.assert_array_equal(got, values, err_msg=f"bits {bits} {dtype} axis {axis}")
+                    self.assertEqual((got_bits, per_channel), (bits, axis is not None))
+                    cases += 1
+        self.assertEqual(cases, 63)
+
+    def test_refusals(self):
+        out = fb.Tensor(index=0, name="w", shape=[4], type=fb.INT8)
+        enc = np.zeros(2, np.uint8)
+        header = [0, 1, 0, 0, 1, (0xF << 4) | 4, 16] + [0] * 9
+        for byte, value, pattern in ((0, 1, "Huffman decoding is not supported"),
+                                     (0, 2, "pruning decoding is not supported"),
+                                     (0, 200, "custom type 200 decoding is not supported"),
+                                     (1, 2, "version"), (4, 2, "version"),
+                                     (5, 0xF0, "bitwidth 0"), (6, 17, "stride of 17")):
+            h = list(header)
+            h[byte] = value
+            with self.assertRaisesRegex(ValueError, pattern):
+                tt.decode_lut(enc, np.array(h + [0] * 16, np.uint8), out, "case")
+        with self.assertRaisesRegex(ValueError, "shorter than its 16-byte header"):
+            tt.decode_lut(enc, np.zeros(8, np.uint8), out, "case")
+        with self.assertRaisesRegex(ValueError, "fewer than the indices need"):
+            tt.decode_lut(np.full(2, 0xFF, np.uint8), np.array(header + [0] * 4, np.uint8), out, "case")
 
 
 @unittest.skipUnless(HAVE_STACK, "needs tensorflow and tflite-micro")
