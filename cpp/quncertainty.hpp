@@ -631,7 +631,8 @@ namespace tinymind {
      *   drift         cosine drift of the feature vector at the same lags
      *                 (0 when Features is 0)
      *   flips         how often the predicted class differs at those lags
-     *   confidence    1 - the largest probability
+     *   confidence    1 - the largest probability, or a single-frame score
+     *                 the caller passes instead (see observe())
      *
      * Lags 1, 2 and 4 are weighted 4, 2 and 1 (1/lag); while fewer than four
      * frames are held only the lags present count, and on the first frame
@@ -654,6 +655,8 @@ namespace tinymind {
         static const size_t Depth = 4;
         static const size_t FeatureCount = 4;
         static const size_t FeatureStorage = (Features == 0) ? 1 : Features;
+        // observe()'s default: the confidence is 1 - p_max.
+        static const uint32_t kConfidenceFromProbabilities = 0xFFFFFFFFu;
 
         struct Scores
         {
@@ -729,9 +732,16 @@ namespace tinymind {
          * The four features for this frame against the frames held, then
          * this frame joins the history. featureValues may be null when
          * Features is 0. *predictedClass, when not null, gets the first
-         * largest probability's index.
+         * largest probability's index. confidenceQ16, when not
+         * kConfidenceFromProbabilities, replaces 1 - p_max as the
+         * confidence feature (clamped to 65536): pass a sharper
+         * single-frame score, such as the logit margin
+         * qMarginUncertainty(logits, n) * 257 for int8 logits. A
+         * softmax output on the int8 grid saturates near p_max = 1, so
+         * the margin on the logits usually ranks frames better.
          */
-        Scores observe(const T* probabilityValues, const T* featureValues, size_t* predictedClass = 0)
+        Scores observe(const T* probabilityValues, const T* featureValues, size_t* predictedClass = 0,
+                       const uint32_t confidenceQ16 = kConfidenceFromProbabilities)
         {
             static const size_t lags[3] = {1, 2, 4};
             static const uint32_t lagWeights[3] = {4, 2, 1};
@@ -757,7 +767,9 @@ namespace tinymind {
             }
 
             Scores s;
-            s.confidence = (total == 0) ? 65536u
+            s.confidence = (confidenceQ16 != kConfidenceFromProbabilities)
+                               ? ((confidenceQ16 > 65536u) ? 65536u : confidenceQ16)
+                           : (total == 0) ? 65536u
                                         : static_cast<uint32_t>(
                                               (static_cast<uint64_t>(total - ((bestMass > 0) ? bestMass : 0)) * 65536u +
                                                static_cast<uint64_t>(total >> 1)) /
@@ -850,9 +862,10 @@ namespace tinymind {
         }
 
         // observe() then score().
-        uint8_t update(const T* probabilityValues, const T* featureValues, size_t* predictedClass = 0)
+        uint8_t update(const T* probabilityValues, const T* featureValues, size_t* predictedClass = 0,
+                       const uint32_t confidenceQ16 = kConfidenceFromProbabilities)
         {
-            return score(observe(probabilityValues, featureValues, predictedClass));
+            return score(observe(probabilityValues, featureValues, predictedClass, confidenceQ16));
         }
     };
 
@@ -863,6 +876,8 @@ namespace tinymind {
     const size_t QTemporalUncertainty<Classes, Features, T>::FeatureCount;
     template<size_t Classes, size_t Features, typename T>
     const size_t QTemporalUncertainty<Classes, Features, T>::FeatureStorage;
+    template<size_t Classes, size_t Features, typename T>
+    const uint32_t QTemporalUncertainty<Classes, Features, T>::kConfidenceFromProbabilities;
 #endif
 
 } // namespace tinymind

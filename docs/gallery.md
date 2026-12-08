@@ -127,6 +127,9 @@ these exactly.
 **Test-time adaptation under sensor drift (int8)** — the same model with its convolutions adapted at test time (`qtta.hpp`, after FORGE) on the optical digits read through a drifted sensor (gain x + offset): accuracy over 20 drifts, shipped against adapted (worst cell 69.6% against 94.9%), and rolling accuracy on a stream whose drift grows.
 ![Test-time adaptation under sensor drift]({{ site.baseurl }}/assets/plots/onnx_digits_int8_drift.png)
 
+**Uncertainty on a stream (int8)** — the same model watching each test digit for 6 noisy frames: AUROC for a wrong prediction of max-softmax, the logit margin and the temporal `QTemporalUncertainty` score with no drift, a fixed drift and drift episodes (0.950 against 0.939 and 0.891 with no drift), and accuracy against the fraction of frames abstained on.
+![Uncertainty scores on a simulated camera stream]({{ site.baseurl }}/assets/plots/onnx_digits_int8_uncertainty.png)
+
 **int8 on-device training** — the int8 digits model trained on the device after its input shifts (a new sensor's blur, black level and gain, or the same moved one pixel), through the generated `backward()`: six choices of what trains (the head, the biases, both, a sparse update, the last two layers, every bias through the residual trunk) from 1 to 10 labelled digits per class, scored on the shifted and the original digits.
 ![int8 on-device training]({{ site.baseurl }}/assets/plots/int8_on_device_training.png)
 

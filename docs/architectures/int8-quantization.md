@@ -391,7 +391,9 @@ if (!gate.abstain(score))
 }
 ```
 
-The probabilities are a softmax output as stored (zero point -128 on TFLite's int8 grid). Memory is four frames of `Classes + Features` values plus `3 * Classes` 32-bit words of scratch.
+The probabilities are a softmax output as stored (zero point -128 on TFLite's int8 grid). Memory is four frames of `Classes + Features` values plus `3 * Classes` 32-bit words of scratch. `observe()` and `update()` take an optional fourth argument, a Q16 confidence that replaces 1 - p_max: pass the logit margin (`qMarginUncertainty(logits, n) * 257`), since an int8 softmax saturates near a probability of 1 and ties many confident frames.
+
+On the optical digits watched for 6 noisy frames each ([`onnx_digits_int8`]({{ site.baseurl }}/examples/onnx_digits_int8#uncertainty-on-a-stream), `make uncertainty`), the temporal score with the margin as its confidence ranks wrong predictions at an AUROC of 0.950, against 0.939 for the margin alone and 0.891 for max-softmax, and keeps its lead under drift (0.924 against 0.912 and 0.891 in drift episodes). The gain in accuracy at a fixed abstention rate is smaller, half a point at 10%.
 
 ## A Minimal int8 Pipeline
 

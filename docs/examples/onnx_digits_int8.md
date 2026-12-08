@@ -25,6 +25,7 @@ make run
 make bench     # microseconds per inference on the host
 make golden    # int8 logits of the first 16 test digits
 make drift     # accuracy under a simulated sensor drift, with test-time adaptation
+make uncertainty  # how well three uncertainty scores flag wrong predictions on a stream
 make plot      # needs matplotlib in a venv
 ```
 
@@ -64,5 +65,13 @@ For a Cortex-M0+ (`arm-none-eabi-g++ -std=c++14 -mcpu=cortex-m0plus -mthumb -Os 
 ![Test-time adaptation under sensor drift]({{ site.baseurl }}/assets/plots/onnx_digits_int8_drift.png)
 
 The top panels are accuracy over the drift grid. The shipped model falls to 69.6% at a gain of 0.4 and an offset of -0.10, and averages 92.0% over the 20 drifts; the adapted model's worst cell is 94.9% and its average 96.6%, with a standard deviation over the orders of at most 0.25 points. On undrifted digits it scores 97.2% against the shipped 97.0%, and no cell loses more than 0.04 points to the adaptation. The bottom panel is a drift that grows across the stream: over the last 300 digits the shipped model is at 74.7% and the adapted one at 95.7%. Observing only one frame in four, which divides the observing pass's cost by four, scores the same 96.7% on that stream and averages 96.5% over the grid. On the NUCLEO-F411RE observing a frame costs 122k cycles on top of `forward()`'s 440k with scalar kernels or 166k with the Arm DSP backend. The digits are 4 x 4 block counts rather than a sensor's raw readings, so this shows what the adaptation recovers for a gain and offset shift, not every kind of drift a real sensor has.
+
+### Uncertainty on a stream
+
+`make uncertainty` measures how well three scores from [`quncertainty.hpp`](https://github.com/danmcleran/tinymind/blob/master/cpp/quncertainty.hpp) flag wrong predictions: max-softmax on the integer softmax, the logit margin, and the temporal `QTemporalUncertainty` score (Jensen-Shannon divergence, feature drift and class flips over the last four frames, with the margin as its confidence input), whose combiner was fitted on 22,938 frames of the training digits. The test digits are real; the stream is simulated, each digit seen for 6 frames with per-frame pixel noise, with no drift, a fixed drift (gain 0.6, offset +0.10), or drift episodes of 50 digits.
+
+![Uncertainty scores on a simulated camera stream]({{ site.baseurl }}/assets/plots/onnx_digits_int8_uncertainty.png)
+
+The temporal score has the highest AUROC in every condition (mean of 5 noise seeds): 0.950 with no drift against 0.939 for the margin and 0.891 for max-softmax, 0.929 against 0.917 and 0.904 under the fixed drift, and 0.924 against 0.912 and 0.891 in drift episodes. In accuracy the gain is small: abstaining on the least certain 10% of the frames in drift episodes keeps 96.4% accurate with the temporal score against 95.9% with either single-frame score. Most of the gain over max-softmax comes from the margin, since the int8 softmax saturates near a probability of 1. A threshold set to abstain on a tenth of the clean training frames abstains on 12.1% of clean test frames and on 25.8% under the fixed drift, so its abstention rate also works as a drift alarm. The noise, frame count and episodes are choices made for this demonstration, so these figures show the method on real digits rather than the gain to expect from a real camera stream.
 
 [Source on GitHub](https://github.com/danmcleran/tinymind/tree/master/examples/onnx_digits_int8)

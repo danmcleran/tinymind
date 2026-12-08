@@ -33,6 +33,16 @@ bench :
 drift :
 	cd ./output && ./onnx_digits_int8 --drift && cd ../
 
+# The uncertainty study. uncertainty-fit refits the committed
+# uncertainty_combiner.hpp (needs numpy: PY=../../apps/import_onnx/.venv/bin/python);
+# rebuild after it, then run uncertainty.
+uncertainty-fit :
+	cd ./output && ./onnx_digits_int8 --uncertainty-train && cd ../
+	$(PY) -I fit_uncertainty.py
+
+uncertainty :
+	cd ./output && ./onnx_digits_int8 --uncertainty && cd ../
+
 golden :
 	cd ./output && ./onnx_digits_int8 --golden > onnx_digits_int8.golden && cd ../
 
