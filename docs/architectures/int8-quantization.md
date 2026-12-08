@@ -360,7 +360,38 @@ if (!gate.abstain(tinymind::qMarginUncertainty(out, model::kModelOutputSize, &cl
 // gate.rateQ16 well above 6554: the inputs no longer look like the clean data.
 ```
 
-The code generators write `modelUncertainty(output, predicted)` into `model.hpp` with `uncertainty=True` (`--uncertainty` on the TFLite importer): the max-probability score when the model ends in a softmax, the margin otherwise. This is the single-frame part of TCUQ (Lamaakal et al., arXiv 2508.12905); scores over a short history of frames are planned next.
+The code generators write `modelUncertainty(output, predicted)` into `model.hpp` with `uncertainty=True` (`--uncertainty` on the TFLite importer): the max-probability score when the model ends in a softmax, the margin otherwise. These single-frame scores are the confidence part of TCUQ (Lamaakal et al., arXiv 2508.12905).
+
+### Temporal uncertainty
+
+A stream adds information a single frame lacks: a classifier that is out of its depth tends to change its mind from one frame to the next even while each frame looks confident. `QTemporalUncertainty<Classes, Features, T>` keeps the last four frames and computes four integer features for each new one (Q16, 0 to 1):
+
+| Feature | What it measures |
+|---|---|
+| disagreement | Jensen-Shannon divergence between this frame's probabilities and those 1, 2 and 4 frames back |
+| drift | cosine drift of a feature vector (a hidden layer's output) at the same lags; 0 when `Features` is 0 |
+| flips | how often the predicted class differs at those lags |
+| confidence | 1 - the largest probability |
+
+Lags 1, 2 and 4 are weighted 4, 2 and 1. A logistic map turns the four features into a score in [0, 255], so it goes into the same `QScoreHistogram<256>` and `QAbstentionGate` as the single-frame scores. Its weights come from `apps/uncertainty/tinymind_uncertainty.py`, which computes the same features bit for bit on recorded frames labelled 1 (wrong or out of distribution) or 0, fits the map, and writes the weights as a header. Unlike TCUQ, the confidence is a fourth input to the logistic map rather than blended in afterwards, so one fit sets the balance.
+
+```cpp
+#include "quncertainty.hpp"
+#include "uncertainty_combiner.hpp"   // written by tinymind_uncertainty.py
+
+tinymind::QTemporalUncertainty<model::kModelOutputSize, 32> tcuq;  // 32 hidden features
+tcuq.init(-128, kHiddenZeroPoint);  // softmax zero point, feature zero point
+tcuq.setCombiner(kUncertaintyWeights, kUncertaintyBias);
+
+std::size_t cls;
+const uint8_t score = tcuq.update(probabilities, hidden, &cls);
+if (!gate.abstain(score))
+{
+    act(cls);
+}
+```
+
+The probabilities are a softmax output as stored (zero point -128 on TFLite's int8 grid). Memory is four frames of `Classes + Features` values plus `3 * Classes` 32-bit words of scratch.
 
 ## A Minimal int8 Pipeline
 
