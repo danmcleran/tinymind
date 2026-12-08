@@ -227,6 +227,20 @@ The 3-bit model compiles to 6,284 bytes of code and read-only data for a Cortex-
 
 int4 needs quantization-aware training to keep that accuracy: requantized after training it averages 1.7 points below int8 over 10 seeds. The tables cost 2^N bytes per output channel, so on a layer with few weights per channel they can outweigh the saving. The decoding costs time on every call: the 3-bit model takes 1.1% longer than int8 on a Cortex-M4 with scalar kernels, 10.5% with the Arm DSP backend and 8.9% on a Cortex-M0+, nearly all of it in the dense layer, whose 2,560 weights are decoded at about 5.7 cycles each. The decoded convolution weights cost stack, 528 to 544 bytes more than int8 at the deepest point.
 
+### Models compressed by TFLite Micro
+
+TFLite Micro's compression tool stores a weight tensor in this same layout and inserts a `TFLM_DECODE` operator that rebuilds the int8 tensor in the arena before the layer runs. The TFLite importer reads such a model: it decodes every `TFLM_DECODE` output on the host, and each compressed convolution, depthwise or fully connected layer runs palettized at the tool's index width, so the generated weights take exactly the bytes of TFLM's compressed tensors and the outputs equal TFLM's on the compressed model. TFLM decodes each tensor into its arena; the palettized layers decode on the stack as they read.
+
+On MLPerf Tiny's ResNet-8 with every weight tensor clustered to 16 values per output channel and compressed at 4 bits:
+
+| | Weight bytes | tinymind arena | TFLM arena |
+|---|---:|---:|---:|
+| Uncompressed | 77,360 | 33,792 | 55,984 |
+| Compressed, palettized | 44,056 | 49,152 | 62,160 |
+| Compressed, `--decode-luts` | 77,360 | 33,792 | |
+
+A palettized convolution decodes one filter at a time and reads its whole input for each, so the memory planner cannot let it write over its input; `--decode-luts` (`lut_palettes=False`) stores the decoded int8 weights instead when RAM matters more than flash. Only the LUT method is supported (TFLM's Huffman and pruning compressors are not implemented), and two layouts are refused because TFLM's kernel ignores the table axis in the metadata and decodes them as other weights than were encoded: one table on a per-channel tensor, and tables along another axis than the quantized dimension. The [importer's README](https://github.com/danmcleran/tinymind/blob/master/apps/import_tflite/README.md#compressed-models-tflm_decode) has the details.
+
 ## Weight Blobs
 
 A generated model normally holds its weights as `constexpr` arrays in `model.hpp`, so new weights mean a new firmware build. With `weights_blob=True` the code generators (ONNX, TFLite, PyTorch) write a `model.hpp` with no trained value in it. Every value that training can move is a member of a `ModelParams` struct: weights, biases, requantizers, zero points, `QAdd` and softmax parameters, activation tables, pooling clamps, and the model's input and output grids. The generated `bindWeights(blob, size, params)` fills that struct from a weight blob at run time, and `forward(params, input, output, arena)` runs the model with it. A model retrained with the same architecture ships as a new blob, over the air or from another flash bank, and the code stays as it is.

@@ -242,6 +242,13 @@ class OnnxQuantizedLayer:
                    record; multipliers / shifts then hold the source runtime's
                    own parameters (for Sigmoid / Tanh, TFLite Micro's input
                    multiplier and shift).
+    weight_lut_bits : Conv, DepthwiseConv and Dense: the index width (1 to 7)
+                   when the source stored the weights as a lookup table
+                   (TFLite Micro's DECODE LUT compression), else None. The
+                   code generator then emits palettized layers with that
+                   index width when the codes fit it losslessly.
+    weight_lut_per_channel : with weight_lut_bits, whether the source kept
+                   one value table per channel (True) or one for the tensor.
     """
 
     op_type: str
@@ -272,6 +279,8 @@ class OnnxQuantizedLayer:
     inputs: list = field(default_factory=list)   # Concat: (name, scale, zero point) per input
     activation_bits: int = 8
     time_weight: object = None   # SVDF only: the time weights [filters][memory], int8 or int16
+    weight_lut_bits: object = None   # Conv / DepthwiseConv / Dense: the source's LUT index width
+    weight_lut_per_channel: bool = True
 
 
 # The weight an average pool's depthwise record gives every tap. With weight

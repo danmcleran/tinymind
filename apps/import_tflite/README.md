@@ -178,6 +178,7 @@ apps/import_tflite/
 | `SUB`: element-wise, by a constant scalar or channel vector, or of a map from a `[1, 1, 1, C]` vector (fused NONE / RELU / RELU6) | `QSubBroadcast` (`Reversed` when the broadcast operand is the minuend): `ADD`'s parameters with the rescaled inputs subtracted |
 | `MAXIMUM`, `MINIMUM`: element-wise, or by a constant scalar or channel vector; every operand on the output's grid | `QMinMaxBroadcast` on the stored values |
 | `LEAKY_RELU` (any slope, negative included) | a 256-entry table of TFLM's results |
+| `TFLM_DECODE` (TFLite Micro's LUT compression) | decoded on the host; compressed weights run palettized at the same width (see [Compressed models](#compressed-models-tflm_decode)) |
 | `PRELU` with an int8 slope per channel, per element or for the whole tensor | `QPRelu` |
 | `PAD`, `PADV2` (a constant pad value) over H, W and the channels | `QPad2D` with channel pads, filling with the zero point (or `PADV2`'s value) |
 | `RESIZE_NEAREST_NEIGHBOR` (any sizes; `align_corners`, `half_pixel_centers`) | `QResizeNearest2D` with index tables the importer computes in float32, as TFLM does: float32 rounds the scale below the exact quotient for some sizes (26 rows to 22 maps output row 11 to input row 12), so the tables reproduce TFLM's choice rather than the exact one |
@@ -304,6 +305,64 @@ generator's int8-only options (`int4_dense`, `int4_conv`, `palette_bits`,
 `activation_bits=16`, which widens an int8 model's grids: here the grids,
 clamps and biases are the converter's.
 
+## Compressed models (TFLM_DECODE)
+
+TFLite Micro's compression tool (`tflite_micro.compression.compress`) stores
+a constant tensor as packed indices into value tables, with a `TFLM_DECODE`
+operator that rebuilds the tensor in the arena before the layer that reads
+it. Of its three methods only the LUT one is implemented in the tool; its
+Huffman and pruning compressors are stubs. The importer reads the LUT
+method:
+
+  * Each `TFLM_DECODE` output is decoded on the host, as TFLM's
+    `DecodeStateLut` decodes it (a big-endian stream of 1- to 7-bit
+    indices, a value table per channel or one per tensor, in the tensor's
+    own type), so every compressed constant, biases included, is the
+    tensor TFLM computes with.
+  * A `CONV_2D`, `DEPTHWISE_CONV_2D` or `FULLY_CONNECTED` whose weights
+    were compressed runs palettized (`cpp/qpalette.hpp`) with the tool's
+    index width, one table per output channel or one per layer as the tool
+    wrote them. `qpalette.hpp` uses TFLite Micro's LUT layout, so the
+    generated weights take the same bytes as TFLM's compressed tensors
+    (index bytes plus value tables), and each layer decodes its weights on
+    the stack as it reads them, where TFLM decodes the whole tensor into
+    its arena.
+  * `--decode-luts` (`lut_palettes=False`) stores the decoded weights as
+    plain int8 instead. A palettized convolution decodes one filter at a
+    time and reads its whole input for each, so it never writes over its
+    input; when the arena matters more than flash, the plain weights let
+    the planner overlap those convolutions again.
+
+On MLPerf Tiny's ResNet-8 with every weight tensor clustered to 16 values
+per output channel and compressed by TFLM's tool at 4 bits (bit-exact with
+TFLM running the compressed model either way):
+
+| | Weight bytes | Arena |
+|---|---:|---:|
+| Plain int8 (the uncompressed model) | 77,360 | 33,792 |
+| Compressed, palettized (default) | 44,056 | 49,152 |
+| Compressed, `--decode-luts` | 77,360 | 33,792 |
+
+TFLM's own arena grows from 55,984 to 62,160 bytes for the compressed
+model, the decoded weights' buffer. On the keyword-spotting DS-CNN, whose
+layers have 64 channels of few weights each, 4-bit tables take the weights
+only from 22,016 to 18,448 bytes, and at 5 bits they outgrow the int8
+weights.
+
+Two layouts are refused, because TFLite Micro's kernel reads them
+otherwise than the tool wrote them: the kernel ignores the table axis in
+the metadata and takes one table per quantization scale along the
+quantized dimension, so one table on a per-channel tensor, or tables along
+another axis than the quantized dimension (the tool allows the last axis of
+a `CONV_2D`'s weights), make TFLM run other weights than were encoded. The
+Huffman and pruning decode types, and any custom one, are refused by name.
+
+The tool also merges the operator codes of a model whose converter wrote
+only `deprecated_builtin_code` (the MLPerf Tiny reference models): every
+operator of the compressed model then reads as `SOFTMAX`, in TFLM as here.
+Set each `builtin_code` before compressing such a model (the tests'
+`builtin_opcodes()` does).
+
 ## Refusals
 
 Anything else raises `ValueError` naming the operator and the reason; a layer
@@ -373,6 +432,21 @@ make test PY=.venv/bin/python
     whole output row below its input. The planner once placed such a layer
     at no displacement, and the generated header failed its own
     `static_assert`.
+  * LUT compression: Keras models with their weights clustered and
+    compressed by TFLite Micro's own tool (4-bit tables per channel with the
+    biases compressed too; 2-, 3- and 7-bit tables per tensor on per-tensor
+    models) are imported and must match TFLM running the compressed model on
+    every output, with every weight layer palettized at the tool's width and
+    the generated weight bytes equal to TFLM's compressed bytes;
+    `--decode-luts` and `weights_blob` keep plain int8 weights and match as
+    well. The decoder is checked against the tool's own packing for every
+    index width, int8 / int16 / int32 values, short tables and tables along
+    the first and last axes, and malformed metadata and the layouts TFLM
+    reads otherwise are refused. With the MLPerf models present, ResNet-8
+    compressed at 4 bits pins the table above. The tests were shown to fail
+    with the indices read little-endian, the channel taken along the first
+    axis, the index width not passed on, per-channel tables ignored, and the
+    layout check removed.
   * The half-pixel nearest resize goes to a fractional size (12 x 10 to
     23 x 17): doubling exactly, its indices equal those without the flag, so
     a kernel that ignored the flag would pass. Dropping the flag makes 229

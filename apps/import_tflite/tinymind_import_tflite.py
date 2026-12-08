@@ -111,6 +111,17 @@ biases, batch 1):
     SHAPE / STRIDED_SLICE / PACK feeding a RESHAPE's shape operand
                         -> ignored (Keras' Flatten computes its shape at run
                            time; the reshape is a no-op on a batch of one)
+    TFLM_DECODE (TFLite Micro's compression tool, LUT method)
+                        -> decoded on the host. A Conv, DepthwiseConv or
+                           FULLY_CONNECTED whose weights came from a lookup
+                           table runs palettized (qpalette.hpp) with the same
+                           index width, so the model keeps TFLM's compressed
+                           size and decodes each weight as it reads it. The
+                           Huffman and pruning methods are refused, and so is
+                           a table layout TFLM's kernel would read otherwise
+                           than the metadata gives it (one table on a
+                           per-channel tensor, or tables along another axis
+                           than the quantized dimension).
 
 A 16x8 model (EXPERIMENTAL_TFLITE_BUILTINS_ACTIVATIONS_INT16_WEIGHTS_INT8:
 int16 activations with zero point 0, int8 weights, int64 or int32 biases)
@@ -147,6 +158,12 @@ import tinymind_import_onnx as ti  # noqa: E402
 import tinymind_model_codegen as cg  # noqa: E402
 
 GENERATOR = "tinymind_import_tflite"
+
+TFLM_DECODE = "TFLM_DECODE"
+DECODE_TYPE_LUT = 0
+DECODE_TYPE_NAMES = {0: "LUT", 1: "Huffman", 2: "pruning"}
+DECODE_DCM_BYTES = 16          # the Decode Common Metadata ahead of the value tables
+LUT_PER_TENSOR_AXIS = 0xF
 
 INT32_MIN = -(1 << 31)
 INT32_MAX = (1 << 31) - 1
@@ -656,6 +673,72 @@ def detection_record(op, name: str, label: str, T, heads: list, qparams, source)
     return rec
 
 
+def decode_lut(encoded, ancillary, out, label: str):
+    """Decode one TFLM_DECODE LUT output on the host, as TFLite Micro's
+    DecodeStateLut does: a big-endian stream of bitwidth-wide indices (the
+    first in the top bits of byte 0), one per element of the output in its
+    own order, each looked up in the value table of its channel. The 16-byte
+    Decode Common Metadata gives the decode type (byte 0), its version
+    (byte 1), the LUT version (byte 4), the channel axis (byte 5 bits 7-4,
+    15 for one table) and bitwidth (bits 2-0), and the table stride
+    (byte 6); the tables follow it, in the output's element type. Returns
+    the decoded array, the bitwidth and whether there is a table per
+    channel."""
+    anc = np.asarray(ancillary, dtype=np.uint8).reshape(-1)
+    if anc.size < DECODE_DCM_BYTES:
+        raise ValueError(f"{label}: ancillary data of {anc.size} bytes, shorter than its 16-byte header")
+    kind = int(anc[0])
+    if kind != DECODE_TYPE_LUT:
+        what = DECODE_TYPE_NAMES.get(kind, f"custom type {kind}")
+        raise ValueError(f"{label}: {what} decoding is not supported; only TFLite Micro's LUT compression")
+    if int(anc[1]) != 1 or int(anc[4]) != 1:
+        raise ValueError(f"{label}: LUT metadata version {int(anc[1])}/{int(anc[4])}; only version 1 is supported")
+    axis, bits, stride = int(anc[5]) >> 4, int(anc[5]) & 0x07, int(anc[6])
+    if not 1 <= bits <= 7 or stride < 1 or stride > (1 << bits):
+        raise ValueError(f"{label}: LUT bitwidth {bits} with a table stride of {stride}")
+    dtype = fb._NUMPY_TYPES.get(out.type)
+    if dtype is None:
+        raise ValueError(f"{label}: decodes to a {out.type_name} tensor")
+    shape = [int(d) for d in out.shape]
+    n = int(np.prod(shape)) if shape else 1
+    stream = np.unpackbits(np.asarray(encoded, dtype=np.uint8).reshape(-1))
+    if stream.size < n * bits:
+        raise ValueError(f"{label}: {stream.size // 8} index bytes for {n} {bits}-bit indices")
+    idx = stream[:n * bits].reshape(n, bits).astype(np.int64) @ (1 << np.arange(bits - 1, -1, -1))
+    if axis != LUT_PER_TENSOR_AXIS and axis >= len(shape):
+        raise ValueError(f"{label}: LUT channel axis {axis} of a rank-{len(shape)} tensor")
+    # TFLite Micro's kernel does not read the axis field: it takes one table
+    # per quantization scale, along the quantized dimension (the first or
+    # the last). Where the two disagree TFLM decodes other weights than the
+    # compressor encoded, so neither answer can be called the model's.
+    scales = len(out.scales)
+    if scales > 1:
+        kernel_axis = len(shape) - 1 if out.quantized_dimension == len(shape) - 1 else 0
+    else:
+        kernel_axis = LUT_PER_TENSOR_AXIS
+    if axis != kernel_axis:
+        def where(a):
+            return "one table" if a == LUT_PER_TENSOR_AXIS else f"a table per slice of axis {a}"
+        raise ValueError(f"{label}: tensor {out.name!r} is compressed with {where(axis)}, but TFLite Micro's "
+                         f"kernel decodes it with {where(kernel_axis)} (it follows the tensor's "
+                         f"{scales} quantization scale{'s' if scales != 1 else ''}, not the metadata), so TFLM "
+                         "runs other weights than were encoded; compress it along the quantized dimension")
+    if axis == LUT_PER_TENSOR_AXIS:
+        channel = np.zeros(n, dtype=np.int64)
+    else:
+        channel = np.unravel_index(np.arange(n), shape)[axis].astype(np.int64)
+    tables = anc[DECODE_DCM_BYTES:].tobytes()
+    width = np.dtype(dtype).itemsize
+    count = len(tables) // width
+    values = np.frombuffer(tables[:count * width], dtype=dtype)
+    if (idx >= stride).any():
+        raise ValueError(f"{label}: an index reaches past its {stride}-entry value table")
+    pos = channel * stride + idx
+    if pos.size and int(pos.max()) >= values.size:
+        raise ValueError(f"{label}: the value tables hold {values.size} entries, fewer than the indices need")
+    return values[pos].reshape(shape), bits, axis != LUT_PER_TENSOR_AXIS
+
+
 def parse_tflite_model(model) -> list:
     """Parse a .tflite model (path, bytes or a decoded TfliteModel) into
     tinymind layer records (tinymind_import_onnx.OnnxQuantizedLayer)."""
@@ -676,14 +759,37 @@ def parse_tflite_model(model) -> list:
     if detection is not None and (ops[-1] is not detection or sorted(m.outputs) != sorted(detection.outputs)):
         raise ValueError(f"{DETECTION_POSTPROCESS} must be the last operator and write the model's four outputs")
 
+    # TFLite Micro's compression tool replaces a constant by an encoded tensor
+    # and its ancillary data, decoded at run time by a TFLM_DECODE operator.
+    # Decoding on the host gives the constant back; the LUT index width is
+    # kept so the weight layers can stay compressed (palettized).
+    skip: set[int] = set()
+    lut_bits: dict[int, tuple] = {}
+    for op in ops:
+        if op.op != "CUSTOM:" + TFLM_DECODE:
+            continue
+        label = f"operator {op.index} ({op.op})"
+        if len(op.inputs) != 2 * len(op.outputs) or not op.outputs:
+            raise ValueError(f"{label}: {len(op.inputs)} inputs for {len(op.outputs)} outputs; "
+                             "expected an encoded tensor and its ancillary data per output")
+        for k, t_out in enumerate(op.outputs):
+            enc, anc = T[op.inputs[2 * k]], T[op.inputs[2 * k + 1]]
+            if enc.data is None or anc.data is None:
+                raise ValueError(f"{label}: decodes a tensor that is not a constant")
+            decoded, bits, per_channel = decode_lut(enc.data, anc.data, T[t_out], label)
+            T[t_out].data = decoded
+            lut_bits[t_out] = (bits, per_channel)
+        skip.add(op.index)
+
     consumers: dict[int, list] = {}
     for op in ops:
+        if op.index in skip:
+            continue
         for t in op.inputs:
             if t >= 0:
                 consumers.setdefault(t, []).append(op)
 
     model_in, model_out = m.inputs[0], m.outputs[0]
-    skip: set[int] = set()
 
     # A float boundary: QUANTIZE right after the input, DEQUANTIZE right
     # before the output. The int8 tensor behind each one is the boundary.
@@ -862,6 +968,9 @@ def parse_tflite_model(model) -> list:
     def add_record(op, rec) -> None:
         if wide:
             rec.activation_bits = 16
+        if (rec.op_type in ("Conv", "DepthwiseConv", "Dense") and len(op.inputs) > 1
+                and op.inputs[1] in lut_bits):
+            rec.weight_lut_bits, rec.weight_lut_per_channel = lut_bits[op.inputs[1]]
         origin[op.outputs[0]] = len(layers)
         layers.append(rec)
 
@@ -1850,7 +1959,8 @@ def import_tflite_model_with_code(model_path: str, weights_path: str, model_head
                                   palette_bits: Optional[int] = None, palette_per_channel: bool = True,
                                   weights_blob: bool = False, trainable: Optional[dict] = None,
                                   train_value_type: str = "float", adapt: Optional[list] = None,
-                                  adapt_pixel_step: int = 1, overlap=True, overlap_band_rows: int = 1):
+                                  adapt_pixel_step: int = 1, overlap=True, overlap_band_rows: int = 1,
+                                  lut_palettes: bool = True):
     """Parse a .tflite model and write weights.hpp and model.hpp. Returns
     (layers, GeneratedModel). int4_dense / int4_conv requantize those layers'
     weights to packed int4 as for an ONNX model (the result then no longer
@@ -1868,7 +1978,10 @@ def import_tflite_model_with_code(model_path: str, weights_path: str, model_head
     pools write their output over an input that dies with them (see the code
     generator's plan_memory and cpp/qoverlap.hpp); "all" also depthwise and
     pointwise layers, run in bands of overlap_band_rows output rows
-    (cpp/qbanded.hpp)."""
+    (cpp/qbanded.hpp). lut_palettes: a weight layer whose weights the model
+    stores compressed (TFLite Micro's LUT method) runs palettized with the
+    same index width; False stores them decoded (see the code generator's
+    emit_model_header)."""
     layers = import_tflite_model(model_path, weights_path, namespace)
     # A 16x8 model's records carry their int16 grids; generate them as such.
     bits = 16 if layers[0].activation_bits == 16 else 8
@@ -1880,7 +1993,7 @@ def import_tflite_model_with_code(model_path: str, weights_path: str, model_head
                                      palette_per_channel=palette_per_channel, weights_blob=weights_blob,
                                      trainable=trainable, train_value_type=train_value_type,
                                      adapt=adapt, adapt_pixel_step=adapt_pixel_step, overlap=overlap,
-                                     overlap_band_rows=overlap_band_rows)
+                                     overlap_band_rows=overlap_band_rows, lut_palettes=lut_palettes)
     return layers, generated
 
 
@@ -1932,6 +2045,10 @@ def main(argv=None) -> int:
                          "bands of rows (smaller arena, slower layers; see cpp/qbanded.hpp)")
     ap.add_argument("--overlap-band-rows", type=int, default=1, metavar="N",
                     help="with --overlap-all, output rows per band (default: 1)")
+    ap.add_argument("--decode-luts", action="store_true",
+                    help="store weights the model keeps LUT-compressed (TFLite Micro's DECODE) as plain int8 "
+                         "instead of palettized: more flash, but those convolutions may then overlap their "
+                         "input in the arena")
     args = ap.parse_args(argv)
     os.makedirs(args.out_dir, exist_ok=True)
     adapt = [n for item in args.adapt for n in item.split(",") if n] if args.adapt else None
@@ -1953,7 +2070,7 @@ def main(argv=None) -> int:
         palette_per_channel=palette_per_channel, weights_blob=args.weights_blob, trainable=trainable,
         train_value_type=args.train_value_type, adapt=adapt, adapt_pixel_step=args.adapt_pixel_step,
         overlap=False if args.no_overlap else ("all" if args.overlap_all else True),
-        overlap_band_rows=args.overlap_band_rows)
+        overlap_band_rows=args.overlap_band_rows, lut_palettes=not args.decode_luts)
     if gen.blob is not None:
         blob = cg.weights_blob(layers, args.palette_bits, palette_per_channel, model_version=args.model_version)
         with open(os.path.join(args.out_dir, args.blob), "wb") as f:
@@ -1962,6 +2079,9 @@ def main(argv=None) -> int:
     print(f"{len(layers)} layers: {[l.op_type for l in layers]}")
     print(f"input {gen.input_size} values, output {gen.output_size}, arena {gen.plan.arena_size} B "
           f"(unshared {gen.plan.unshared_size} B), weights {gen.weight_bytes} B")
+    luts = sum(1 for l in layers if l.weight_lut_bits is not None)
+    if luts:
+        print(f"LUT-compressed weight layers: {luts}, {len(gen.palette_layers)} of them run palettized")
     if gen.train is not None:
         print(f"trainable: backward() from layer {gen.train.logits} down to layer {gen.train.first}, "
               f"{gen.train.delta_size} delta values of scratch")
