@@ -57,6 +57,13 @@ committed digits model, training the last convolution's biases and two of
 its channels and the dense layer keeps 1,416 bytes of parameters in RAM and
 1,088 bytes of float delta scratch, and the arena stays 1,536 bytes.
 
+`--uncertainty` also writes `modelUncertainty(output, predicted)`, the
+output's uncertainty score from `cpp/quncertainty.hpp` (larger is less
+certain): the largest probability turned around when the model ends in a
+`SOFTMAX`, the gap between the two largest outputs turned around otherwise.
+An `ARG_MAX` or detection output is refused. From Python, pass
+`uncertainty=True`.
+
 `--adapt LAYER[,LAYER...]` (repeatable) adapts convolution and depthwise
 layers at test time (`cpp/qtta.hpp`): the model then has `calibrate()`,
 `initAdaptation()` and `forwardAdapted()` beside `forward()`, and
@@ -432,6 +439,12 @@ make test PY=.venv/bin/python
     whole output row below its input. The planner once placed such a layer
     at no displacement, and the generated header failed its own
     `static_assert`.
+  * Uncertainty scores: with `uncertainty=True`, `modelUncertainty()` on a
+    softmax model, a logit model and both as 16x8 equals the score computed
+    from TFLM's outputs by its definition, with the predicted class, and an
+    `ARG_MAX` output is refused. The tests were shown to fail with the margin
+    used after a softmax, one output left out of the score, and the refusal
+    removed.
   * LUT compression: Keras models with their weights clustered and
     compressed by TFLite Micro's own tool (4-bit tables per channel with the
     biases compressed too; 2-, 3- and 7-bit tables per tensor on per-tensor

@@ -2671,7 +2671,8 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
                       palette_per_channel: bool = True, weights_blob: bool = False,
                       trainable: Optional[dict] = None, train_value_type: str = "float",
                       adapt: Optional[list] = None, adapt_pixel_step: int = 1,
-                      overlap=True, overlap_band_rows: int = 1, lut_palettes: bool = True) -> GeneratedModel:
+                      overlap=True, overlap_band_rows: int = 1, lut_palettes: bool = True,
+                      uncertainty: bool = False) -> GeneratedModel:
     """Write model.hpp for parsed records whose constants weights_header
     (written by emit_weights_header with the same namespace) holds.
 
@@ -2734,6 +2735,12 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
     per-tensor convolution runs as its per-channel form (the same arithmetic,
     one requantizer per channel). adapt_pixel_step: the statistics read every
     adapt_pixel_step-th output pixel. Int8 activations and weights only.
+    uncertainty: also write modelUncertainty(output, predicted), the
+    output's uncertainty score from cpp/quncertainty.hpp (larger is less
+    certain): the largest probability turned around when the model ends in
+    a softmax, the gap between the two largest outputs turned around
+    otherwise. A model whose output is not a vector of at least two class
+    scores (detection post-processing, an argmax) is refused.
     nested_namespace: put the model inside namespace::nested_namespace, so
     several generated variants can share one weights header.
     activation_bits: 16 runs the model with int16 activations and its int8
@@ -2963,6 +2970,11 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
         includes.append("qtrain.hpp")
     if adapted:
         includes.append("qtta.hpp")
+    if uncertainty:
+        if detection or layers[last].op_type == "ArgMax" or sizes[last] < 2:
+            raise ValueError(f"{layers[last].name}: uncertainty= needs an output of at least two class scores, "
+                             f"not a {layers[last].op_type} with {sizes[last]} value(s)")
+        includes.append("quncertainty.hpp")
     if overlapped:
         includes.append("qoverlap.hpp")
     if banded:
@@ -3676,6 +3688,18 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
                  "        ModelNoHook hook;\n"
                  "        step(frame, output, state, arena, hook);\n"
                  "    }\n")
+    if uncertainty:
+        softmax_out = layers[last].op_type == "Softmax"
+        score_t = "uint16_t" if wide else "uint8_t"
+        score_max = 65535 if wide else 255
+        what = ("the largest probability turned around (qMaxProbUncertainty)" if softmax_out else
+                "the gap between the two largest outputs turned around (qMarginUncertainty)")
+        p.append("    // Uncertainty of an output (cpp/quncertainty.hpp), larger is less certain,\n"
+                 f"    // in [0, {score_max}]: {what}.\n"
+                 "    // predicted, when not null, receives the index of the largest output.\n"
+                 f"    inline {score_t} modelUncertainty(const {act}* output, std::size_t* predicted = nullptr)\n    {{\n"
+                 f"        return tinymind::{'qMaxProbUncertainty' if softmax_out else 'qMarginUncertainty'}"
+                 "(output, kModelOutputSize, predicted);\n    }\n\n")
     p.append(f"    constexpr std::size_t kModelWeightBytes = {weight_bytes};\n")
     if nested_namespace:
         p.append(f"}} // namespace {nested_namespace}\n")
@@ -3709,7 +3733,7 @@ def import_onnx_model_with_code(model_path: str, weights_path: str, model_header
                                 palette_per_channel: bool = True, weights_blob: bool = False,
                                 trainable: Optional[dict] = None, train_value_type: str = "float",
                                 adapt: Optional[list] = None, adapt_pixel_step: int = 1,
-                                overlap=True, overlap_band_rows: int = 1):
+                                overlap=True, overlap_band_rows: int = 1, uncertainty: bool = False):
     """Parse an ONNX model and write both the weights header and model.hpp.
     Returns (layers, GeneratedModel). streaming: write step() instead of
     forward() (see plan_stream). weights_blob: model.hpp binds its trained
@@ -3723,5 +3747,5 @@ def import_onnx_model_with_code(model_path: str, weights_path: str, model_header
                                   weights_blob=weights_blob, trainable=trainable,
                                   train_value_type=train_value_type, adapt=adapt,
                                   adapt_pixel_step=adapt_pixel_step, overlap=overlap,
-                                  overlap_band_rows=overlap_band_rows)
+                                  overlap_band_rows=overlap_band_rows, uncertainty=uncertainty)
     return layers, generated

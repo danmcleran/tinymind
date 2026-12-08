@@ -325,6 +325,43 @@ conv.forward(input, output);
 
 Adapt layers in forward order, each observed on the input it is about to receive. `reset()` returns a layer to its source parameters. Supported layers are `QConv2DPerChannel`, `QDepthwiseConv2D` and `QPointwiseConv2DPerChannel` with int32 accumulators. A layer that cannot be changed (a generated model's layers are `constexpr`) is adapted with `init(layer, targets, shift)` instead of `attach()`, running a copy of the layer whose requantizers and biases point at the adapter's. The importers do this for you: `--adapt` (TFLite) or `adapt=[...]` (any importer's code generation) adds `calibrate()`, `initAdaptation()` and `forwardAdapted()` to the generated model; `forwardAdapted(..., false)` runs a frame on the adapted parameters without observing it, at `forward()`'s cost. On the NUCLEO-F411RE, observing a frame of the `onnx_digits_int8` model with its four convolutions adapted at pixel step 4 costs 122k cycles at -O3 on top of `forward()`'s 440k (scalar) or 166k (Arm DSP backend), because the observing pass is scalar code whichever backend the layers use; the adaptation holds 1,344 bytes of RAM and its targets 640. The pixel step sets the cost (386k cycles at step 1, 214k at step 2), and observing one frame in N divides it by N. The figures are in `benchmarks/tier1_onboard`. On a small quantized conv, depthwise and pointwise chain with its input under a gain of 0.6 and an offset of 0.25, `forwardAdapted()` keeps the logits within 0.79 steps of the clean ones on average, against 3.55 for the shipped model. On real data, the `onnx_digits_int8` example (`make drift`) reads the optical digits through a simulated drift of the sensor's gain and offset: over 20 drifts the shipped model averages 92.0% (worst 69.6%) and the adapted one 96.6% (worst 94.9%), and on undrifted digits the adaptation costs nothing (97.0% shipped, 97.2% adapted). Adaptation can still hurt a stream that has not shifted; the paper gates it on whether it raises the classifier's mean confidence over a first window of frames, which is left to the application. The unit tests check that adapted outputs on frames shifted by x' = g x + o reproduce the clean outputs to within one step, including through a fused ReLU.
 
+## Uncertainty Gating
+
+[`quncertainty.hpp`](https://github.com/danmcleran/tinymind/blob/master/cpp/quncertainty.hpp) decides from a classifier's own output whether to act on a prediction or to abstain. It needs no extra trained parameters and no floating point.
+
+| Piece | What it does |
+|---|---|
+| `qMarginUncertainty` | 255 minus the gap between the two largest int8 outputs (65535 minus it for int16), so a larger score is less certain; also returns the predicted class |
+| `qMaxProbUncertainty` | 127 minus the largest softmax output (32767 for int16): on TFLite's int8 softmax grid, 255 - 256 p_max |
+| `QScoreHistogram` | counts scores on clean data and gives the split-conformal threshold for an abstention rate alpha: with calibration and test frames exchangeable, at most a fraction alpha of clean frames score above it; 256 bins of `uint16_t` take 512 bytes, so it can be filled on the device |
+| `QStreamingQuantile` | tracks the score a chosen fraction of frames lies above, one frame at a time, with the stochastic quantile rule |
+| `QAbstentionGate` | abstains when a score is above its threshold and keeps a moving average of its abstention rate |
+
+There are two ways to use the threshold. A fixed threshold from clean data keeps clean abstention at or below alpha, and under a distribution shift the abstention rate climbs above alpha: `QAbstentionGate`'s moving average is then a drift alarm. A tracked threshold (`QStreamingQuantile`) follows whatever the device sees and holds the abstention rate near the chosen budget, so the device abstains on its least certain frames instead.
+
+```cpp
+#include "quncertainty.hpp"
+
+tinymind::QScoreHistogram<256> hist;                  // clean calibration frames
+for (/* each clean frame */;;)
+{
+    model::forward(frame, out, arena);
+    hist.add(tinymind::qMarginUncertainty(out, model::kModelOutputSize));
+}
+tinymind::QAbstentionGate gate;
+gate.init(hist.conformalThreshold(6554u), 6u);        // alpha = 0.1, rate over ~64 frames
+
+std::size_t cls;
+model::forward(frame, out, arena);
+if (!gate.abstain(tinymind::qMarginUncertainty(out, model::kModelOutputSize, &cls)))
+{
+    act(cls);
+}
+// gate.rateQ16 well above 6554: the inputs no longer look like the clean data.
+```
+
+The code generators write `modelUncertainty(output, predicted)` into `model.hpp` with `uncertainty=True` (`--uncertainty` on the TFLite importer): the max-probability score when the model ends in a softmax, the margin otherwise. This is the single-frame part of TCUQ (Lamaakal et al., arXiv 2508.12905); scores over a short history of frames are planned next.
+
 ## A Minimal int8 Pipeline
 
 ```cpp

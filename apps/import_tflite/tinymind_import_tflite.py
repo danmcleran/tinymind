@@ -1960,7 +1960,7 @@ def import_tflite_model_with_code(model_path: str, weights_path: str, model_head
                                   weights_blob: bool = False, trainable: Optional[dict] = None,
                                   train_value_type: str = "float", adapt: Optional[list] = None,
                                   adapt_pixel_step: int = 1, overlap=True, overlap_band_rows: int = 1,
-                                  lut_palettes: bool = True):
+                                  lut_palettes: bool = True, uncertainty: bool = False):
     """Parse a .tflite model and write weights.hpp and model.hpp. Returns
     (layers, GeneratedModel). int4_dense / int4_conv requantize those layers'
     weights to packed int4 as for an ONNX model (the result then no longer
@@ -1981,7 +1981,8 @@ def import_tflite_model_with_code(model_path: str, weights_path: str, model_head
     (cpp/qbanded.hpp). lut_palettes: a weight layer whose weights the model
     stores compressed (TFLite Micro's LUT method) runs palettized with the
     same index width; False stores them decoded (see the code generator's
-    emit_model_header)."""
+    emit_model_header). uncertainty: also write modelUncertainty(), the
+    output's uncertainty score (cpp/quncertainty.hpp)."""
     layers = import_tflite_model(model_path, weights_path, namespace)
     # A 16x8 model's records carry their int16 grids; generate them as such.
     bits = 16 if layers[0].activation_bits == 16 else 8
@@ -1993,7 +1994,8 @@ def import_tflite_model_with_code(model_path: str, weights_path: str, model_head
                                      palette_per_channel=palette_per_channel, weights_blob=weights_blob,
                                      trainable=trainable, train_value_type=train_value_type,
                                      adapt=adapt, adapt_pixel_step=adapt_pixel_step, overlap=overlap,
-                                     overlap_band_rows=overlap_band_rows, lut_palettes=lut_palettes)
+                                     overlap_band_rows=overlap_band_rows, lut_palettes=lut_palettes,
+                                     uncertainty=uncertainty)
     return layers, generated
 
 
@@ -2045,6 +2047,10 @@ def main(argv=None) -> int:
                          "bands of rows (smaller arena, slower layers; see cpp/qbanded.hpp)")
     ap.add_argument("--overlap-band-rows", type=int, default=1, metavar="N",
                     help="with --overlap-all, output rows per band (default: 1)")
+    ap.add_argument("--uncertainty", action="store_true",
+                    help="also write modelUncertainty(output, predicted), the output's uncertainty score "
+                         "(cpp/quncertainty.hpp): the largest probability turned around after a softmax, "
+                         "the gap between the two largest outputs turned around otherwise")
     ap.add_argument("--decode-luts", action="store_true",
                     help="store weights the model keeps LUT-compressed (TFLite Micro's DECODE) as plain int8 "
                          "instead of palettized: more flash, but those convolutions may then overlap their "
@@ -2070,7 +2076,8 @@ def main(argv=None) -> int:
         palette_per_channel=palette_per_channel, weights_blob=args.weights_blob, trainable=trainable,
         train_value_type=args.train_value_type, adapt=adapt, adapt_pixel_step=args.adapt_pixel_step,
         overlap=False if args.no_overlap else ("all" if args.overlap_all else True),
-        overlap_band_rows=args.overlap_band_rows, lut_palettes=not args.decode_luts)
+        overlap_band_rows=args.overlap_band_rows, lut_palettes=not args.decode_luts,
+        uncertainty=args.uncertainty)
     if gen.blob is not None:
         blob = cg.weights_blob(layers, args.palette_bits, palette_per_channel, model_version=args.model_version)
         with open(os.path.join(args.out_dir, args.blob), "wb") as f:
