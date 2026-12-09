@@ -81,6 +81,7 @@
 #include "qanomaly.hpp"
 #include "quncertainty.hpp"
 #include "qmicrofrontend.hpp"
+#include "qfomo.hpp"
 #include "qint4.hpp"
 #include "qpalette.hpp"
 #include "qweightblob.hpp"
@@ -9039,5 +9040,6 @@ BOOST_AUTO_TEST_CASE(qstatic_gbdt_policies_match_qgbdt)
 #include "qbanded_tests.hpp"
 #include "quncertainty_tests.hpp"
 #include "qmicrofrontend_tests.hpp"
+#include "qfomo_tests.hpp"
 
 BOOST_AUTO_TEST_SUITE_END()

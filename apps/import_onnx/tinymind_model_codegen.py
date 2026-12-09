@@ -393,6 +393,68 @@ def qadd_params(a_scale: float, b_scale: float, out_scale: float, left_shift: in
                 input_b_multiplier=bm, input_b_shift=bsh, output_multiplier=om, output_shift=osh)
 
 
+def softmax_rows(layer) -> int:
+    """The rows a Softmax record normalizes one by one (1 for a vector of
+    class scores; H x W for a map's per-pixel scores, as FOMO's)."""
+    return int((layer.geometry or {}).get("Rows", 1))
+
+
+def fomo_decode(scores, grid_height: int, grid_width: int, classes: int, threshold: int,
+                min_cells: int = 1, connect_diagonals: bool = False, max_detections: int = 10) -> list:
+    """Mirror cpp/qfomo.hpp's QFomoDecoder::decode bit for bit: the int8
+    per-cell class scores (NHWC, class 0 the background) to a list of
+    (y, x, cells, class, score) detections, centroids in 1/256 cell,
+    strongest first."""
+    s = [int(v) for v in (scores.reshape(-1) if hasattr(scores, "reshape") else scores)]
+    cells = grid_height * grid_width
+    cls = []
+    for cell in range(cells):
+        row = s[cell * classes:(cell + 1) * classes]
+        best = 1
+        for c in range(2, classes):
+            if row[c] > row[best]:
+                best = c
+        cls.append(best if row[best] >= threshold else 0)
+    found = []
+    for seed in range(cells):
+        k = cls[seed]
+        if k == 0:
+            continue
+        stack, cls[seed] = [seed], 0
+        sum_w = sum_y = sum_x = plain_y = plain_x = n = 0
+        best = -128
+        while stack:
+            cell = stack.pop()
+            r, c = divmod(cell, grid_width)
+            score = s[cell * classes + k]
+            w = score + 128
+            sum_w += w
+            sum_y += w * (2 * r + 1)
+            sum_x += w * (2 * c + 1)
+            plain_y += 2 * r + 1
+            plain_x += 2 * c + 1
+            n += 1
+            best = max(best, score)
+            for dr in (-1, 0, 1):
+                for dc in (-1, 0, 1):
+                    if (dr == 0 and dc == 0) or (not connect_diagonals and dr != 0 and dc != 0):
+                        continue
+                    nr, nc = r + dr, c + dc
+                    if 0 <= nr < grid_height and 0 <= nc < grid_width and cls[nr * grid_width + nc] == k:
+                        cls[nr * grid_width + nc] = 0
+                        stack.append(nr * grid_width + nc)
+        if n < min_cells:
+            continue
+        if sum_w == 0:
+            y, x = (plain_y * 128 + n // 2) // n, (plain_x * 128 + n // 2) // n
+        else:
+            y, x = (sum_y * 128 + sum_w // 2) // sum_w, (sum_x * 128 + sum_w // 2) // sum_w
+        found.append((y, x, n, k, best))
+    # Strongest first; equal scores keep the order the groups were found in.
+    found.sort(key=lambda d: -d[4])
+    return found[:max_detections]
+
+
 def softmax_params(input_scale: float, beta: float = 1.0) -> tuple[int, int, int]:
     """Mirror qcalibration.hpp::buildQSoftmaxFixedPointParams for a float
     input scale; returns (input_multiplier, input_left_shift, diff_min)."""
@@ -580,8 +642,9 @@ def float_reference(layers, x):
         elif op == "Tanh":
             y = np.tanh(src)
         elif op == "Softmax":
-            e = np.exp(src - src.max())
-            vals[i] = e / e.sum()
+            rows = src.reshape(softmax_rows(l), -1)
+            e = np.exp(rows - rows.max(axis=1, keepdims=True))
+            vals[i] = (e / e.sum(axis=1, keepdims=True)).reshape(-1)
             continue
         else:
             raise ValueError(op)
@@ -1488,7 +1551,9 @@ def _emit_layer_16x8_native(p: list, body: list, layer, nm: str, k: str, src: st
         return 0
     if op == "Softmax":
         mult, shift = softmax16_params(layer.input_scale, layer.beta)
-        p.append(f"        typedef tinymind::QSoftmaxInt16<1, {n}, tinymind::QSoftmaxInt16MicroTables> {nm}_type;\n")
+        rows = softmax_rows(layer)
+        p.append(f"        typedef tinymind::QSoftmaxInt16<{rows}, {n // rows}, tinymind::QSoftmaxInt16MicroTables> "
+                 f"{nm}_type;\n")
         p.append(f"        constexpr {nm}_type {nm}_layer = {{{mult}, {shift}}};\n")
         body.append(f"        model_detail::{nm}_layer.forward({src}, {dst});\n")
         return 0
@@ -1587,7 +1652,8 @@ def _emit_layer_16x8(p: list, body: list, layer, nm: str, k: str, src: str, dst:
         return 0
     if op == "Softmax":
         mult, shift = softmax16_params(int16_grid(layer.input_scale, layer.input_zp).scale)
-        p.append(f"        typedef tinymind::QSoftmaxInt16<1, {n}> {nm}_type;\n")
+        rows = softmax_rows(layer)
+        p.append(f"        typedef tinymind::QSoftmaxInt16<{rows}, {n // rows}> {nm}_type;\n")
         p.append(f"        constexpr {nm}_type {nm}_layer = {{{mult}, {shift}}};\n")
         body.append(f"        model_detail::{nm}_layer.forward({src}, {dst});\n")
         return 0
@@ -1805,7 +1871,9 @@ def _blob_layers(layers, palette_bits: Optional[int] = None, palette_per_channel
             fields.append(BlobField(f"{nm}_multiplier", "i32", 1, int(mult), 0, INT32_MAX))
             fields.append(BlobField(f"{nm}_left_shift", "i32", 1, int(left), 0, 31))
             fields.append(BlobField(f"{nm}_diff_min", "i32", 1, int(diff), INT32_MIN, 0))
-            typedef = f"typedef tinymind::QSoftmaxFixedPoint1D<1, @SIZE@> {nm}_type;"
+            rows = softmax_rows(layer)
+            typedef = (f"typedef tinymind::QSoftmaxFixedPoint1D<1, @SIZE@> {nm}_type;" if rows == 1 else
+                       f"typedef tinymind::QSoftmaxFixedPoint1D<{rows}, @SIZE@ / {rows}u> {nm}_type;")
             code = (f"        {{\n            const model_detail::{nm}_type layer = {{{P}multiplier, "
                     f"{P}left_shift, {P}diff_min}};\n            layer.forward(@SRC@, @DST@);\n        }}\n")
         elif op == "Mul":
@@ -2672,7 +2740,7 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
                       trainable: Optional[dict] = None, train_value_type: str = "float",
                       adapt: Optional[list] = None, adapt_pixel_step: int = 1,
                       overlap=True, overlap_band_rows: int = 1, lut_palettes: bool = True,
-                      uncertainty: bool = False) -> GeneratedModel:
+                      uncertainty: bool = False, fomo: Optional[int] = None) -> GeneratedModel:
     """Write model.hpp for parsed records whose constants weights_header
     (written by emit_weights_header with the same namespace) holds.
 
@@ -2741,6 +2809,10 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
     a softmax, the gap between the two largest outputs turned around
     otherwise. A model whose output is not a vector of at least two class
     scores (detection post-processing, an argmax) is refused.
+    fomo: the output is a softmax over the classes of every cell of a
+    [1, H, W, C] map (a FOMO model, class 0 the background); also write
+    ModelFomoDecoder, cpp/qfomo.hpp's QFomoDecoder for that grid keeping at
+    most fomo detections. Int8 only.
     nested_namespace: put the model inside namespace::nested_namespace, so
     several generated variants can share one weights header.
     activation_bits: 16 runs the model with int16 activations and its int8
@@ -2772,6 +2844,10 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
     if any(_is_general_conv(l) for l in layers) and (wide or int4_conv or streaming or palette_bits is not None):
         raise ValueError("a dilated or grouped convolution (QConv2DGeneral) takes int8 activations and weights; "
                          "it excludes activation_bits=16, int4_conv, palette_bits and streaming")
+    if any(l.op_type == "Softmax" and softmax_rows(l) > 1 for l in layers) and (
+            streaming or trainable or adapt or uncertainty):
+        raise ValueError("a softmax over more than one row (per-pixel class scores, as FOMO's) excludes "
+                         "streaming, trainable, adapt and uncertainty, which read one vector of class scores")
     if weights_blob and (wide or int4_dense or int4_conv or streaming):
         raise ValueError("weights_blob covers int8 activations with int8 or palettized weights; it excludes "
                          "activation_bits=16, int4_dense, int4_conv and streaming")
@@ -2975,6 +3051,16 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
             raise ValueError(f"{layers[last].name}: uncertainty= needs an output of at least two class scores, "
                              f"not a {layers[last].op_type} with {sizes[last]} value(s)")
         includes.append("quncertainty.hpp")
+    if fomo is not None:
+        out = layers[last]
+        g = out.geometry or {}
+        if out.op_type != "Softmax" or "Height" not in g or wide:
+            raise ValueError(f"{out.name}: fomo= needs an int8 model whose output is a softmax over the classes "
+                             f"of every cell of a [1, H, W, C] map, not a {out.op_type}")
+        fomo_grid = (int(g["Height"]), int(g["Width"]), sizes[last] // softmax_rows(out))
+        if fomo_grid[2] < 2 or fomo < 1:
+            raise ValueError(f"{out.name}: fomo= needs at least two classes (background first) and fomo >= 1")
+        includes.append("qfomo.hpp")
     if overlapped:
         includes.append("qoverlap.hpp")
     if banded:
@@ -3384,7 +3470,8 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
             body.append(f"        model_detail::{nm}_layer.forward({src}, {b}, {dst});\n")
         elif layer.op_type == "Softmax":
             mult, left, diff = softmax_params(layer.input_scale, layer.beta)
-            p.append(f"        typedef tinymind::QSoftmaxFixedPoint1D<1, {n}> {nm}_type;\n")
+            rows = softmax_rows(layer)
+            p.append(f"        typedef tinymind::QSoftmaxFixedPoint1D<{rows}, {n // rows}> {nm}_type;\n")
             p.append(f"        constexpr {nm}_type {nm}_layer = {{{mult}, {left}, {diff}}};\n")
             body.append(f"        model_detail::{nm}_layer.forward({src}, {dst});\n")
         elif layer.op_type == "Mul":
@@ -3700,6 +3787,13 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
                  f"    inline {score_t} modelUncertainty(const {act}* output, std::size_t* predicted = nullptr)\n    {{\n"
                  f"        return tinymind::{'qMaxProbUncertainty' if softmax_out else 'qMarginUncertainty'}"
                  "(output, kModelOutputSize, predicted);\n    }\n\n")
+    if fomo is not None:
+        gh, gw, gc = fomo_grid
+        p.append("    // Centroid detection from the output (cpp/qfomo.hpp): a "
+                 f"{gh} x {gw} grid of {gc} class scores\n"
+                 "    // per cell, class 0 the background; at most "
+                 f"{fomo} detections, strongest first.\n"
+                 f"    typedef tinymind::QFomoDecoder<{gh}, {gw}, {gc}, {fomo}> ModelFomoDecoder;\n\n")
     p.append(f"    constexpr std::size_t kModelWeightBytes = {weight_bytes};\n")
     if nested_namespace:
         p.append(f"}} // namespace {nested_namespace}\n")
@@ -3733,7 +3827,8 @@ def import_onnx_model_with_code(model_path: str, weights_path: str, model_header
                                 palette_per_channel: bool = True, weights_blob: bool = False,
                                 trainable: Optional[dict] = None, train_value_type: str = "float",
                                 adapt: Optional[list] = None, adapt_pixel_step: int = 1,
-                                overlap=True, overlap_band_rows: int = 1, uncertainty: bool = False):
+                                overlap=True, overlap_band_rows: int = 1, uncertainty: bool = False,
+                                fomo: Optional[int] = None):
     """Parse an ONNX model and write both the weights header and model.hpp.
     Returns (layers, GeneratedModel). streaming: write step() instead of
     forward() (see plan_stream). weights_blob: model.hpp binds its trained
@@ -3747,5 +3842,5 @@ def import_onnx_model_with_code(model_path: str, weights_path: str, model_header
                                   weights_blob=weights_blob, trainable=trainable,
                                   train_value_type=train_value_type, adapt=adapt,
                                   adapt_pixel_step=adapt_pixel_step, overlap=overlap,
-                                  overlap_band_rows=overlap_band_rows, uncertainty=uncertainty)
+                                  overlap_band_rows=overlap_band_rows, uncertainty=uncertainty, fomo=fomo)
     return layers, generated

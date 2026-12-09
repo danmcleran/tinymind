@@ -731,17 +731,37 @@ def parse_onnx_model(model_path: str) -> list[OnnxQuantizedLayer]:
         layers.append(_finish_weight_layer(kind, label, x_q, x_scale, x_zp, y_name, y_scale, y_zp,
                                            weight, scales, bias, geometry))
 
-    def check_softmax_axis(node, x_name, label):
-        rank = len(shapes.get(x_name, []))
+    def softmax_geometry(node, x_name, label):
+        """The rows a Softmax runs over (and a 4-D map's grid): tinymind's softmax normalizes each
+        row of the last axis in its NHWC layout. A 4-D map's channel axis
+        (ONNX's axis 1) is that axis, one row per pixel; any other axis of a
+        4-D map is refused, as is a rank-3 tensor of more than one row."""
+        shape = shapes.get(x_name, [])
+        rank = len(shape)
         axis = attrs(node).get("axis", -1)
-        if rank and axis not in (-1, rank - 1):
+        if rank and axis < 0:
+            axis += rank
+        if rank == 4:
+            if axis != 1:
+                raise ValueError(f"{label}: Softmax over axis {axis} of a 4-D map is not supported; "
+                                 "only over its channels (axis 1)")
+            geometry = {"Rows": int(shape[0] * shape[2] * shape[3])}
+            if int(shape[0]) == 1:
+                geometry.update(Height=int(shape[2]), Width=int(shape[3]))
+            return geometry
+        if rank and axis != rank - 1:
             raise ValueError(f"{label}: Softmax over axis {axis} is not supported; only the last axis")
+        rows = int(np.prod(shape[:-1])) if rank else 1
+        if rank == 3 and rows != 1:
+            raise ValueError(f"{label}: Softmax over a rank-3 tensor of {rows} rows is not supported")
+        return {"Rows": rows}
 
     def parse_qdq_activation(node):
         label = node_label(node)
         x_q, x_scale, x_zp = dq_activation(node.input[0], label)
+        geometry = {}
         if node.op_type == "Softmax":
-            check_softmax_axis(node, x_q, label)
+            geometry = softmax_geometry(node, x_q, label)
         q_out = quantized_output(node.output[0], label)
         if q_out is None:
             raise ValueError(f"{label}: {node.op_type} output is not quantized by a single QuantizeLinear")
@@ -763,7 +783,7 @@ def parse_onnx_model(model_path: str) -> list[OnnxQuantizedLayer]:
             lut = gelu_lut(x_scale, x_zp, y_scale, y_zp, approximate == "tanh")
         layers.append(OnnxQuantizedLayer(op_type=node.op_type, name=label, input_name=x_q,
                                          input_scale=x_scale, input_zp=x_zp, output_name=y_name,
-                                         output_scale=y_scale, output_zp=y_zp, lut=lut))
+                                         output_scale=y_scale, output_zp=y_zp, lut=lut, geometry=geometry))
 
     # ---------------------------------------------------------- QOperator
     def qop_activation_params(node, s_idx, z_idx, label):
@@ -1069,13 +1089,13 @@ def parse_onnx_model(model_path: str) -> list[OnnxQuantizedLayer]:
 
     def parse_qop_softmax(node):
         label = node_label(node)  # (X, Xs, Xz, Ys, Yz)
-        check_softmax_axis(node, node.input[0], label)
+        geometry = softmax_geometry(node, node.input[0], label)
         xs, xz = qop_activation_params(node, 1, 2, label)
         ys, yz = qop_activation_params(node, 3, 4, label)
         same_shape(node.output[0], node.input[0])
         layers.append(OnnxQuantizedLayer(op_type="Softmax", name=label, input_name=node.input[0],
                                          input_scale=xs, input_zp=xz, output_name=node.output[0],
-                                         output_scale=ys, output_zp=yz))
+                                         output_scale=ys, output_zp=yz, geometry=geometry))
 
     # -------------------------------------- float ops between DQ and Q
     # ONNX Runtime leaves Sub, Max, Min and PRelu in float in both formats:
