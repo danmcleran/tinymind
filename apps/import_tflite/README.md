@@ -204,7 +204,7 @@ apps/import_tflite/
 | `GELU` (exact or `approximate`) | a 256-entry table from `buildQGeluLUT`'s Python mirror: the table TensorFlow Lite's int8 GELU kernel builds. TFLM has no GELU kernel, so these models are checked against TensorFlow Lite's reference kernels |
 | `MAX_POOL_2D`, `AVERAGE_POOL_2D` (`VALID` or `SAME`) | `QMaxPool2D`, `QAvgPool2D` / `QGlobalAvgPool2D`; a padded window covers its input taps only, and an average divides by their count, as TFLM's do |
 | `MEAN` over H and W (Keras' `GlobalAveragePooling2D`) | a window sum through one `Requantizer`, as TFLM computes it |
-| `SOFTMAX` (the model's output) | `QSoftmaxFixedPoint1D` |
+| `SOFTMAX` (the model's output), over the last axis | `QSoftmaxFixedPoint1D`, one row per position of the other axes: a `[1, H, W, C]` map (a FOMO model's per-cell class scores) is H x W rows; `--fomo N` also writes `ModelFomoDecoder` (`cpp/qfomo.hpp`) for that grid |
 | `LOGISTIC`, `TANH` | 256-entry tables of TFLM's fixed-point results |
 | `RELU` (same grid in and out) | `qrelu` |
 | `RESHAPE`, `SQUEEZE`, `EXPAND_DIMS` | no layer |
@@ -299,7 +299,7 @@ such, and `model.hpp` runs it on int16 activations, bit-exact with TFLM:
 | `ADD` (same shapes) | `QAdd<int16_t, ...>` with TFLM's int16 parameters (left shift 15) |
 | `MAX_POOL_2D`, `AVERAGE_POOL_2D` (`VALID` or `SAME`), `MEAN` over H and W | as for int8, on `int16_t` |
 | `LOGISTIC`, `TANH` (output scale 2^-15) | `qSigmoidInt16` / `qTanhInt16`: TFLM's own int16 kernels, a 256-entry sigmoid table interpolated on a rescaled input |
-| `SOFTMAX` (the model's output; output scale 2^-15) | `QSoftmaxInt16<1, N, QSoftmaxInt16MicroTables>`: TFLM builds its reciprocal table in float, which puts two of its 513 entries one step from TensorFlow Lite's |
+| `SOFTMAX` (the model's output; output scale 2^-15) | `QSoftmaxInt16<Rows, N, QSoftmaxInt16MicroTables>`, a row per position as for int8: TFLM builds its reciprocal table in float, which puts two of its 513 entries one step from TensorFlow Lite's |
 | `RELU`, reshapes, `QUANTIZE` / `DEQUANTIZE` at a float boundary | as for int8 |
 
 The weights header holds the int64 (or int32) biases, and `model.hpp` takes

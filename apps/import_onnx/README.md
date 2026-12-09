@@ -53,7 +53,7 @@ apps/import_onnx/
 | `Gelu` (opset 20; `approximate` `none` or `tanh`; between a DequantizeLinear and a QuantizeLinear) | a 256-entry table from `gelu_lut`, the mirror of `buildQGeluLUT`: the table TensorFlow Lite's int8 GELU kernel builds, which equals ONNX Runtime's DequantizeLinear -> Gelu -> QuantizeLinear for every input in the tests. Below opset 20 torch exports GELU as `Erf` or `Tanh` arithmetic, which is refused |
 | `Gemm` / `QGemm`, `MatMul` / `QLinearMatMul` | `QDense`, or (per-channel) `QConv2DPerChannel<..., 1, 1, NumInputs, 1, 1, 1, 1, NumOutputs>`, a dense layer with one requantizer per output |
 | `MatMul` + bias `Add` / `QLinearMatMul` + `QLinearAdd` | folded into one dense layer with that bias |
-| `Relu` / `Sigmoid` / `Tanh` / `Softmax` / `QLinearSigmoid` / `QLinearSoftmax` (last axis) | activation records with the input and output `(scale, zero_point)` the graph uses; build the int8 LUTs (`buildQSigmoidLUT`, ...) or the softmax (`buildQSoftmaxFixedPointParams`) from them |
+| `Relu` / `Sigmoid` / `Tanh` / `Softmax` / `QLinearSigmoid` / `QLinearSoftmax` (the last axis, or the channels of a `[N, C, H, W]` map, one row per pixel as a FOMO model's per-cell class scores need) | activation records with the input and output `(scale, zero_point)` the graph uses; build the int8 LUTs (`buildQSigmoidLUT`, ...) or the softmax (`buildQSoftmaxFixedPointParams`) from them |
 | `Flatten`, `Reshape` to 2D, `Identity` | no layer (see the layout notes) |
 
 Anything else raises `ValueError`; a layer is never skipped silently. The
@@ -64,7 +64,7 @@ dilated pooling, `ceil_mode` average pooling with
 `count_include_pad` 1, a padding of a whole pooling window, a padded
 `count_include_pad` 0 `AveragePool` that changes the grid, a `Gemm` with
 `transA` / `alpha` / `beta` other than 0 / 1 / 1, an `Add` or `Mul`
-broadcast other than a scalar or a `[1, C, 1, 1]` vector, a `Softmax` over another axis than the last, and a weight layer whose
+broadcast other than a scalar or a `[1, C, 1, 1]` vector, a `Softmax` over another axis than the last (or, on a 4-D map, than the channels), and a weight layer whose
 output is not quantized.
 
 `quantize_static` does not quantize `Sub`, `Max`, `Min` or `PRelu`: ONNX

@@ -100,7 +100,8 @@ biases, batch 1):
     MEAN over H and W   -> TFLM's integer mean (a window sum and one
                            requantizer), what Keras' GlobalAveragePooling2D
                            converts to
-    SOFTMAX             -> QSoftmaxFixedPoint1D (the model's output only)
+    SOFTMAX             -> QSoftmaxFixedPoint1D (the model's output only; over
+                           the last axis, one row per position of the others)
     LOGISTIC / TANH     -> 256-entry tables holding TFLM's fixed-point results
     RELU                -> qrelu, when input and output share a grid
     RESHAPE / SQUEEZE / EXPAND_DIMS -> no layer; the output aliases the input
@@ -612,6 +613,15 @@ def _same_pads(in_size: int, kernel: int, stride: int) -> tuple[int, int, int]:
 
 
 DETECTION_POSTPROCESS = "TFLite_Detection_PostProcess"
+
+
+def softmax_geometry(shape) -> dict:
+    """A softmax record's rows (every position of the axes before the last)
+    and, over a [1, H, W, C] map, its grid (Height, Width)."""
+    geometry = {"Rows": int(np.prod(shape[:-1]))}
+    if len(shape) == 4 and int(shape[0]) == 1:
+        geometry.update(Height=int(shape[1]), Width=int(shape[2]))
+    return geometry
 
 
 def detection_record(op, name: str, label: str, T, heads: list, qparams, source):
@@ -1352,13 +1362,13 @@ def parse_tflite_model(model) -> list:
                     raise ValueError(f"{label}: an int16 softmax output must have scale 1/32768")
             elif np.float32(s_out) != np.float32(1.0 / 256) or z_out != -128:
                 raise ValueError(f"{label}: an int8 softmax output must have scale 1/256 and zero point -128")
+            # TFLite's softmax runs over the last axis, each row on its own:
+            # a [1, H, W, C] map (FOMO's per-cell class scores) is H x W rows.
             shape = T[x].shape
-            if int(np.prod(shape[:-1])) != 1:
-                raise ValueError(f"{label}: softmax over more than one row ({shape}) is not supported")
             add_record(op, ti.OnnxQuantizedLayer(
                 op_type="Softmax", name=name, input_name=T[x].name, input_scale=s_in, input_zp=z_in,
                 output_scale=s_out, output_zp=z_out, output_name=T[y].name, sources=[source(x, label)],
-                beta=float(o["beta"])))
+                beta=float(o["beta"]), geometry=softmax_geometry(shape)))
             continue
 
         if op.op in ("LOGISTIC", "TANH") and wide:
@@ -1960,7 +1970,8 @@ def import_tflite_model_with_code(model_path: str, weights_path: str, model_head
                                   weights_blob: bool = False, trainable: Optional[dict] = None,
                                   train_value_type: str = "float", adapt: Optional[list] = None,
                                   adapt_pixel_step: int = 1, overlap=True, overlap_band_rows: int = 1,
-                                  lut_palettes: bool = True, uncertainty: bool = False):
+                                  lut_palettes: bool = True, uncertainty: bool = False,
+                                  fomo: Optional[int] = None):
     """Parse a .tflite model and write weights.hpp and model.hpp. Returns
     (layers, GeneratedModel). int4_dense / int4_conv requantize those layers'
     weights to packed int4 as for an ONNX model (the result then no longer
@@ -1982,7 +1993,9 @@ def import_tflite_model_with_code(model_path: str, weights_path: str, model_head
     stores compressed (TFLite Micro's LUT method) runs palettized with the
     same index width; False stores them decoded (see the code generator's
     emit_model_header). uncertainty: also write modelUncertainty(), the
-    output's uncertainty score (cpp/quncertainty.hpp)."""
+    output's uncertainty score (cpp/quncertainty.hpp). fomo: the output is a
+    per-cell class map; also write ModelFomoDecoder (cpp/qfomo.hpp) keeping
+    at most fomo detections."""
     layers = import_tflite_model(model_path, weights_path, namespace)
     # A 16x8 model's records carry their int16 grids; generate them as such.
     bits = 16 if layers[0].activation_bits == 16 else 8
@@ -1995,7 +2008,7 @@ def import_tflite_model_with_code(model_path: str, weights_path: str, model_head
                                      trainable=trainable, train_value_type=train_value_type,
                                      adapt=adapt, adapt_pixel_step=adapt_pixel_step, overlap=overlap,
                                      overlap_band_rows=overlap_band_rows, lut_palettes=lut_palettes,
-                                     uncertainty=uncertainty)
+                                     uncertainty=uncertainty, fomo=fomo)
     return layers, generated
 
 
@@ -2051,6 +2064,9 @@ def main(argv=None) -> int:
                     help="also write modelUncertainty(output, predicted), the output's uncertainty score "
                          "(cpp/quncertainty.hpp): the largest probability turned around after a softmax, "
                          "the gap between the two largest outputs turned around otherwise")
+    ap.add_argument("--fomo", type=int, default=None, metavar="N",
+                    help="the output is a per-cell softmax over classes (FOMO; class 0 background): also write "
+                         "ModelFomoDecoder (cpp/qfomo.hpp), which turns it into at most N centroid detections")
     ap.add_argument("--decode-luts", action="store_true",
                     help="store weights the model keeps LUT-compressed (TFLite Micro's DECODE) as plain int8 "
                          "instead of palettized: more flash, but those convolutions may then overlap their "
@@ -2077,7 +2093,7 @@ def main(argv=None) -> int:
         train_value_type=args.train_value_type, adapt=adapt, adapt_pixel_step=args.adapt_pixel_step,
         overlap=False if args.no_overlap else ("all" if args.overlap_all else True),
         overlap_band_rows=args.overlap_band_rows, lut_palettes=not args.decode_luts,
-        uncertainty=args.uncertainty)
+        uncertainty=args.uncertainty, fomo=args.fomo)
     if gen.blob is not None:
         blob = cg.weights_blob(layers, args.palette_bits, palette_per_channel, model_version=args.model_version)
         with open(os.path.join(args.out_dir, args.blob), "wb") as f:

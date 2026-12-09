@@ -605,6 +605,56 @@ def residual_cnn():
     return tf.keras.Model(x, y)
 
 
+def fomo_net():
+    L = tf.keras.layers
+    # FOMO's shape: a stride-4 map of per-cell class scores (4 rows of 3
+    # cells, background and three classes), a softmax over each cell's.
+    x = L.Input((16, 12, 1))
+    y = L.Conv2D(8, 3, strides=2, padding="same", activation="relu")(x)
+    y = L.Conv2D(16, 3, strides=2, padding="same", activation="relu")(y)
+    y = L.Conv2D(4, 1)(y)
+    y = L.Softmax()(y)
+    return tf.keras.Model(x, y)
+
+
+FOMO_DRIVER = r"""
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include "@HEADER@"
+
+// argv: threshold, minimum cells, diagonals. Reads one model output per
+// line and prints its detections: y x cells class score, then a newline.
+int main(int argc, char** argv)
+{
+    typedef @NS@::ModelFomoDecoder D;
+    static_assert(D::Cells * D::Classes == @NS@::kModelOutputSize, "grid");
+    if (argc < 4) { return 2; }
+    const D decoder = {static_cast<int8_t>(std::atoi(argv[1])), static_cast<uint16_t>(std::atoi(argv[2])),
+                       std::atoi(argv[3]) != 0};
+    static D::Workspace workspace;
+    static int8_t scores[@NS@::kModelOutputSize];
+    tinymind::QFomoDetection found[D::MaxDetections];
+    for (;;)
+    {
+        for (std::size_t i = 0; i < @NS@::kModelOutputSize; ++i)
+        {
+            int v;
+            if (std::scanf("%d", &v) != 1) { return 0; }
+            scores[i] = static_cast<int8_t>(v);
+        }
+        const std::size_t n = decoder.decode(scores, found, workspace);
+        for (std::size_t k = 0; k < n; ++k)
+        {
+            std::printf("%u %u %u %u %d ", found[k].y, found[k].x, found[k].cells, found[k].classIndex,
+                        found[k].score);
+        }
+        std::printf("\n");
+    }
+}
+"""
+
+
 def gap_sigmoid():
     L = tf.keras.layers
     x = L.Input((9, 7, 2))
@@ -1384,6 +1434,56 @@ class EndToEnd(unittest.TestCase):
                                                        "SOFTMAX"])
         self.assertEqual((layers[0].act_min, layers[0].act_max), (layers[0].output_zp, 127))
         self.assertLess(gen.plan.arena_size, gen.plan.unshared_size)
+
+    def test_fomo_per_cell_softmax(self):
+        # The softmax runs over each cell's classes: 12 rows of 4, every
+        # output equal to TFLM's.
+        blob = convert(fomo_net(), seed=41)
+        qs = random_inputs(blob, 48, 41)
+        want = tflm_int8_outputs(blob, qs, False)
+        with tempfile.TemporaryDirectory() as d:
+            exe, layers, gen = build_model(blob, d, "fomo", fomo=3)
+            got = run_exe(exe, qs)
+            self.assertEqual(int((got != want).sum()), 0, "per-cell softmax outputs differ from TFLM")
+            self.assertEqual(layers[-1].geometry, {"Rows": 12, "Height": 4, "Width": 3})
+            with open(os.path.join(d, "fomo_model.hpp")) as f:
+                text = f.read()
+            self.assertIn("QSoftmaxFixedPoint1D<12, 4>", text)
+            self.assertIn("typedef tinymind::QFomoDecoder<4, 3, 4, 3> ModelFomoDecoder;", text)
+            # The decoder on TFLM's outputs, against the Python mirror.
+            src = os.path.join(d, "fomo_decode.cpp")
+            with open(src, "w") as f:
+                f.write(FOMO_DRIVER.replace("@HEADER@", "fomo_model.hpp").replace("@NS@", "fomo"))
+            dec = os.path.join(d, "fomo_decode")
+            subprocess.run([GXX, "-std=c++14", "-O1", "-Wall", "-Wextra", "-Werror", "-Wpedantic",
+                            "-DTINYMIND_ENABLE_QUANTIZATION=1", "-DTINYMIND_ENABLE_FLOAT=0",
+                            "-DTINYMIND_ENABLE_STD=0", "-I" + os.path.join(REPO, "cpp"),
+                            "-I" + os.path.join(REPO, "cpp", "include"), "-I" + d, src, "-o", dec], check=True)
+            stdin = "".join(" ".join(str(int(v)) for v in row) + "\n" for row in want)
+            groups = 0
+            multi = 0
+            for threshold, min_cells, diagonals in ((-128, 1, 0), (-90, 1, 0), (-90, 1, 1), (-40, 2, 1),
+                                                    (0, 1, 0)):
+                out = subprocess.run([dec, str(threshold), str(min_cells), str(diagonals)], input=stdin,
+                                     capture_output=True, text=True, check=True).stdout.split("\n")
+                for row, line in zip(want, out):
+                    found = tt.cg.fomo_decode(row, 4, 3, 4, threshold, min_cells, bool(diagonals), 3)
+                    flat = [v for det in found for v in det]
+                    self.assertEqual([int(v) for v in line.split()], flat, (threshold, min_cells, diagonals))
+                    groups += len(found)
+                    multi += sum(1 for det in found if det[2] > 1)
+            self.assertGreater(multi, 20, "too few multi-cell groups; the test proves little")
+            self.assertGreater(groups, 200)
+
+    def test_fomo_refusals(self):
+        blob = convert(residual_cnn(), seed=1)
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaisesRegex(ValueError, "fomo= needs"):
+                build_model(blob, d, "notfomo", fomo=3)
+        blob = convert(fomo_net(), seed=41)
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaisesRegex(ValueError, "more than one row"):
+                build_model(blob, d, "fomou", uncertainty=True)
 
     def test_gap_sigmoid(self):
         self.check(gap_sigmoid(), 2, ["CONV_2D", "DEPTHWISE_CONV_2D", "MEAN", "FULLY_CONNECTED", "LOGISTIC"])

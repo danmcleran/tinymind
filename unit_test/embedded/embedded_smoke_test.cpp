@@ -109,6 +109,7 @@
 #include "qanomaly.hpp"
 #include "quncertainty.hpp"
 #include "qmicrofrontend.hpp"
+#include "qfomo.hpp"
 #include "qdetection.hpp"
 #include "qtrain.hpp"
 #include "qint4.hpp"
@@ -940,6 +941,16 @@ bool exerciseQuantPipeline()
     mf_frontend.processLog(mf_frame, mf_logs);
     mf_frontend.process(mf_frame, mf_features);
 
+    // FOMO decoding: a 3 x 3 grid of background and one class, two cells of
+    // the class touching diagonally, joined with 8-connectivity.
+    typedef tinymind::QFomoDecoder<3, 3, 2, 2> FomoType;
+    static const int8_t fomo_scores[18] = {0, -128, 0, 100, 0, -128,  0, -128, 0, -128, 0, 0,
+                                           0, -128, 0, -128, 0, -128};
+    static FomoType::Workspace fomo_ws;
+    const FomoType fomo = {-64, 1, true};
+    tinymind::QFomoDetection fomo_found[2];
+    const std::size_t fomo_n = fomo.decode(fomo_scores, fomo_found, fomo_ws);
+
     // Packed int4 dense layer: 3 inputs (odd, so row 1 starts mid-byte) x 2 outputs.
     static const int8_t i4_codes[6] = {-8, 7, 0, 3, -1, 5};
     uint8_t i4_packed[tinymind::int4PackedBytes(6)] = {0, 0, 0};
@@ -1402,6 +1413,8 @@ bool exerciseQuantPipeline()
         && ut_s.flips == 65536u && ut_s.confidence == 23912u && ut_default == 124u && ut_fitted == 168u
         && mf_logs[0] == 499 && mf_logs[1] == 551 && mf_features[0] == 63 && mf_features[1] == 82
         && mf_frontend.noise()[0] == 38066u && mf_frontend.noise()[1] == 189748u
+        && fomo_n == 1u && fomo_found[0].cells == 2u && fomo_found[0].score == 100
+        && fomo_found[0].y == 220u && fomo_found[0].x == 476u
         && valueIsLive(i4_out[0])
         && valueIsLive(pal_out[0])
         && det_out.count == 2u && det_out.classes[0] == 0 && det_out.boxes[1].ymin > 0.5f

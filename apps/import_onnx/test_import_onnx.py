@@ -2478,6 +2478,53 @@ class ModelCodegen(unittest.TestCase):
     def test_residual_softmax_qdq(self):
         self.check_graph("QDQ", False, True)
 
+    def test_fomo_per_pixel_softmax(self):
+        # A softmax over the channels of a [1, C, H, W] map runs once per
+        # pixel: tinymind's NHWC rows. Against ONNX Runtime's float output.
+        class FomoNet(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.a = nn.Conv2d(1, 8, 3, stride=2, padding=1)
+                self.b = nn.Conv2d(8, 16, 3, stride=2, padding=1)
+                self.c = nn.Conv2d(16, 4, 1)
+
+            def forward(self, x):
+                return torch.softmax(self.c(torch.relu(self.b(torch.relu(self.a(x))))), dim=1)
+        shape = (1, 1, 16, 12)
+        for fmt in ("QDQ", "QOperator"):
+            torch.manual_seed(4)
+            tag = f"cg_fomo_{fmt}"
+            path = export_and_quantize(FomoNet(), shape, self.workdir, fmt, False, tag)
+            layers = ti.parse_onnx_model(path)
+            self.assertEqual(layers[-1].op_type, "Softmax")
+            self.assertEqual(layers[-1].geometry, {"Rows": 12, "Height": 4, "Width": 3})
+            exe, gen = compile_model(layers, self.workdir, tag)
+            qs = nhwc_inputs(shape, layers[0])
+            (got,) = run_exes([exe], qs)
+            sess = ort.InferenceSession(path, providers=["CPUExecutionProvider"])
+            ref = []
+            for q in qs:
+                x = ((np.transpose(q, (0, 3, 1, 2)) - layers[0].input_zp) * layers[0].input_scale).astype(np.float32)
+                ref.append(np.transpose(sess.run(None, {sess.get_inputs()[0].name: x})[0], (0, 2, 3, 1)).reshape(-1))
+            diff = np.abs((got + 128) / 256.0 - np.array(ref))
+            self.assertLessEqual(diff.max(), 3 / 256, fmt)
+            # Every cell's probabilities sum to one: a softmax over the whole
+            # map would leave each cell's sum far below it.
+            sums = (got.reshape(len(qs), 12, 4) + 128).sum(axis=2)
+            self.assertTrue(np.all(np.abs(sums - 256) <= 4), fmt)
+
+    def test_softmax_over_a_maps_width_is_refused(self):
+        class WidthSoftmax(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.a = nn.Conv2d(1, 4, 3, padding=1)
+
+            def forward(self, x):
+                return torch.softmax(self.a(x), dim=3)
+        path = export_and_quantize(WidthSoftmax(), (1, 1, 6, 5), self.workdir, "QDQ", False, "cg_wsoftmax")
+        with self.assertRaisesRegex(ValueError, "axis 3 of a 4-D map"):
+            ti.parse_onnx_model(path)
+
     def test_chain_matches_hand_wiring(self):
         for fmt, per_channel in (("QDQ", False), ("QOperator", True)):
             tag = f"cg_chain_{fmt}_{int(per_channel)}"

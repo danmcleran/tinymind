@@ -296,6 +296,27 @@ On the board (`benchmarks/tier1_onboard`, `IMG=detect`, cycles per call at `-O3`
 
 The unit tests compare every count, box, class and score with TFLite Micro's on 44 input sets over eleven configurations: both forms, with and without a background column, a box stride of 6, a per-class limit, coarse score grids with many ties, identical boxes at an IoU threshold of 1, scores on the threshold, and four different y, x, h and w scales. Swapping the tie order, suppressing at an IoU equal to the threshold, moving the threshold by one step, taking the last of equal classes, decoding in float, reading a center table for the wrong coordinate, giving both boxes of a pair the same area or dropping one of the class scan's running maxima each fails them.
 
+## FOMO Centroid Detection
+
+A FOMO model (Edge Impulse's "Faster Objects, More Objects") detects objects as points rather than boxes. It ends in a softmax over the classes of every cell of a coarse grid, typically the input downscaled 8 times, with class 0 the background. [`qfomo.hpp`](https://github.com/danmcleran/tinymind/blob/master/cpp/qfomo.hpp) turns that int8 map into detections:
+
+```cpp
+typedef tinymind::QFomoDecoder<GridHeight, GridWidth, Classes, /*MaxDetections*/ 10> Decoder;
+const Decoder decoder = {/*threshold*/ 0, /*minCells*/ 1, /*connectDiagonals*/ false};  // 0 = probability 0.5
+static Decoder::Workspace workspace;     // 3 bytes per cell
+tinymind::QFomoDetection found[Decoder::MaxDetections];
+const std::size_t n = decoder.decode(output, found, workspace);
+// found[k]: class, best score, cells, centroid (y, x) in 1/256 cell;
+// tinymind::qFomoToPixels(found[k].x, 8) is the centroid in input pixels.
+```
+
+- **A cell's class** is its best foreground score (the lower class on ties); the cell counts when that score is at least the threshold. The background's own score plays no part. Scores are compared as stored, so a probability threshold of t/256 is the int8 value t - 128.
+- **Groups** are touching cells of the same class, 4-connected or, with `connectDiagonals`, 8-connected; a group smaller than `minCells` is dropped. Each group is one detection: its class, its best score, its size and its centroid, the cell centres weighted by their probabilities, rounded to 1/256 of a cell.
+- **Order and limit.** Detections come strongest first, groups of equal score in raster order of their first cell, and only the `MaxDetections` strongest are kept.
+- **Memory.** The decoder is the threshold and two flags; the caller's workspace holds a byte of class and a two-byte stack entry per cell, so the flood fill needs no recursion and no allocation.
+
+The importers turn a model's per-cell softmax into a `QSoftmaxFixedPoint1D` over one row per cell (TFLite's `SOFTMAX` over the last axis of `[1, H, W, C]`, ONNX's `Softmax` over the channels of `[1, C, H, W]`), and `fomo=N` (`--fomo N` on the TFLite importer's command line) also writes `ModelFomoDecoder`, the decoder for the model's grid keeping at most N detections. The unit tests check groups, connectivity, centroids, thresholds, ties and the limit by hand; the TFLite importer's tests check that a FOMO-shaped model's outputs equal TFLite Micro's and that the decoder gives what its Python mirror (`fomo_decode` in the code generator) gives on them under five settings. Making the threshold exclusive, dropping vertical neighbours, truncating the centroid, counting the background, reversing either tie order or running the softmax over the whole map each fails them.
+
 ## Test-Time Adaptation
 
 A convolution whose BatchNorm was folded into it at export no longer renormalizes its output, so when the input distribution moves (a sensor's gain or offset drifts, the lighting changes, a microphone is swapped) the shift passes straight through the network. FORGE (Rehan et al., "FORGE: Forward-Only Test-Time Adaptation for Integer-Only Vision Models on Microcontrollers", TMLR 2026) restores the renormalization at test time: it keeps a running mean and variance of each channel of a folded convolution's output and maps them back onto the channel's clean-data statistics, with no gradients and no weight changes. On ResNet-20 and CIFAR-10-C it lifts int8 accuracy from 50.4% to 71.3%.
