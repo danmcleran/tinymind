@@ -391,6 +391,10 @@ int8_t features[micro_speech_frontend::kFrontendChannels];
 frontend.process(frame, features);                 // one 480-sample frame per call
 ```
 
+`examples/tflite_micro_speech_int8` runs this front end with micro_speech's
+imported keyword model, on TFLite Micro's recordings and on a stream of
+them, against TFLite Micro's features and scores.
+
 The chain it accepts is the one TFLite Micro's `audio_preprocessor.py`
 builds: `SignalWindow`, an optional `RESHAPE`, `SignalFftAutoScale`,
 `SignalRfft` (int16), `SignalEnergy`, the `CAST` / `STRIDED_SLICE` /

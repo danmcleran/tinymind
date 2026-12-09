@@ -19,7 +19,10 @@ Cycles per call, measured on two Cortex-M boards, for what #295 to #300 added:
   x 3 anchors (192) with 3 classes and a background column, in the fast and the regular form (10
   detections, score threshold 0.5, IoU 0.6), and on the F411 SSD MobileNet v1's shape, 1,917 anchors over
   six feature maps with 90 classes and a background column, with the TF Object Detection API's export
-  settings (fast form, 10 detections, score threshold 1e-8, so every anchor is a candidate, IoU 0.6).
+  settings (fast form, 10 detections, score threshold 1e-8, so every anchor is a candidate, IoU 0.6);
+* TensorFlow Lite Micro's micro_speech on the F411 (`IMG=speech`,
+  [`examples/tflite_micro_speech_int8`](../../examples/tflite_micro_speech_int8)): its audio front end
+  (`QMicroFrontend<480, 512, 40>`) on one 30 ms frame, and its keyword model on one second of features.
 
 ## Boards and method
 
@@ -30,7 +33,7 @@ Cycles per call, measured on two Cortex-M boards, for what #295 to #300 added:
   board code extends SysTick to a 32-bit cycle counter.
 * arm-none-eabi-gcc 13.2.1, `-std=c++14`, at `-O2` and `-O3`. The board support and the ST-LINK selection are
   shared with [`../framework_comparison_f411`](../framework_comparison_f411).
-* One workload group per image (`IMG=int8 | int4 | palette | blob | mnv3 | 16x8 | tta | features | detect`), so that each fits the L031K6's flash (all but `mnv3`, which needs more than its 32 KB; the L031's `detect` image leaves out SSD MobileNet's shape, and its `tta` image fits at `-O2` only and leaves out `forward()` and `calibrate()`).
+* One workload group per image (`IMG=int8 | int4 | palette | blob | mnv3 | 16x8 | tta | features | detect | speech`), so that each fits the L031K6's flash (all but `mnv3` and `speech`, which need more than its 32 KB; the L031's `detect` image leaves out SSD MobileNet's shape, and its `tta` image fits at `-O2` only and leaves out `forward()` and `calibrate()`).
   On the F411 the model images also time each layer on its own (`LAYERS=1`, too big for the L031K6): the
   seven layer objects of the generated model, called in `forward()`'s order, each in its own `noinline`
   function, with the final output checked against `forward()`'s.
@@ -126,6 +129,20 @@ and 24,844 cycles, with and without `DSP=1` alike.
 | k-means learning step, 32 x 8 | 5,461 | 5,622 | 30,700 (0.96) | 31,093 |
 
 These use no int8 x int8 dot product, so `DSP=1` leaves them unchanged (the DSP figures are identical).
+
+### micro_speech (`IMG=speech`, F411)
+
+| | -O3 | -O3 DSP | -O2 | -O2 DSP |
+|---|---:|---:|---:|---:|
+| Front end, one 30 ms frame (480 samples, 512-point FFT, 40 channels) | 130,756 (1.31 ms) | 130,757 | 132,724 | 132,520 |
+| Keyword model, 49 x 40 features -> 4 scores | 1,543,644 (15.4 ms) | 977,175 (9.8 ms) | 1,535,270 | 999,116 |
+
+The input is micro_speech's "yes" recording. Its 49 frames go through a fresh front end first, and those
+features and the model's four scores must equal the ones TFLM's interpreter gave on the host (the
+example's `reference.hpp`); every timed frame then continues the front end's noise estimate, as a stream
+does. The front end keeps 4,912 bytes of RAM (work buffers and the noise estimate), the features 1,960 and
+the model's arena 4,004. Changing one sample of the recording inside a frame makes both checks fail on the
+board.
 
 ### Detection post-processing (`IMG=detect`)
 
@@ -243,6 +260,8 @@ The deepest stack each workload adds, above what the harness itself uses at the 
 | digits 16x8 | 936 B | 1,460 B |
 | digits, `forwardAdapted()` | 740 B | 1,444 B (-O2) |
 | log-mel frame | 88 B | 148 B |
+| micro_speech front end frame | 332 B | |
+| micro_speech keyword model | 756 B | |
 | MFCC, k-means, Gaussian, learning | 0 to 36 B | 0 to 36 B |
 
 ## What the numbers say
@@ -299,6 +318,10 @@ The deepest stack each workload adds, above what the harness itself uses at the 
 * **The audio front end fits a Cortex-M0+ in real time.** At 3.2 kHz a 256-sample frame lasts 80 ms; the
   log-mel frame and a k-means score take 6.5 ms of it at 32 MHz (8% of the CPU), and learning one frame
   takes 1 ms more. On the F411 the same work takes 0.5 ms.
+* **micro_speech runs in real time on the F411 with room to spare.** A new frame arrives every 20 ms; the
+  front end takes 1.3 ms of it (6.5% of the CPU). Scoring the last second takes 15.4 ms with scalar kernels
+  and 9.8 ms with SMLAD, so with the DSP backend the model can score every other frame, every 40 ms as the
+  example's stream does, at about 30% of the CPU with the front end included.
 
 * **Test-time adaptation costs a fixed pass per observed frame, so the DSP backend makes it relatively
   dearer.** At pixel step 4 observing a frame adds 122k cycles on the F411 (-O3), 27% of the scalar model

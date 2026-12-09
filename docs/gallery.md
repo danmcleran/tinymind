@@ -142,6 +142,9 @@ these exactly.
 **Streaming TFLite model (int8)** — a 1D CNN that detects a bearing fault, run one 20 ms frame per `step()` from the same `.tflite` file as a whole-window `forward()`: the test recording's band energies, the fault probability at every frame against the fault's true severity, and the RAM of each form (600 bytes against 1,408); every output equals TFLM's.
 ![Streaming TFLite model]({{ site.baseurl }}/assets/plots/tflite_streaming_int8.png)
 
+**micro_speech from TFLite Micro (int8)** — TFLite Micro's audio front end and keyword model, both imported from their `.tflite` files: the int8 features of its four recordings and the four scores along a five-second stream of all of them; every feature and score equals TFLite Micro's.
+![micro_speech features and stream scores]({{ site.baseurl }}/assets/plots/tflite_micro_speech_int8.png)
+
 ## Mixture-of-Experts
 
 **int8 MoE regime routing** — a top-1 router partitions the input domain into three regimes; one of three linear experts runs per inference (color blocks = the routing map).

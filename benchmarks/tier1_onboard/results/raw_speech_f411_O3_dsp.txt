@@ -1,0 +1,8 @@
+img=speech board=f411 level=O3 dsp=1 compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
+size   67460	      4	  11028	  78492	  1329c	build/f411/O3_dsp/speech.elf
+# begin bench
+work=speech_frontend_frame med=130757 min=129502 max=132387 stack=556 match=1 
+work=speech_keyword_model med=977175 min=977175 max=977182 stack=980 match=1 
+frontend_ram=4912 features_ram=1960 arena_ram=4004 
+stack_baseline=224 static_ram=11028 
+# end bench
