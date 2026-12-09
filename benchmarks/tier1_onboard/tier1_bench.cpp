@@ -43,6 +43,9 @@
 //   WORK_DETECT    detection post-processing (QDetectionPostProcess): 192
 //                  anchors, 3 classes, fast and regular NMS; with DETECT_SSD
 //                  (F411) also SSD MobileNet v1's 1,917 anchors x 90 classes
+//   WORK_SPEECH    examples/tflite_micro_speech_int8 (F411): TFLite Micro's
+//                  micro_speech front end per 30 ms frame and its keyword model
+//                  per second of features, checked against TFLM's own outputs
 //   WORK_TRAIN     on-device training of the digits model
 //                  (examples/int8_on_device_training): forward() and the
 //                  generated backward() (float deltas) for each method
@@ -60,8 +63,8 @@
 
 #if !defined(WORK_INT8) && !defined(WORK_INT4) && !defined(WORK_PALETTE) && !defined(WORK_BLOB) && \
     !defined(WORK_MNV3) && !defined(WORK_16X8) && !defined(WORK_FEATURES) && !defined(WORK_DETECT) && \
-    !defined(WORK_TRAIN) && !defined(WORK_TTA)
-#error "define one of WORK_INT8, WORK_INT4, WORK_PALETTE, WORK_BLOB, WORK_MNV3, WORK_16X8, WORK_TTA, WORK_FEATURES, WORK_DETECT, WORK_TRAIN"
+    !defined(WORK_TRAIN) && !defined(WORK_TTA) && !defined(WORK_SPEECH)
+#error "define one of WORK_INT8, WORK_INT4, WORK_PALETTE, WORK_BLOB, WORK_MNV3, WORK_16X8, WORK_TTA, WORK_FEATURES, WORK_DETECT, WORK_TRAIN, WORK_SPEECH"
 #endif
 
 #if defined(WORK_MNV3)
@@ -71,6 +74,13 @@
 
 #if defined(WORK_BLOB)
 #include "model_blob.hpp"
+#endif
+
+#if defined(WORK_SPEECH)
+#include "../../examples/tflite_micro_speech_int8/frontend.hpp"
+#include "../../examples/tflite_micro_speech_int8/model.hpp"
+#include "../../examples/tflite_micro_speech_int8/reference.hpp"
+#include "speech_audio.h"  // build/: the "yes" recording, 16,000 samples
 #endif
 
 namespace
@@ -464,6 +474,35 @@ void oneCalibrate() { t1::runDigitsCalibrate(gCalib, gIn[0], gOut, gArena); }
 #endif
 void oneAdapted() { t1::runDigitsAdapted(gAdapt, gDrift[0], gOut, gArena, true); }
 void oneFrozen() { t1::runDigitsAdapted(gAdapt, gDrift[0], gOut, gArena, false); }
+#elif defined(WORK_SPEECH)
+micro_speech_frontend::Frontend gFrontend;
+int8_t gFeatures[49][micro_speech_frontend::kFrontendChannels];
+alignas(16) int8_t gArena[micro_speech::kModelArenaSize];
+int8_t gScores[4];
+
+void oneFrame() { gFrontend.process(kSpeechAudio, gFeatures[0]); }
+void oneKeyword() { micro_speech::forward(&gFeatures[0][0], gScores, gArena); }
+
+uint32_t fnv1a(const int8_t* data, size_t n)
+{
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < n; ++i)
+    {
+        h = (h ^ static_cast<uint8_t>(data[i])) * 16777619u;
+    }
+    return h;
+}
+
+// The recording's 49 frames through a fresh front end, as the example does.
+bool speechFeatures()
+{
+    gFrontend.init(micro_speech_frontend::kFrontendConfig);
+    for (size_t k = 0; k < 49; ++k)
+    {
+        gFrontend.process(kSpeechAudio + 320 * k, gFeatures[k]);
+    }
+    return fnv1a(&gFeatures[0][0], sizeof(gFeatures)) == micro_speech_reference::kFeatureHash[0];
+}
 #elif !defined(WORK_DETECT) && !defined(WORK_TRAIN)
 void oneModel() { runOne(0); }
 #endif
@@ -583,6 +622,35 @@ int main()
 #if !defined(TTA_BOARD_SMALL)
     kv("calib_ram", static_cast<uint32_t>(sizeof(gCalib)));
 #endif
+    board_puts("\n");
+#elif defined(WORK_SPEECH)
+    // The "yes" recording's features and scores must equal TFLM's (the
+    // first entries of the example's reference.hpp).
+    const bool featuresMatch = speechFeatures();
+    oneKeyword();
+    const bool scoresMatch = featuresMatch && memcmp(gScores, micro_speech_reference::kScores[0], 4) == 0;
+    // Each timed frame continues the front end's noise estimate, as a
+    // stream does.
+    for (int r = 0; r < REPS; ++r)
+    {
+        const int16_t* frame = kSpeechAudio + 320 * (static_cast<uint32_t>(r) % 49u);
+        int8_t* row = gFeatures[static_cast<uint32_t>(r) % 49u];
+        const uint32_t a = board_cycles();
+        gFrontend.process(frame, row);
+        gT[r] = board_cycles() - a;
+    }
+    report("speech_frontend_frame", stackOf(oneFrame), featuresMatch);
+    speechFeatures();
+    for (int r = 0; r < REPS; ++r)
+    {
+        const uint32_t a = board_cycles();
+        micro_speech::forward(&gFeatures[0][0], gScores, gArena);
+        gT[r] = board_cycles() - a;
+    }
+    report("speech_keyword_model", stackOf(oneKeyword), scoresMatch);
+    kv("frontend_ram", static_cast<uint32_t>(sizeof(gFrontend)));
+    kv("features_ram", static_cast<uint32_t>(sizeof(gFeatures)));
+    kv("arena_ram", static_cast<uint32_t>(sizeof(gArena)));
     board_puts("\n");
 #elif !defined(WORK_FEATURES)
     for (uint32_t s = 0; s < t1::kFrames; ++s)

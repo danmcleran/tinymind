@@ -51,6 +51,7 @@ check :
 	cd examples/tflite_digits_int8 && make clean && make && make release && make run && cd -
 	cd examples/tflite_mobilenet_v3_int8 && make clean && make && make release && make run && cd -
 	cd examples/tflite_streaming_int8 && make clean && make && make release && make run && cd -
+	cd examples/tflite_micro_speech_int8 && make clean && make && make release && make run && cd -
 	cd examples/iris && make clean && make release && make run && cd -
 	cd examples/energy_efficiency && make clean && make release && make run && cd -
 	cd examples/optical_digits && make clean && make release && make run && cd -
@@ -201,7 +202,8 @@ ANALYZE_SRCS = $(shell find cpp -name '*.hpp') cpp/lookupTables.cpp
 # that catch QValue undefined behaviour (signed overflow in WrapPolicy and in
 # fromParts was found this way), so they must run under UBSan in CI.
 # examples/onnx_digits_int8, examples/tflite_digits_int8,
-# examples/tflite_mobilenet_v3_int8 and examples/tflite_streaming_int8 run a
+# examples/tflite_mobilenet_v3_int8, examples/tflite_micro_speech_int8 and
+# examples/tflite_streaming_int8 run a
 # generated model.hpp from its planned
 # arena (and the last one a streaming model from its state as well);
 # ASan catches a plan that places a buffer past the arena's or the state's end. It stays out
@@ -210,7 +212,7 @@ ANALYZE_SRCS = $(shell find cpp -name '*.hpp') cpp/lookupTables.cpp
 # QAdd's out-of-line reference loop that a given model may never call.
 SAN_EXTRA_SUITES = unit_test/qformat unit_test/qformat_oracle unit_test/exhaustive \
                    examples/onnx_digits_int8 examples/tflite_digits_int8 examples/tflite_streaming_int8 \
-                   examples/tflite_mobilenet_v3_int8
+                   examples/tflite_mobilenet_v3_int8 examples/tflite_micro_speech_int8
 
 sanitize :
 	@for d in $(COV_SUITES) $(COV_EXAMPLES) $(SAN_EXTRA_SUITES); do \

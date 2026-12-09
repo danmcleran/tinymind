@@ -5,7 +5,7 @@
 # learning step. Shares the board support and the ST-LINK selection of
 # ../framework_comparison_f411. See README.md.
 #
-# One workload group per image (IMG=int8 | int4 | palette | blob | mnv3 | 16x8 | tta | features | detect | train), so each
+# One workload group per image (IMG=int8 | int4 | palette | blob | mnv3 | 16x8 | tta | features | detect | speech | train), so each
 # fits the L031K6's 32 KB of flash:
 #
 #   make IMG=int8                build build/<BOARD>/<LEVEL>/<IMG>.elf
@@ -64,6 +64,14 @@ else ifeq ($(IMG),detect)
   ifeq ($(BOARD),f411)
     WORK += -DDETECT_SSD
   endif
+else ifeq ($(IMG),speech)
+  # examples/tflite_micro_speech_int8: 16.6 KB of weights and a second of
+  # audio do not fit the L031K6.
+  ifneq ($(BOARD),f411)
+    $(error IMG=speech needs the F411 (BOARD=f411))
+  endif
+  WORK = WORK_SPEECH
+  SPEECH_AUDIO = build/speech_audio.h
 else ifeq ($(IMG),train)
   # Float training steps must round as on the host, which has no FMA.
   WORK = WORK_TRAIN -ffp-contract=off
@@ -82,7 +90,7 @@ else ifeq ($(IMG),train)
     TRAIN_SUFFIX := _q$(TRAIN_SUFFIX)
   endif
 else
-  $(error IMG must be int8, int4, palette, blob, mnv3, 16x8, tta, features, detect or train)
+  $(error IMG must be int8, int4, palette, blob, mnv3, 16x8, tta, features, detect, speech or train)
 endif
 
 # DSP=1 (F411 only) turns on the Arm DSP backend (SMLAD dot products),
@@ -113,6 +121,8 @@ else ifeq ($(BOARD)$(IMG),f411detect)
   LAYERS ?= 0
 else ifeq ($(BOARD)$(IMG),f411tta)
   LAYERS ?= 0
+else ifeq ($(BOARD)$(IMG),f411speech)
+  LAYERS ?= 0
 else ifeq ($(BOARD),f411)
   LAYERS ?= 1
 else
@@ -141,7 +151,8 @@ CXXFLAGS = $(CPU) -$(LEVEL) -g -ffunction-sections -fdata-sections -Wall -Wextra
 LD       = -L$(FC)/board -T $(LDSCRIPT) -nostartfiles --specs=nano.specs --specs=nosys.specs -Wl,--gc-sections
 TM_HDRS  = $(shell find $(TM)/cpp $(TM)/include -name '*.hpp' -o -name '*.h') $(wildcard $(DIGITS)/*.hpp) \
            $(wildcard $(TM)/examples/int8_on_device_training/*.hpp) \
-           $(wildcard $(TM)/examples/tflite_mobilenet_v3_int8/*.hpp)
+           $(wildcard $(TM)/examples/tflite_mobilenet_v3_int8/*.hpp) \
+           $(wildcard $(TM)/examples/tflite_micro_speech_int8/*.hpp)
 
 all: $(B)/$(IMG).elf
 
@@ -154,7 +165,13 @@ build/tables.h: build/gen_tables $(TM)/examples/optical_digits/optdigits.tes $(D
                 $(TM)/examples/tflite_mobilenet_v3_int8/reference.hpp
 	./build/gen_tables $(TM)/examples/optical_digits/optdigits.tes $@ $(DIGITS)/models/digits_int8.bin
 
-$(B)/$(IMG).elf: tier1_bench.cpp tier1_common.hpp build/tables.h $(BOARD_SRC) $(TM_HDRS) Makefile
+# The "yes" recording of examples/tflite_micro_speech_int8 as a C array.
+build/speech_audio.h: $(TM)/examples/tflite_micro_speech_int8/testdata/yes_1000ms.wav
+	@mkdir -p $(@D)
+	python3 -I -c "import sys, wave, array; w = wave.open(sys.argv[1]); a = array.array('h', w.readframes(w.getnframes())); \
+	    print('static const int16_t kSpeechAudio[%d] = {%s};' % (len(a), ', '.join(map(str, a))))" $< > $@
+
+$(B)/$(IMG).elf: tier1_bench.cpp tier1_common.hpp build/tables.h $(SPEECH_AUDIO) $(BOARD_SRC) $(TM_HDRS) Makefile
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(DSP_DEFS) -D$(WORK) -I. -Ibuild -I$(FC)/board $(TM_INC) -o $@ $< $(BOARD_SRC) $(LD)
 	@$(SIZE) $@ | tail -1
@@ -186,8 +203,9 @@ run: $(B)/$(IMG).elf
 TRAIN_METHODS = head bias bias_head sparse last_two
 
 all-run:
-	@for img in int8 int4 palette blob mnv3 16x8 tta features detect; do \
+	@for img in int8 int4 palette blob mnv3 16x8 tta features detect speech; do \
 	  if [ "$(BOARD)$(LEVEL)$$img" = l031O3tta ]; then echo "IMG=tta: skipped on the L031 at -O3 (does not fit its flash); run LEVEL=O2"; continue; fi; \
+	  if [ "$(BOARD)$$img" = l031speech ]; then echo "IMG=speech: skipped on the L031 (does not fit its flash)"; continue; fi; \
 	  $(MAKE) --no-print-directory IMG=$$img DSP=$(DSP) run || exit 1; done
 ifeq ($(BOARD),l031)
 ifeq ($(LEVEL),O3)
