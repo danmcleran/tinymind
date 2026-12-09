@@ -108,6 +108,7 @@
 #include "qmel.hpp"
 #include "qanomaly.hpp"
 #include "quncertainty.hpp"
+#include "qmicrofrontend.hpp"
 #include "qdetection.hpp"
 #include "qtrain.hpp"
 #include "qint4.hpp"
@@ -912,6 +913,33 @@ bool exerciseQuantPipeline()
     ut_tracker.setCombiner(ut_weights, -12288);
     const uint8_t ut_fitted = ut_tracker.score(ut_s);
 
+    // TFLite Micro's audio front end: an 8-sample window, a 16-point FFT
+    // (radix 4, then radix 2), 2 channels, the noise estimate kept between
+    // the two frames.
+    static const int16_t mf_window[8] = {1024, 2048, 3072, 4096, 4096, 3072, 2048, 1024};
+    static const int16_t mf_tw[16] = {32767, 0, 23170, -23170, 0, -32767, -23170, -23170, -32767, 0, -23170, 23170, 0, 32767, 23170, 23170};
+    static const int16_t mf_sup[8] = {-12539, -30273, -23170, -23170, -30273, -12539, -32767, 0};
+    static const int16_t mf_w[4] = {2048, 2048, 2048, 2048};
+    static const int16_t mf_uw[4] = {2048, 2048, 2048, 2048};
+    static const int16_t mf_fs[3] = {1, 3, 5};
+    static const int16_t mf_ws[3] = {0, 2, 0};
+    static const int16_t mf_wd[3] = {2, 2, 2};
+    static int16_t mf_lut[125];
+    for (int i = 0; i < 125; ++i)
+    {
+        mf_lut[i] = (i < 3 || (i % 4) == 2) ? 2048 : 0;
+    }
+    static const tinymind::QMicroFrontendConfig mf_config = {mf_window, 12, mf_tw, mf_sup, 1u, 7u,
+        {2u, mf_w, mf_uw, mf_fs, mf_ws, mf_wd},
+        {409u, 15975u, 983u, 15401u, 819u, 10, 14, false}, mf_lut, 6, 3, 64u, {256, 333, 666, -128, -128, 127}};
+    static tinymind::QMicroFrontend<8, 16, 2> mf_frontend;
+    mf_frontend.init(mf_config);
+    static const int16_t mf_frame[8] = {120, -90, 30, 150, -140, 20, 80, -110};
+    int16_t mf_logs[2] = {0, 0};
+    int8_t mf_features[2] = {0, 0};
+    mf_frontend.processLog(mf_frame, mf_logs);
+    mf_frontend.process(mf_frame, mf_features);
+
     // Packed int4 dense layer: 3 inputs (odd, so row 1 starts mid-byte) x 2 outputs.
     static const int8_t i4_codes[6] = {-8, 7, 0, 3, -1, 5};
     uint8_t i4_packed[tinymind::int4PackedBytes(6)] = {0, 0, 0};
@@ -1372,6 +1400,8 @@ bool exerciseQuantPipeline()
         && ug_quantile.threshold() == 240u && ug_abstained && ug_gate.rateQ16 == 4096u
         && ut_first == 6u && ut_class == 1u && ut_s.disagreement == 15077u && ut_s.drift == 24702u
         && ut_s.flips == 65536u && ut_s.confidence == 23912u && ut_default == 124u && ut_fitted == 168u
+        && mf_logs[0] == 499 && mf_logs[1] == 551 && mf_features[0] == 63 && mf_features[1] == 82
+        && mf_frontend.noise()[0] == 38066u && mf_frontend.noise()[1] == 189748u
         && valueIsLive(i4_out[0])
         && valueIsLive(pal_out[0])
         && det_out.count == 2u && det_out.classes[0] == 0 && det_out.boxes[1].ymin > 0.5f

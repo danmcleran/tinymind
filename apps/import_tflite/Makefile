@@ -17,4 +17,10 @@ PY ?= python3
 test:
 	$(PY) -I test_import_tflite.py -v
 
-.PHONY: test
+# The audio front end importer (tinymind_import_frontend.py) against TFLite
+# Micro's signal library. TINYMIND_TFLM_DIR, a TFLite Micro checkout, adds
+# micro_speech's own preprocessor model.
+test-frontend:
+	$(PY) -I test_import_frontend.py -v
+
+.PHONY: test test-frontend

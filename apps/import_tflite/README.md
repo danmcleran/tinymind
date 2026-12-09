@@ -370,6 +370,48 @@ operator of the compressed model then reads as `SOFTMAX`, in TFLM as here.
 Set each `builtin_code` before compressing such a model (the tests'
 `builtin_opcodes()` does).
 
+## Audio front end
+
+`tinymind_import_frontend.py` imports the other half of TFLite Micro's
+micro_speech example: its audio preprocessor model, a graph of the signal
+library's operators that turns 30 ms of 16 kHz audio into one row of 40
+features. The result is a header for `QMicroFrontend` (`cpp/qmicrofrontend.hpp`):
+
+```bash
+.venv/bin/python tinymind_import_frontend.py audio_preprocessor_int8.tflite \
+    --namespace micro_speech_frontend --out frontend.hpp
+```
+
+```cpp
+#include "frontend.hpp"
+
+static micro_speech_frontend::Frontend frontend;   // work buffers and the noise estimate
+frontend.init(micro_speech_frontend::kFrontendConfig);
+int8_t features[micro_speech_frontend::kFrontendChannels];
+frontend.process(frame, features);                 // one 480-sample frame per call
+```
+
+The chain it accepts is the one TFLite Micro's `audio_preprocessor.py`
+builds: `SignalWindow`, an optional `RESHAPE`, `SignalFftAutoScale`,
+`SignalRfft` (int16), `SignalEnergy`, the `CAST` / `STRIDED_SLICE` /
+`CONCATENATION` / `CAST` that zeroes the bins outside the energy range,
+`SignalFilterBank`, `SignalFilterBankSquareRoot`,
+`SignalFilterBankSpectralSubtraction`, `SignalPCAN`, `SignalFilterBankLog`,
+and either nothing more (int16 output, `processLog()`) or the integer
+mapping to int8 (`CAST`, `MUL`, `ADD`, `DIV`, `ADD`, `MINIMUM`, `MAXIMUM`,
+`CAST`; `process()`). The window, filter bank and PCAN gain tables are
+copied out of the model, the parameters out of the operators' options, and
+the FFT twiddles are kissfft's (`floor(0.5 + 32767 cos)`, as TFLM computes
+them when it starts). Anything else is refused, naming the operator: another
+operator order, a float FFT, an energy range the zeroing does not match, or
+a filter bank channel that reads bins TFLM's `SignalEnergy` leaves
+unwritten when the graph does not zero them.
+
+The front end's output equals TFLite Micro's for every frame, and the noise
+estimate it carries from frame to frame equals TFLM's state: call `reset()`
+where TFLM's interpreter would be reset. `make test-frontend` checks this
+(next section).
+
 ## Refusals
 
 Anything else raises `ValueError` naming the operator and the reason; a layer
@@ -402,6 +444,30 @@ as a 16x8 model instead.
 python3 -m venv .venv && .venv/bin/pip install numpy tensorflow tflite-micro
 make test PY=.venv/bin/python
 ```
+
+Front end (`make test-frontend PY=.venv/bin/python`, `test_import_frontend.py`):
+
+  * Preprocessor models are built operator by operator and run on streams
+    of silence, noise at every level, tones, full-scale and -32768 frames
+    (which trip TFLM's largest-magnitude search) and random frames, with
+    resets mid-stream; every feature of every frame must equal TFLM's
+    interpreter's. The models cover micro_speech's configuration (512-point
+    FFT, radix-4 stages only), a 256-point FFT whose last stage is radix 2
+    with int16 output and the noise estimate clamped, 64- and 1024-point
+    FFTs with windows above 1.0 and random gain tables, and channels that
+    read the zeroed bins outside the energy range. With `TINYMIND_TFLM_DIR`
+    set to a TFLite Micro checkout, micro_speech's own
+    `audio_preprocessor_int8.tflite` is run on its four recordings too.
+  * Seventeen planted defects in `cpp/qmicrofrontend.hpp` (FFT rounding,
+    butterfly direction and twiddles, int16 wrap-around, the -32768
+    search, smoothing order, clamping, square root rounding and shortcut,
+    PCAN, log rounding, unzeroed bins, the int8 mapping, reset and the
+    most-significant-bit of 0) each fail it; a change to the log table is
+    caught by the C++ suite's check of the table against its formula.
+  * The importer refuses an energy range the zeroing does not match,
+    unwritten bins, and an operator outside the chain.
+
+TFLite importer (`make test`):
 
   * The flatbuffer reader returns what TensorFlow's generated schema reader
     returns, field by field, for every tensor and operator.
