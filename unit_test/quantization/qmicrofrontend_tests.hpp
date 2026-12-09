@@ -112,7 +112,7 @@ namespace qmicrofrontend_test
         int16_t sup[N / 2];
         int16_t in[N];
         int16_t out[N + 2];
-        int16_t scratch[N];
+        typename ::tinymind::QSignalRfft16<N>::ScratchType scratch[::tinymind::QSignalRfft16<N>::ScratchSize];
         ::tinymind::buildQSignalRfftTwiddles(N, tw, sup);
         ::tinymind::QSignalRfft16<N> fft;
         fft.twiddles = tw;

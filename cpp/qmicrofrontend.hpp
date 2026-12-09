@@ -234,19 +234,20 @@ namespace tinymind {
 
         static constexpr std::size_t Half = FftLength / 2u;
         static constexpr std::size_t OutputSize = 2u * (Half + 1u);  // int16 values, real and imaginary interleaved
-        static constexpr std::size_t ScratchSize = 2u * Half;       // int16 values
+        static constexpr std::size_t ScratchSize = Half;            // ScratchType values
+        typedef qmicrofrontend_detail::Complex16 ScratchType;      // one complex int16 value
 
         const int16_t* twiddles;
         const int16_t* superTwiddles;
 
         /**
          * input: FftLength int16 samples. output: Half + 1 complex values
-         * (OutputSize int16). scratch: ScratchSize int16.
+         * (OutputSize int16). scratch: ScratchSize complex values.
          */
-        void apply(const int16_t* input, int16_t* output, int16_t* scratch) const
+        void apply(const int16_t* input, int16_t* output, ScratchType* scratch) const
         {
             using namespace qmicrofrontend_detail;
-            Complex16* const buffer = reinterpret_cast<Complex16*>(scratch);
+            Complex16* const buffer = scratch;
 
             // Stage radices, outermost first: kissfft's kf_factor takes out
             // fours, then a two.
@@ -782,7 +783,7 @@ namespace tinymind {
         const QMicroFrontendConfig* config;
         int16_t samples[FftLength];
         int16_t spectrum[FftType::OutputSize];
-        int16_t scratch[FftType::ScratchSize];
+        typename FftType::ScratchType scratch[FftType::ScratchSize];
         uint32_t energy[Bins];
         uint64_t accumulated[Channels];
         uint32_t magnitude[Channels];
