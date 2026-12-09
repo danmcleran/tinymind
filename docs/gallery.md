@@ -145,6 +145,9 @@ these exactly.
 **micro_speech from TFLite Micro (int8)** — TFLite Micro's audio front end and keyword model, both imported from their `.tflite` files: the int8 features of its four recordings and the four scores along a five-second stream of all of them; every feature and score equals TFLite Micro's.
 ![micro_speech features and stream scores]({{ site.baseurl }}/assets/plots/tflite_micro_speech_int8.png)
 
+**FOMO detection on digit scenes (int8)** — a generated int8 model with a per-cell softmax and `QFomoDecoder` find the digits in 32 x 32 scenes as centroids: precision 0.963 and recall 0.955 on 1,522 test digits, every output equal to TFLite Micro's; precision and recall over the score threshold on the right.
+![FOMO detections and the threshold curve]({{ site.baseurl }}/assets/plots/tflite_fomo_digits_int8.png)
+
 ## Mixture-of-Experts
 
 **int8 MoE regime routing** — a top-1 router partitions the input domain into three regimes; one of three linear experts runs per inference (color blocks = the routing map).
