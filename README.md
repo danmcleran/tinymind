@@ -1134,6 +1134,7 @@ tinymind/
     qfomo.hpp                   # QFomoDecoder: FOMO per-cell class map -> centroid detections
     qoverlap.hpp                # QOverlap<Layer>: whether a conv / pool may write its output over its input, and how far below
     qbanded.hpp                 # QBanded<Layer, Rows>: depthwise / pointwise layers run in bands of rows, so they may overlap their input too
+    qrowband.hpp                # QRowBandRun<Layer, Rows>: one band of a conv / pool layer's output rows from only the input rows it reads
     qtta.hpp                    # QTTAAdapter / QTTACalibrator: integer test-time adaptation of per-channel conv, depthwise, pointwise layers
     quncertainty.hpp            # margin / max-probability uncertainty scores, conformal threshold, streaming quantile, abstention gate, temporal (TCUQ) score
     qtrain.hpp                  # QBackward: backward passes + bias-only / sparse SGD updates of int8 dense, conv, depthwise layers; pool backward
