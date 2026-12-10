@@ -13,7 +13,8 @@ Cycles per call, measured on two Cortex-M boards, for what #295 to #300 added:
 * a 256-sample log-mel frame with 32 bands (`QLogMelSpectrogram<256, 32>`, pre-emphasis 0.97) and its 13
   MFCCs (`QMfcc<32, 13>`), the configuration of `examples/vibration_anomaly`;
 * anomaly scores over 32 int8 features: `QKMeansAnomaly<32, 8>` (weighted, with a model the host trained with
-  `QKMeansAnomalyTrainer`), `QDiagGaussianAnomaly<32, 4>`, and one on-device learning step,
+  `QKMeansAnomalyTrainer`), `QDiagGaussianAnomaly<32, 4>`, the full-covariance `QGaussianAnomaly<32, 1>`, and one
+  on-device learning step,
   `QKMeansAnomalyTrainer<32, 8>::learn`;
 * detection post-processing, `QDetectionPostProcess` (`IMG=detect`): a small detector's heads, 8 x 8 cells
   x 3 anchors (192) with 3 classes and a background column, in the fast and the regular form (10
@@ -53,7 +54,8 @@ Cycles per call, measured on two Cortex-M boards, for what #295 to #300 added:
 
 The digits model's figures (int8, int4 and 16x8) were re-measured after the four-row SMLAD kernel for dense
 layers, which the int8 model's fc layer now uses; the 16x8 figures did not move, except by 22 cycles on the
-L031 at -O2. The log-mel and anomaly figures are unchanged from #300, cycle for cycle.
+L031 at -O2. The log-mel and anomaly figures were re-measured when the full-covariance Gaussian was added; the
+others moved by at most 16 cycles (code placement).
 Cycles per call; milliseconds at the board's clock in brackets.
 
 ### Digits model (`examples/onnx_digits_int8`)
@@ -122,11 +124,12 @@ and 24,844 cycles, with and without `DSP=1` alike.
 
 | | F411 -O3 | F411 -O2 | L031 -O3 | L031 -O2 |
 |---|---:|---:|---:|---:|
-| Log-mel frame, 256 samples, 32 bands | 46,878 (0.47) | 47,564 | 185,172 (5.79) | 187,724 |
+| Log-mel frame, 256 samples, 32 bands | 46,862 (0.47) | 47,548 | 185,172 (5.79) | 187,724 |
 | MFCC, 32 bands -> 13 | 4,112 | 4,103 | 33,567 (1.05) | 33,561 |
-| k-means score, 32 features x 8 clusters | 3,569 | 3,900 | 23,571 (0.74) | 23,685 |
-| Gaussian score, 32 features x 4 components | 1,967 | 2,476 | 12,436 (0.39) | 13,331 |
-| k-means learning step, 32 x 8 | 5,461 | 5,622 | 30,700 (0.96) | 31,093 |
+| k-means score, 32 features x 8 clusters | 3,568 | 3,906 | 23,570 (0.74) | 23,684 |
+| Gaussian score, 32 features x 4 components | 1,966 | 2,476 | 12,435 (0.39) | 13,330 |
+| Full-covariance Gaussian score, 32 features x 1 component | 5,683 (0.06) | 6,364 | 12,153 (0.38) | 11,170 |
+| k-means learning step, 32 x 8 | 5,461 | 5,621 | 30,702 (0.96) | 31,093 |
 
 These use no int8 x int8 dot product, so `DSP=1` leaves them unchanged (the DSP figures are identical).
 
@@ -262,7 +265,7 @@ The deepest stack each workload adds, above what the harness itself uses at the 
 | log-mel frame | 88 B | 148 B |
 | micro_speech front end frame | 332 B | |
 | micro_speech keyword model | 756 B | |
-| MFCC, k-means, Gaussian, learning | 0 to 36 B | 0 to 36 B |
+| MFCC, k-means, both Gaussians, learning | 0 to 36 B | 0 to 36 B |
 
 ## What the numbers say
 

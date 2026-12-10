@@ -452,11 +452,13 @@ const t1::Mel kMel = {kWindow, kTwCos, kTwSin, kBandStart, kBandLength, kMelWeig
 const t1::Mfcc kMfcc = {kDct};
 const t1::KMeans kKMeans = {kCentroids, kInvRadius, kFeatureWeight};
 const t1::Gaussian kGauss = {kGaussMeans, kGaussPrecision, kGaussBias};
+const t1::FullGaussian kFull = {kFullWhitening, kFullOffset, kFullShift, kFullBias};
 
 void oneMel() { t1::runMel(kMel, gFrame, gLogMel, gWs); }
 void oneMfcc() { t1::runMfcc(kMfcc, gLogMel, gCoeffs); }
 void oneKMeans() { gSink = t1::runKMeans(kKMeans, gFeat[0]); }
 void oneGauss() { gSink = t1::runGaussian(kGauss, gFeat[0]); }
+void oneFull() { gSink = t1::runFullGaussian(kFull, gFeat[0]); }
 #elif defined(WORK_TTA)
 alignas(digits::kModelArenaAlignment) int8_t gArena[digits::kModelArenaSize];
 int8_t gIn[t1::kFrames][digits::kModelInputSize];
@@ -699,8 +701,8 @@ int main()
     {
         t1::makeFeatures(gFeat[s], s + 1);
     }
-    uint32_t h[4];
-    t1::hashFeatures(kMel, kMfcc, kKMeans, kGauss, gWs, gFrame, h);
+    uint32_t h[5];
+    t1::hashFeatures(kMel, kMfcc, kKMeans, kGauss, kFull, gWs, gFrame, h);
 
     // The frame is regenerated outside the timed region.
     t1::makeFrame(gFrame, t1::kMelN, 1);
@@ -740,6 +742,15 @@ int main()
         gT[r] = board_cycles() - a;
     }
     report("gaussian_score_32x4", stackOf(oneGauss), h[3] == HASH_GAUSSIAN);
+
+    oneFull();
+    for (int r = 0; r < REPS; ++r)
+    {
+        const uint32_t a = board_cycles();
+        gSink = t1::runFullGaussian(kFull, gFeat[r % t1::kFrames]);
+        gT[r] = board_cycles() - a;
+    }
+    report("full_gaussian_score_32x1", stackOf(oneFull), h[4] == HASH_FULL_GAUSSIAN);
 
     // Learning: the clusters are seeded first, so every timed call is a
     // full update (nearest centroid, then a step towards the sample).

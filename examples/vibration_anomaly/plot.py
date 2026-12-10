@@ -34,7 +34,8 @@ FRAMES = os.path.join(HERE, "output", "vibration_anomaly.csv")
 SUMMARY = os.path.join(HERE, "output", "vibration_anomaly_summary.csv")
 DETECTORS = [("kmeans", "on-device k-means, weighted"),
              ("euclidean", "on-device k-means, Euclidean"),
-             ("gaussian", "host-fitted diagonal Gaussian")]
+             ("gaussian", "host-fitted diagonal Gaussian"),
+             ("fullcov", "host-fitted full-covariance Gaussian")]
 FAULTS = ["bearing", "imbalance", "looseness"]
 
 
@@ -62,15 +63,17 @@ def main():
             start = i
     for name, a, b in spans:
         if name != "normal":
-            ax.axvspan(a, b, color=tp.PALETTE[FAULTS.index(name) + 3], alpha=0.18, linewidth=0)
+            ax.axvspan(a, b, color=tp.PALETTE[FAULTS.index(name) + 4], alpha=0.18, linewidth=0)
             ax.text((a + b) / 2, 30, "%s\n(severity 0 to 1)" % name, ha="center", va="top", fontsize=9, color=tp.FG)
-    # The Gaussian first, thin, so the on-device k-means draws on top.
-    for i, (key, label) in ((2, DETECTORS[2]), (0, DETECTORS[0])):
+    # The diagonal Gaussian first, thin, so the full-covariance one and the
+    # on-device k-means draw on top.
+    for i, (key, label) in ((2, DETECTORS[2]), (3, DETECTORS[3]), (0, DETECTORS[0])):
         ratio = [max(float(r[key + "_score"]) / float(r[key + "_threshold"]), 1e-3) for r in rows]
-        if key == "gaussian":
-            # A log-likelihood: measure it from the bias, as the threshold was.
-            bias = min(float(r["gaussian_score"]) for r in rows)
-            ratio = [max((float(r["gaussian_score"]) - bias) / (float(r["gaussian_threshold"]) - bias), 1e-3)
+        if key in ("gaussian", "fullcov"):
+            # A log-likelihood: measure it from the bias (approximated by the
+            # smallest score), as the threshold was.
+            bias = min(float(r[key + "_score"]) for r in rows)
+            ratio = [max((float(r[key + "_score"]) - bias) / (float(r[key + "_threshold"]) - bias), 1e-3)
                      for r in rows]
         ax.plot(t, ratio, color=tp.PALETTE[i], linewidth=0.6 if i == 2 else 0.9, alpha=0.6 if i == 2 else 0.9,
                 label=label)
@@ -87,25 +90,26 @@ def main():
 
     # 2) alarm rate per fault and detector.
     ax = fig.add_subplot(grid[1, 0])
-    width = 0.26
+    width = 0.2
     for i, (key, label) in enumerate(DETECTORS):
         rates = []
         for fault in FAULTS:
             row = next(r for r in summary if r["detector"] == key and r["condition"] == fault)
             rates.append(100.0 * float(row["alarm_rate"]))
-        xs = [x + (i - 1) * width for x in range(len(FAULTS))]
+        xs = [x + (i - 1.5) * width for x in range(len(FAULTS))]
         ax.bar(xs, rates, width, color=tp.PALETTE[i], label=label)
         for x, v in zip(xs, rates):
             ax.text(x, v + 1, "%.0f" % v, ha="center", va="bottom", fontsize=8)
     ax.set_xticks(range(len(FAULTS)))
     ax.set_xticklabels(FAULTS)
-    ax.set_ylim(0, 110)
+    ax.set_ylim(0, 135)
+    ax.set_yticks(range(0, 101, 20))
     ax.set_ylabel("frames in alarm (%)")
     false_alarm = {r["detector"]: 100.0 * float(r["alarm_rate"]) for r in summary if r["condition"] == "normal"}
-    ax.set_title("alarm rate over each fault segment (false alarms in normal running: %.2f / %.2f / %.2f%%)"
-                 % (false_alarm["kmeans"], false_alarm["euclidean"], false_alarm["gaussian"]),
+    ax.set_title("alarm rate over each fault segment (false alarms: %.2f / %.2f / %.2f / %.2f%%)"
+                 % (false_alarm["kmeans"], false_alarm["euclidean"], false_alarm["gaussian"], false_alarm["fullcov"]),
                  fontsize=9, color=tp.MUTED)
-    ax.legend(fontsize=8, loc="upper right")
+    ax.legend(fontsize=8, loc="upper center", ncol=2)
 
     # 3) severity at the first sustained alarm.
     ax = fig.add_subplot(grid[1, 1])
@@ -115,7 +119,7 @@ def main():
             row = next(r for r in summary if r["detector"] == key and r["condition"] == fault)
             v = float(row["first_sustained_alarm_severity"])
             sev.append(v if v >= 0 else 1.05)
-        xs = [x + (i - 1) * width for x in range(len(FAULTS))]
+        xs = [x + (i - 1.5) * width for x in range(len(FAULTS))]
         ax.bar(xs, sev, width, color=tp.PALETTE[i], label=label)
         for x, v in zip(xs, sev):
             ax.text(x, v + 0.02, "never" if v > 1.0 else "%.2f" % v, ha="center", va="bottom", fontsize=8)

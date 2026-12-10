@@ -15,7 +15,7 @@ This is a sensor-node pipeline that learns what normal vibration looks like on t
 - `QKMeansAnomalyTrainer<32, 8>` runs online k-means for 120 s, one frame at a time, and measures how much each feature varies around its centroid.
 - The first `calibrate()` freezes the centroids and weights each feature inversely to that variance. Over the next 60 s, it measures each cluster's mean squared radius.
 - The score is the weighted distance to the nearest centroid, divided by that cluster's radius, in Q8. The alarm threshold is 1.25 times the largest score seen over a further 60 s of normal running.
-- Two comparison detectors are scored on the same features: the same trainer with the weights off (a plain Euclidean distance), and a diagonal Gaussian fitted on the host to the learning frames.
+- Three comparison detectors are scored on the same features: the same trainer with the weights off (a plain Euclidean distance), and two Gaussians fitted on the host to the learning frames, one diagonal (`QDiagGaussianAnomaly`) and one with a full covariance matrix (`QGaussianAnomaly`).
 
 ## Build and run
 
@@ -30,11 +30,13 @@ make plot      # needs matplotlib in a venv
 
 ![Vibration anomaly detection]({{ site.baseurl }}/assets/plots/vibration_anomaly.png)
 
-The k-means learned on the device matches the Gaussian fitted on the host. It catches the bearing defect at 8% of full severity and looseness at 16%. It raises alarms on 69% of the imbalance fault's frames, with 0.17% false alarms in normal running.
+The k-means learned on the device matches the diagonal Gaussian fitted on the host. It catches the bearing defect at 8% of full severity and looseness at 16%. It raises alarms on 69% of the imbalance fault's frames, with 0.17% false alarms in normal running.
 
 The Euclidean k-means never raises a sustained alarm on the imbalance fault. That fault changes a few low-frequency bands, and an unweighted distance over 32 features loses the change among bands that vary a lot in normal running. The per-feature weights recover it.
 
 Over machine seeds 11 to 15, the weighted k-means averages alarm rates of 92.0% (bearing), 65.2% (imbalance) and 84.9% (looseness), with 0.10 to 0.17% false alarms.
+
+The full-covariance Gaussian also knows which combinations of band values occur in normal running, and the imbalance moves the bands in a combination that normal running does not produce. Over the same seeds it keeps 84.8% of the imbalance frames in alarm (65.2% for the diagonal Gaussian) and first alarms at 17% of full severity rather than 40%; its imbalance AUC is 0.967 against 0.941. It does slightly worse on looseness (80.2% against 85.1%). Its score is 204 bytes of code and 1,189 bytes of tables for 32 features, and takes 0.38 ms on the L031K6.
 
 For a Cortex-M0+ at `-Os`, the detector is 1,274 bytes of code and the trainer 1,256 bytes of RAM, with at most 72 bytes of stack. With the log-mel front end, the node needs about 3 KB of RAM. On the NUCLEO-L031K6 at 32 MHz a k-means score takes 0.74 ms and a learning step 0.96 ms; with the 5.8 ms log-mel frame, scoring takes 8% of the CPU at 3.2 kHz ([`benchmarks/tier1_onboard`](https://github.com/danmcleran/tinymind/tree/master/benchmarks/tier1_onboard)).
 
