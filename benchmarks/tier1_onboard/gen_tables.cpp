@@ -227,6 +227,46 @@ int main(int argc, char* argv[])
                                         gBias.data());
     const t1::Gaussian gauss = {gMeans.data(), gPrecision.data(), gBias.data()};
 
+    // A full-covariance Gaussian fitted to the trainer's learning samples.
+    std::vector<double> fMean(t1::kFeatures, 0.0);
+    std::vector<double> fCov(t1::kFeatures * t1::kFeatures, 0.0);
+    {
+        const uint32_t n = 400;
+        for (uint32_t s = 0; s < n; ++s)
+        {
+            t1::makeFeatures(x, 1000u + s);
+            for (size_t i = 0; i < t1::kFeatures; ++i)
+            {
+                fMean[i] += x[i] / static_cast<double>(n);
+                for (size_t j = 0; j < t1::kFeatures; ++j)
+                {
+                    fCov[i * t1::kFeatures + j] += static_cast<double>(x[i]) * x[j] / n;
+                }
+            }
+        }
+        for (size_t i = 0; i < t1::kFeatures; ++i)
+        {
+            for (size_t j = 0; j < t1::kFeatures; ++j)
+            {
+                fCov[i * t1::kFeatures + j] -= fMean[i] * fMean[j];
+            }
+        }
+    }
+    const double fOne[1] = {1.0};
+    std::vector<double> fWorkspace(t1::kFeatures * (t1::kFeatures + 1));
+    std::vector<int16_t> fWhitening(t1::FullGaussian::WhiteningSize);
+    std::vector<int32_t> fOffset(t1::kFeatures);
+    std::vector<uint8_t> fShift(1);
+    std::vector<int32_t> fBias(1);
+    if (!tinymind::buildQGaussianAnomaly(1, t1::kFeatures, fMean.data(), fCov.data(), fOne, 1.0f, 0, 0.01,
+                                         fWorkspace.data(), fWhitening.data(), fOffset.data(), fShift.data(),
+                                         fBias.data()))
+    {
+        std::fprintf(stderr, "full Gaussian: covariance not positive definite\n");
+        return 1;
+    }
+    const t1::FullGaussian full = {fWhitening.data(), fOffset.data(), fShift.data(), fBias.data()};
+
     static int8_t arena8[digits::kModelArenaSize];
     static int16_t arena16[digits::int16x8::kModelArenaSize / sizeof(int16_t)];
     static tinymind::QMelWorkspace<t1::kMelN> ws;
@@ -240,8 +280,8 @@ int main(int argc, char* argv[])
     const uint32_t hInt4 = t1::hashDigitsInt4(pixels, arena8);
     const uint32_t hPalette = t1::hashDigitsPalette(pixels, arena8);
     const uint32_t h16x8 = t1::hashDigits16x8(pixels, arena16);
-    uint32_t hf[4];
-    t1::hashFeatures(mel, mfcc, km, gauss, ws, frame, hf);
+    uint32_t hf[5];
+    t1::hashFeatures(mel, mfcc, km, gauss, full, ws, frame, hf);
 
     // The board's learning sequence: warm up, then REPS learn() calls.
     t1::trainerWarmup(trainer);
@@ -345,6 +385,11 @@ int main(int argc, char* argv[])
     array(f, "int8_t", "kGaussMeans", gMeans.data(), gMeans.size());
     array(f, "uint32_t", "kGaussPrecision", gPrecision.data(), gPrecision.size());
     array(f, "int32_t", "kGaussBias", gBias.data(), gBias.size());
+    array(f, "int16_t", "kFullWhitening", fWhitening.data(), fWhitening.size());
+    array(f, "int32_t", "kFullOffset", fOffset.data(), fOffset.size());
+    array(f, "uint8_t", "kFullShift", fShift.data(), fShift.size());
+    array(f, "int32_t", "kFullBias", fBias.data(), fBias.size());
+    std::fprintf(f, "#define HASH_FULL_GAUSSIAN 0x%08Xu\n", hf[4]);
     floats(f, "kDetSmallAnchors", smallAnchors.data(), smallAnchors.size());
     floats(f, "kDetSsdAnchors", ssdAnchors.data(), ssdAnchors.size());
     doubles(f, "kDetHalfSize", halfSize.data(), halfSize.size());
@@ -413,7 +458,8 @@ int main(int argc, char* argv[])
     std::printf("palette %08X\n", hPalette);
     std::printf("detect fast %08X regular %08X ssd %08X (score thresholds %d, %d)\n", hDetFast, hDetRegular, hDetSsd,
                 smallQ, ssdQ);
-    std::printf("int8 %08X int4 %08X 16x8 %08X mel %08X mfcc %08X kmeans %08X gaussian %08X learn %08X\n",
-                hInt8, hInt4, h16x8, hf[0], hf[1], hf[2], hf[3], hLearn);
+    std::printf("int8 %08X int4 %08X 16x8 %08X mel %08X mfcc %08X kmeans %08X gaussian %08X full gaussian %08X "
+                "learn %08X\n",
+                hInt8, hInt4, h16x8, hf[0], hf[1], hf[2], hf[3], hf[4], hLearn);
     return 0;
 }

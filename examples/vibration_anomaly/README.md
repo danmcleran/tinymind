@@ -37,19 +37,21 @@ faults each grow from nothing to full severity over 60 seconds:
 5. **Test.** 60 s of normal running, then each fault, with 30 s of normal
    running between faults.
 
-For comparison, two other detectors are scored on the same features:
+For comparison, three other detectors are scored on the same features:
 
   * the same trainer with the feature weights off, which gives a plain
     Euclidean distance;
   * a one-component diagonal Gaussian (`QDiagGaussianAnomaly`), fitted on
-    the host to the 120 s of learning frames.
+    the host to the 120 s of learning frames;
+  * a one-component Gaussian with a full covariance matrix
+    (`QGaussianAnomaly`), fitted to the same frames.
 
-Both use the same thresholding rule.
+All use the same thresholding rule.
 
 ## Results
 
 ```
-learned 8 clusters from 2998 frames; thresholds: k-means 793 and 832 (Q8 radii^2), Gaussian 14051 (Q8 nats)
+machine seed 11; learned 8 clusters from 2998 frames; thresholds: k-means 793 and 832 (Q8 radii^2), Gaussians 14051 and 10355 (Q8 nats)
 kmeans     normal running: 3000 frames, false alarms 0.17%
 kmeans     bearing  : AUC 0.985, alarms on 92.9% of frames, first sustained alarm at severity 0.08
 kmeans     imbalance: AUC 0.943, alarms on 69.0% of frames, first sustained alarm at severity 0.36
@@ -62,13 +64,17 @@ gaussian   normal running: 3000 frames, false alarms 0.13%
 gaussian   bearing  : AUC 0.984, alarms on 92.7% of frames, first sustained alarm at severity 0.08
 gaussian   imbalance: AUC 0.946, alarms on 69.1% of frames, first sustained alarm at severity 0.36
 gaussian   looseness: AUC 0.964, alarms on 85.5% of frames, first sustained alarm at severity 0.16
+fullcov    normal running: 3000 frames, false alarms 0.10%
+fullcov    bearing  : AUC 0.984, alarms on 91.5% of frames, first sustained alarm at severity 0.10
+fullcov    imbalance: AUC 0.965, alarms on 83.9% of frames, first sustained alarm at severity 0.17
+fullcov    looseness: AUC 0.957, alarms on 80.3% of frames, first sustained alarm at severity 0.22
 ```
 
 A "sustained alarm" is 8 alarmed frames in a row, about a third of a second.
 Severity -1.00 means no sustained alarm ever happened.
 
-The k-means trained on the device does as well as the Gaussian fitted on the
-host:
+The k-means trained on the device does as well as the diagonal Gaussian
+fitted on the host:
 
   * It catches the bearing defect at 8% of full severity and looseness at 16%.
   * The two detectors raise alarms on the same share of each fault, within
@@ -81,15 +87,29 @@ that change is lost among bands that vary a lot in normal running. The
 Euclidean k-means never raises a sustained alarm on it. With the weights,
 a band that is normally steady counts for more when it moves.
 
+The full covariance goes one step further. The diagonal detectors judge
+each band against its own normal range. The full covariance also knows
+which combinations of band values occur in normal running, and the
+imbalance moves the bands in a combination that normal running does not
+produce. It catches the imbalance at 17% of full
+severity rather than 36%, and keeps 83.9% of the imbalance frames in alarm
+rather than 69%. It does slightly worse on looseness, which the diagonal
+detectors already see well.
+
 Over machine seeds 11 to 15, the averages hold:
 
 | | Bearing | Imbalance | Looseness |
 |---|---|---|---|
 | Weighted k-means, alarm rate | 92.0% | 65.2% | 84.9% |
 | Weighted k-means, first alarm at severity | 0.10 | 0.40 | 0.17 |
-| Gaussian, alarm rate | 92.3% | 65.2% | 85.1% |
+| Diagonal Gaussian, alarm rate | 92.3% | 65.2% | 85.1% |
+| Full-covariance Gaussian, alarm rate | 91.9% | 84.8% | 80.2% |
+| Full-covariance Gaussian, first alarm at severity | 0.09 | 0.17 | 0.22 |
+| AUC, diagonal Gaussian | 0.985 | 0.941 | 0.969 |
+| AUC, full-covariance Gaussian | 0.984 | 0.967 | 0.963 |
 
-  * False alarms were 0.10–0.17% on every seed.
+  * False alarms were 0.10–0.17% on every seed for the weighted k-means
+    and both Gaussians.
   * The Euclidean k-means never raised a sustained alarm on the imbalance
     fault on any seed (AUC 0.76–0.78).
 
@@ -114,10 +134,16 @@ Together with the log-mel front end (1,710 bytes of code and a 1,028-byte
 workspace) and a 512-byte frame buffer, the whole node fits in about 3 KB of
 RAM. The STM32L031K6 has 8 KB.
 
+The full-covariance Gaussian over 32 features is 204 bytes of code at
+`-Os` and 1,189 bytes of tables (the 528-entry int16 lower triangle of the
+whitening matrix, an offset per feature, a shift and a bias), with at most
+40 bytes of stack.
+
 On the NUCLEO-L031K6 at 32 MHz
 ([`benchmarks/tier1_onboard`](../../benchmarks/tier1_onboard), `-O3`), a
-k-means score takes 23,571 cycles (0.74 ms), a learning step 30,700
-(0.96 ms) and a 4-component Gaussian score 12,436 (0.39 ms). With the
+k-means score takes 23,570 cycles (0.74 ms), a learning step 30,702
+(0.96 ms), a 4-component Gaussian score 12,435 (0.39 ms) and the
+full-covariance Gaussian score 12,153 (0.38 ms). With the
 185,172-cycle log-mel frame, scoring one frame takes 6.5 ms of the 80 ms
 the frame lasts at 3.2 kHz: 8% of the CPU.
 
@@ -127,6 +153,7 @@ the frame lasts at 3.2 kHz: 8% of the CPU.
 cd examples/vibration_anomaly
 make release
 make run       # writes output/vibration_anomaly.csv and output/vibration_anomaly_summary.csv
+cd output && ./vibration_anomaly 12   # another machine seed (default 11)
 make plot      # needs matplotlib in a venv
 ```
 

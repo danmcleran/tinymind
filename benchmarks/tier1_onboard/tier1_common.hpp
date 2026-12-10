@@ -70,6 +70,7 @@ typedef tinymind::QMfcc<kBands, kCoeffs> Mfcc;
 typedef tinymind::QKMeansAnomaly<kFeatures, kClusters> KMeans;
 typedef tinymind::QKMeansAnomalyTrainer<kFeatures, kClusters> Trainer;
 typedef tinymind::QDiagGaussianAnomaly<kFeatures, kComponents> Gaussian;
+typedef tinymind::QGaussianAnomaly<kFeatures, 1> FullGaussian;
 
 inline uint32_t lcg(uint32_t& state)
 {
@@ -169,6 +170,11 @@ __attribute__((noinline)) inline int32_t runKMeans(const KMeans& km, const int8_
 }
 
 __attribute__((noinline)) inline int32_t runGaussian(const Gaussian& g, const int8_t* x)
+{
+    return g.score(x);
+}
+
+__attribute__((noinline)) inline int32_t runFullGaussian(const FullGaussian& g, const int8_t* x)
 {
     return g.score(x);
 }
@@ -340,11 +346,11 @@ inline uint32_t hashDigits16x8(const uint8_t (*pixels)[64], int16_t* arena)
     return h;
 }
 
-// mel, mfcc, kmeans and gaussian hashes, in that order.
+// mel, mfcc, kmeans, gaussian and full gaussian hashes, in that order.
 inline void hashFeatures(const Mel& mel, const Mfcc& mfcc, const KMeans& km, const Gaussian& gauss,
-                         tinymind::QMelWorkspace<kMelN>& ws, int16_t* frame, uint32_t* h)
+                         const FullGaussian& full, tinymind::QMelWorkspace<kMelN>& ws, int16_t* frame, uint32_t* h)
 {
-    for (int i = 0; i < 4; ++i)
+    for (int i = 0; i < 5; ++i)
     {
         h[i] = 0x811C9DC5u;
     }
@@ -361,8 +367,10 @@ inline void hashFeatures(const Mel& mel, const Mfcc& mfcc, const KMeans& km, con
         makeFeatures(x, s + 1);
         const int32_t k = runKMeans(km, x);
         const int32_t g = runGaussian(gauss, x);
+        const int32_t fg = runFullGaussian(full, x);
         h[2] = fnv(h[2], &k, 1);
         h[3] = fnv(h[3], &g, 1);
+        h[4] = fnv(h[4], &fg, 1);
     }
 }
 

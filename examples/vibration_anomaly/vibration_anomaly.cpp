@@ -43,9 +43,13 @@
 //                 high-order harmonics)
 //
 // For comparison, the same trainer with feature weighting off (a plain
-// Euclidean distance) learns alongside, and a diagonal Gaussian
-// (QDiagGaussianAnomaly, one component) is fitted on the host to the same
-// 120 s of learning frames; both are thresholded the same way. Steps 1 to 4 and the k-means score use integer arithmetic only.
+// Euclidean distance) learns alongside, and two Gaussians, one component
+// each, are fitted on the host to the same 120 s of learning frames: a
+// diagonal one (QDiagGaussianAnomaly) and one with a full covariance matrix
+// (QGaussianAnomaly). All are thresholded the same way. Steps 1 to 4 and
+// every score use integer arithmetic only.
+//
+// Usage: vibration_anomaly [machine seed], default 11.
 //
 // Writes output/vibration_anomaly.csv (one row per test frame) and
 // output/vibration_anomaly_summary.csv.
@@ -54,6 +58,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <random>
 #include <string>
 #include <vector>
@@ -111,7 +116,7 @@ namespace
         double ringPrev;
         double impactPhase;
 
-        Machine() : rng(11), gauss(0.0, 1.0), phase(0.0), speed(30.0), loadDb(0.0), ring(0.0), ringPrev(0.0),
+        explicit Machine(unsigned seed) : rng(seed), gauss(0.0, 1.0), phase(0.0), speed(30.0), loadDb(0.0), ring(0.0), ringPrev(0.0),
                     impactPhase(0.0)
         {
         }
@@ -193,7 +198,7 @@ namespace
         double time;
         Condition condition;
         double severity;
-        int32_t score[3]; // weighted k-means, Euclidean k-means, Gaussian
+        int32_t score[4]; // weighted k-means, Euclidean k-means, diagonal and full Gaussians
     };
 
     double auc(const std::vector<int32_t>& normal, const std::vector<int32_t>& anomalous)
@@ -213,8 +218,9 @@ namespace
     }
 }
 
-int main()
+int main(int argc, char** argv)
 {
+    const unsigned seed = (argc > 1) ? static_cast<unsigned>(std::strtoul(argv[1], nullptr, 10)) : 11u;
     static int16_t window[kN];
     static int16_t twiddleCos[kN / 2];
     static int16_t twiddleSin[kN / 2];
@@ -232,20 +238,28 @@ int main()
     static tinymind::QKMeansAnomalyTrainer<kBands, kClusters> euclidean;
     euclidean.setFeatureWeighting(false);
 
-    // Host-side statistics of the learning frames, for the Gaussian.
+    // Host-side statistics of the learning frames, for the Gaussians.
     std::vector<double> sum(kBands, 0.0);
     std::vector<double> sumSquares(kBands, 0.0);
+    std::vector<double> sumProducts(kBands * kBands, 0.0);
     std::size_t learnFrames = 0;
     int8_t gaussMeans[kBands] = {0};
     uint32_t gaussPrecision[kBands] = {0};
     int32_t gaussBias[1] = {0};
+    // The full-covariance Gaussian: the whitening matrix's lower triangle,
+    // one offset per feature, the shift and the bias.
+    typedef tinymind::QGaussianAnomaly<kBands, 1> FullGaussian;
+    static int16_t fullWhitening[kBands * (kBands + 1) / 2];
+    int32_t fullOffset[kBands] = {0};
+    uint8_t fullShift[1] = {0};
+    int32_t fullBias[1] = {0};
     bool gaussianBuilt = false;
     // Largest score in the threshold phase, and the threshold, per detector.
-    int32_t maxScore[3] = {0, 0, INT32_MIN};
-    int32_t threshold[3] = {0, 0, 0};
+    int32_t maxScore[4] = {0, 0, INT32_MIN, INT32_MIN};
+    int32_t threshold[4] = {0, 0, 0, 0};
     std::vector<Frame> testFrames;
 
-    Machine machine;
+    Machine machine(seed);
     int16_t ringBuffer[kN];
     std::size_t filled = 0;
     std::size_t sinceFrame = 0;
@@ -258,18 +272,34 @@ int main()
         const std::string phase(seg.phase);
         if (phase == "threshold" && lastPhase != "threshold")
         {
-            // Fit the Gaussian to the learning frames (float, on the host).
+            // Fit the Gaussians to the learning frames (float, on the host).
             const double scale = 0.125;
             double means[kBands];
             double variances[kBands];
+            static double covariance[kBands * kBands];
+            static double workspace[kBands * (kBands + 1)];
             const double one[1] = {1.0};
             for (std::size_t m = 0; m < kBands; ++m)
             {
                 means[m] = scale * (sum[m] / learnFrames);
                 variances[m] = scale * scale * (sumSquares[m] / learnFrames - (sum[m] / learnFrames) * (sum[m] / learnFrames));
+                for (std::size_t j = 0; j < kBands; ++j)
+                {
+                    covariance[m * kBands + j] = scale * scale * (sumProducts[m * kBands + j] / learnFrames -
+                                                                  (sum[m] / learnFrames) * (sum[j] / learnFrames));
+                }
             }
             tinymind::buildQDiagGaussianAnomaly(1, kBands, means, variances, one, static_cast<float>(scale), 0, 0.25,
                                                 gaussMeans, gaussPrecision, gaussBias);
+            // The features sum to about zero (the frame's mean band is
+            // subtracted), so the covariance is nearly singular: the
+            // regularization of 0.01 LSB^2 keeps that direction finite.
+            if (!tinymind::buildQGaussianAnomaly(1, kBands, means, covariance, one, static_cast<float>(scale), 0, 0.01,
+                                                 workspace, fullWhitening, fullOffset, fullShift, fullBias))
+            {
+                std::fprintf(stderr, "the full covariance is not positive definite\n");
+                return 1;
+            }
             gaussianBuilt = true;
         }
         if (phase == "test" && lastPhase != "test")
@@ -279,6 +309,7 @@ int main()
             // The Gaussian's score is a log-likelihood: give it the same 25%
             // margin on the part of the score above its minimum, the bias.
             threshold[2] = gaussBias[0] + static_cast<int32_t>(1.25 * (maxScore[2] - gaussBias[0]));
+            threshold[3] = fullBias[0] + static_cast<int32_t>(1.25 * (maxScore[3] - fullBias[0]));
         }
         lastPhase = phase;
 
@@ -321,6 +352,10 @@ int main()
                 {
                     sum[m] += features[m];
                     sumSquares[m] += static_cast<double>(features[m]) * features[m];
+                    for (std::size_t j = 0; j < kBands; ++j)
+                    {
+                        sumProducts[m * kBands + j] += static_cast<double>(features[m]) * features[j];
+                    }
                 }
                 ++learnFrames;
                 continue;
@@ -332,18 +367,20 @@ int main()
                 continue;
             }
             const tinymind::QDiagGaussianAnomaly<kBands, 1> gaussian = {gaussMeans, gaussPrecision, gaussBias};
-            const int32_t scores[3] = {trainer.model().score(features), euclidean.model().score(features),
-                                       gaussianBuilt ? gaussian.score(features) : 0};
+            const FullGaussian full = {fullWhitening, fullOffset, fullShift, fullBias};
+            const int32_t scores[4] = {trainer.model().score(features), euclidean.model().score(features),
+                                       gaussianBuilt ? gaussian.score(features) : 0,
+                                       gaussianBuilt ? full.score(features) : 0};
             if (phase == "threshold")
             {
-                for (int d = 0; d < 3; ++d)
+                for (int d = 0; d < 4; ++d)
                 {
                     maxScore[d] = std::max(maxScore[d], scores[d]);
                 }
                 continue;
             }
             const Frame f = {time, seg.condition, (seg.condition == Normal) ? 0.0 : severity,
-                             {scores[0], scores[1], scores[2]}};
+                             {scores[0], scores[1], scores[2], scores[3]}};
             testFrames.push_back(f);
         }
     }
@@ -356,20 +393,22 @@ int main()
         return 1;
     }
     std::fprintf(csv, "time_s,condition,severity,kmeans_score,kmeans_threshold,euclidean_score,euclidean_threshold,"
-                      "gaussian_score,gaussian_threshold\n");
+                      "gaussian_score,gaussian_threshold,fullcov_score,fullcov_threshold\n");
     for (std::size_t i = 0; i < testFrames.size(); ++i)
     {
         const Frame& f = testFrames[i];
-        std::fprintf(csv, "%.3f,%s,%.4f,%d,%d,%d,%d,%d,%d\n", f.time, kConditionName[f.condition], f.severity,
-                     f.score[0], threshold[0], f.score[1], threshold[1], f.score[2], threshold[2]);
+        std::fprintf(csv, "%.3f,%s,%.4f,%d,%d,%d,%d,%d,%d,%d,%d\n", f.time, kConditionName[f.condition], f.severity,
+                     f.score[0], threshold[0], f.score[1], threshold[1], f.score[2], threshold[2], f.score[3],
+                     threshold[3]);
     }
     std::fclose(csv);
 
-    std::printf("learned %zu clusters from %zu frames; thresholds: k-means %d and %d (Q8 radii^2), Gaussian %d (Q8 nats)\n",
-                trainer.seededClusters(), learnFrames, threshold[0], threshold[1], threshold[2]);
+    std::printf("machine seed %u; learned %zu clusters from %zu frames; thresholds: k-means %d and %d (Q8 radii^2), "
+                "Gaussians %d and %d (Q8 nats)\n",
+                seed, trainer.seededClusters(), learnFrames, threshold[0], threshold[1], threshold[2], threshold[3]);
     std::fprintf(summary, "detector,condition,frames,auc,alarm_rate,first_sustained_alarm_severity\n");
-    const char* detectorName[3] = {"kmeans", "euclidean", "gaussian"};
-    for (int d = 0; d < 3; ++d)
+    const char* detectorName[4] = {"kmeans", "euclidean", "gaussian", "fullcov"};
+    for (int d = 0; d < 4; ++d)
     {
         std::vector<int32_t> normalScores;
         std::size_t normalAlarms = 0;

@@ -881,6 +881,13 @@ bool exerciseQuantPipeline()
     static const int32_t dg_bias[1] = {0};
     const tinymind::QDiagGaussianAnomaly<4, 1> dg = {dg_means, dg_precision, dg_bias};
     const int32_t dg_score = dg.score(km_a);
+    // The full-covariance Gaussian: W = I / 2 in Q15 (s = 15, shift 23).
+    static const int16_t fg_whitening[10] = {16384, 0, 16384, 0, 0, 16384, 0, 0, 0, 16384};
+    static const int32_t fg_offset[4] = {0, 0, 0, 0};
+    static const uint8_t fg_shift[1] = {23u};
+    static const int32_t fg_bias[1] = {0};
+    const tinymind::QGaussianAnomaly<4, 1> fg = {fg_whitening, fg_offset, fg_shift, fg_bias};
+    const int32_t fg_score = fg.score(km_a);
 
     // Uncertainty gate: a conformal threshold from three clean scores, a
     // tracked quantile and the abstention gate.
@@ -1406,7 +1413,7 @@ bool exerciseQuantPipeline()
         && valueIsLive(fft_re[0]) && valueIsLive(fft_mag[0])
         && valueIsLive(rfft_re[0]) && valueIsLive(rfft_mag[0])
         && valueIsLive(mel_out[0]) && valueIsLive(mfcc_out[0])
-        && valueIsLive(km_score) && valueIsLive(dg_score)
+        && valueIsLive(km_score) && valueIsLive(dg_score) && valueIsLive(fg_score)
         && ug_score == 240u && ug_class == 0u && ug_prob_score == 2767u && ug_threshold == 240u
         && ug_quantile.threshold() == 240u && ug_abstained && ug_gate.rateQ16 == 4096u
         && ut_first == 6u && ut_class == 1u && ut_s.disagreement == 15077u && ut_s.drift == 24702u

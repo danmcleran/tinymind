@@ -42,6 +42,11 @@
  *                         component), fitted on the host (for example by
  *                         scikit-learn's GaussianMixture with covariance_type
  *                         "diag") and built by buildQDiagGaussianAnomaly
+ *   QGaussianAnomaly      the same with full covariance matrices
+ *                         (covariance_type "full"), built by
+ *                         buildQGaussianAnomaly: it also sees a sample that
+ *                         breaks the correlations between features while each
+ *                         feature stays in its usual range
  *
  * A higher score is more anomalous. Each model scores a sample with integer
  * arithmetic only; a deployment compares the score with a threshold chosen on
@@ -477,6 +482,88 @@ namespace tinymind {
         }
     };
 
+    /**
+     * Mixture of NumComponents Gaussians with full covariance matrices over
+     * NumFeatures int8 features, scored by hard assignment like
+     * QDiagGaussianAnomaly:
+     *
+     *   score(x) = min over k of  |W_k (x - mu_k)|^2 / 2 + b_k
+     *   b_k      = -ln(pi_k) + ln(det(2 pi Sigma_k)) / 2
+     *
+     * W_k is the inverse of the lower-triangular Cholesky factor of Sigma_k
+     * (Sigma_k = L L^T, W_k = L^-1), so |W_k d|^2 = d^T Sigma_k^-1 d, the
+     * squared Mahalanobis distance. The score is in nats, Q8, as int32,
+     * saturating at INT32_MAX.
+     *
+     * whitening : NumComponents x WhiteningSize int16, the lower triangle of
+     *             each W_k row by row (row i holds its i + 1 entries), all
+     *             scaled by 2^s_k with W in 1/LSB
+     * offset    : NumComponents x NumFeatures int32, round(sum_j W'_ij mu_j)
+     *             with W' the stored int16 row and mu in LSBs on the grid
+     *             (real / scale + zero_point), within +-2^30; the mean never
+     *             has to be rounded to the grid
+     * shift     : NumComponents values 2 s_k - 7, which takes sum_i z_i^2 to
+     *             Q8 of the quadratic term, at least 1
+     * bias      : NumComponents values b_k in Q8
+     *
+     * Per component, z_i = sum_j W'_ij x_j - offset_i fits int32, each z_i^2
+     * is capped at 2^54 so that the sum cannot overflow, and the sum is
+     * rounded to Q8 by one shift. Cost per component: NumFeatures
+     * (NumFeatures + 1) / 2 multiply-adds and NumFeatures squares; storage 2
+     * bytes per whitening entry plus 4 bytes per feature. buildQGaussianAnomaly
+     * makes the tables from a float fit.
+     */
+    template<std::size_t NumFeatures, std::size_t NumComponents>
+    struct QGaussianAnomaly
+    {
+        static_assert(NumFeatures > 0 && NumComponents > 0, "At least one feature and one component.");
+        // |sum_j W'_ij x_j| <= 32767 * 128 * NumFeatures < 2^30 and
+        // |offset| <= 2^30, so z fits int32.
+        static_assert(NumFeatures <= 255u, "Too many features for a 32-bit row sum.");
+
+        static constexpr std::size_t WhiteningSize = NumFeatures * (NumFeatures + 1) / 2;
+
+        const int16_t* whitening;
+        const int32_t* offset;
+        const uint8_t* shift;
+        const int32_t* bias;
+
+        int32_t score(const int8_t* x) const
+        {
+            const uint64_t cap = static_cast<uint64_t>(1) << 54;
+            int64_t best = INT64_MAX;
+            for (std::size_t k = 0; k < NumComponents; ++k)
+            {
+                const int16_t* w = whitening + k * WhiteningSize;
+                const int32_t* o = offset + k * NumFeatures;
+                uint64_t sum = 0;
+                for (std::size_t i = 0; i < NumFeatures; ++i)
+                {
+                    int32_t acc = 0;
+                    for (std::size_t j = 0; j <= i; ++j)
+                    {
+                        acc += static_cast<int32_t>(w[j]) * static_cast<int32_t>(x[j]);
+                    }
+                    w += i + 1;
+                    // Both terms are within +-2^30: no int32 overflow.
+                    const int32_t z = acc - o[i];
+                    const uint64_t z2 = static_cast<uint64_t>(static_cast<int64_t>(z) * z);
+                    sum += (z2 > cap) ? cap : z2;
+                }
+                const unsigned s = shift[k];
+                // (sum + 2^(s-1)) >> s, without overflowing the addition.
+                const uint64_t quadratic = (s == 0u) ? sum : (((sum >> (s - 1u)) + 1u) >> 1);
+                const int64_t value = static_cast<int64_t>(quadratic) + bias[k];
+                best = (value < best) ? value : best;
+            }
+            if (best > static_cast<int64_t>(INT32_MAX))
+            {
+                return INT32_MAX;
+            }
+            return (best < static_cast<int64_t>(INT32_MIN)) ? INT32_MIN : static_cast<int32_t>(best);
+        }
+    };
+
 } // namespace tinymind
 
 #if TINYMIND_ENABLE_FLOAT && TINYMIND_ENABLE_STD
@@ -529,6 +616,130 @@ namespace tinymind {
             bq = (bq > 2147483647.0) ? 2147483647.0 : ((bq < -2147483648.0) ? -2147483648.0 : bq);
             bias_out[k] = static_cast<int32_t>(bq);
         }
+    }
+
+    /**
+     * Build QGaussianAnomaly tables from a float fit.
+     *
+     * means       : num_components x num_features, in the features' real
+     *               units (scikit-learn: means_ with covariance_type "full")
+     * covariances : num_components x num_features x num_features, row-major,
+     *               in real units squared (covariances_)
+     * weights     : num_components mixture weights pi_k (weights_)
+     * input_scale / input_zero_point : the features' int8 grid,
+     *               real = scale * (q - zero_point)
+     * regularization_lsb2 : added to every variance, in LSB^2, before the
+     *               factorization, so a direction the fit barely saw moving
+     *               does not dominate the score (scikit-learn's reg_covar,
+     *               in grid units). Features that sum to a constant leave
+     *               the covariance singular and need it. 0.01 is a
+     *               reasonable value for int8 features.
+     * workspace   : num_features x (num_features + 1) doubles
+     * whitening_out, offset_out, shift_out, bias_out : the model's tables,
+     *               sized as QGaussianAnomaly documents
+     *
+     * Each W_k is scaled by 2^s_k, the largest power of two (up to 2^30)
+     * that keeps all of its entries in int16; a mean far off the grid has its
+     * offsets clamped to +-2^30. Returns false, with the outputs undefined,
+     * if a regularized covariance is not positive definite or W_k needs
+     * s_k < 4 (a variance below about 2^-22 LSB^2).
+     */
+    inline bool buildQGaussianAnomaly(std::size_t num_components, std::size_t num_features,
+                                      const double* means, const double* covariances, const double* weights,
+                                      float input_scale, int32_t input_zero_point, double regularization_lsb2,
+                                      double* workspace, int16_t* whitening_out, int32_t* offset_out,
+                                      uint8_t* shift_out, int32_t* bias_out)
+    {
+        const double pi = 3.14159265358979323846;
+        const double scale = static_cast<double>(input_scale);
+        const std::size_t F = num_features;
+        const std::size_t packed = F * (F + 1) / 2;
+        double* const L = workspace;          // packed lower triangle, LSB units
+        double* const W = workspace + packed; // packed lower triangle, 1/LSB
+        for (std::size_t k = 0; k < num_components; ++k)
+        {
+            const double* sigma = covariances + k * F * F;
+            // Cholesky, Sigma / scale^2 + reg I = L L^T.
+            double logDeterminant = 0.0; // of the covariance in real units
+            for (std::size_t i = 0; i < F; ++i)
+            {
+                for (std::size_t j = 0; j <= i; ++j)
+                {
+                    double v = sigma[i * F + j] / (scale * scale);
+                    if (i == j)
+                    {
+                        v += regularization_lsb2;
+                    }
+                    for (std::size_t m = 0; m < j; ++m)
+                    {
+                        v -= L[i * (i + 1) / 2 + m] * L[j * (j + 1) / 2 + m];
+                    }
+                    if (i == j)
+                    {
+                        if (!(v > 0.0))
+                        {
+                            return false;
+                        }
+                        L[i * (i + 1) / 2 + i] = std::sqrt(v);
+                        logDeterminant += std::log(v * scale * scale);
+                    }
+                    else
+                    {
+                        L[i * (i + 1) / 2 + j] = v / L[j * (j + 1) / 2 + j];
+                    }
+                }
+            }
+            // W = L^-1, lower triangular, by forward substitution per column.
+            for (std::size_t j = 0; j < F; ++j)
+            {
+                W[j * (j + 1) / 2 + j] = 1.0 / L[j * (j + 1) / 2 + j];
+                for (std::size_t i = j + 1; i < F; ++i)
+                {
+                    double v = 0.0;
+                    for (std::size_t m = j; m < i; ++m)
+                    {
+                        v += L[i * (i + 1) / 2 + m] * W[m * (m + 1) / 2 + j];
+                    }
+                    W[i * (i + 1) / 2 + j] = -v / L[i * (i + 1) / 2 + i];
+                }
+            }
+            // One scale for the whole matrix: the largest power of two (up
+            // to 2^30) that keeps every entry in int16.
+            double largest = 0.0;
+            for (std::size_t e = 0; e < packed; ++e)
+            {
+                largest = (std::fabs(W[e]) > largest) ? std::fabs(W[e]) : largest;
+            }
+            int s = 30;
+            while (s >= 4 && std::round(largest * std::ldexp(1.0, s)) > 32767.0)
+            {
+                --s;
+            }
+            if (s < 4)
+            {
+                return false;
+            }
+            int16_t* const wOut = whitening_out + k * packed;
+            for (std::size_t i = 0; i < F; ++i)
+            {
+                double o = 0.0;
+                for (std::size_t j = 0; j <= i; ++j)
+                {
+                    const double q = std::round(W[i * (i + 1) / 2 + j] * std::ldexp(1.0, s));
+                    wOut[i * (i + 1) / 2 + j] = static_cast<int16_t>(q);
+                    o += q * (means[k * F + j] / scale + input_zero_point);
+                }
+                const double oq = std::round(o);
+                const double limit = 1073741824.0; // 2^30
+                offset_out[k * F + i] = static_cast<int32_t>((oq > limit) ? limit : ((oq < -limit) ? -limit : oq));
+            }
+            shift_out[k] = static_cast<uint8_t>(2 * s - 7);
+            const double b = -std::log(weights[k]) + 0.5 * (static_cast<double>(F) * std::log(2.0 * pi) + logDeterminant);
+            double bq = std::round(b * 256.0);
+            bq = (bq > 2147483647.0) ? 2147483647.0 : ((bq < -2147483648.0) ? -2147483648.0 : bq);
+            bias_out[k] = static_cast<int32_t>(bq);
+        }
+        return true;
     }
 
 } // namespace tinymind

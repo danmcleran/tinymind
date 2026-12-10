@@ -387,3 +387,326 @@ BOOST_AUTO_TEST_CASE(qanomaly_diag_gaussian_integer_score_is_exact)
         BOOST_TEST(model.score(x) == static_cast<int32_t>(std::min<int64_t>(want, INT32_MAX)));
     }
 }
+
+namespace qanomaly_test
+{
+    // Solve A x = b for a symmetric positive-definite A (n <= 8) by Gaussian
+    // elimination, independently of the builder's Cholesky.
+    void solve(std::size_t n, const double* A, const double* b, double* x)
+    {
+        double m[8][9];
+        for (std::size_t i = 0; i < n; ++i)
+        {
+            for (std::size_t j = 0; j < n; ++j)
+            {
+                m[i][j] = A[i * n + j];
+            }
+            m[i][n] = b[i];
+        }
+        for (std::size_t c = 0; c < n; ++c)
+        {
+            for (std::size_t r = c + 1; r < n; ++r)
+            {
+                const double f = m[r][c] / m[c][c];
+                for (std::size_t j = c; j <= n; ++j)
+                {
+                    m[r][j] -= f * m[c][j];
+                }
+            }
+        }
+        for (std::size_t i = n; i-- > 0;)
+        {
+            double v = m[i][n];
+            for (std::size_t j = i + 1; j < n; ++j)
+            {
+                v -= m[i][j] * x[j];
+            }
+            x[i] = v / m[i][i];
+        }
+    }
+
+    double logDeterminant(std::size_t n, const double* A)
+    {
+        double m[8][8];
+        for (std::size_t i = 0; i < n; ++i)
+        {
+            for (std::size_t j = 0; j < n; ++j)
+            {
+                m[i][j] = A[i * n + j];
+            }
+        }
+        double ld = 0.0;
+        for (std::size_t c = 0; c < n; ++c)
+        {
+            for (std::size_t r = c + 1; r < n; ++r)
+            {
+                const double f = m[r][c] / m[c][c];
+                for (std::size_t j = c; j < n; ++j)
+                {
+                    m[r][j] -= f * m[c][j];
+                }
+            }
+            ld += std::log(m[c][c]);
+        }
+        return ld;
+    }
+}
+
+BOOST_AUTO_TEST_CASE(qanomaly_full_gaussian_matches_float_nll)
+{
+    using namespace qanomaly_test;
+    // Two components with correlated covariances on a grid with scale 0.05
+    // and zero point 3, means off the grid; the score must match the float
+    // negative log-likelihood of the best component under the regularized
+    // covariance.
+    const std::size_t C = 2;
+    const float scale = 0.05f;
+    const double s = static_cast<double>(scale);
+    const int32_t zp = 3;
+    const double reg = 0.01;
+    const double weights[C] = {0.7, 0.3};
+    double means[C * F];
+    double covariances[C * F * F];
+    std::mt19937 rng(8);
+    std::normal_distribution<double> gauss(0.0, 1.0);
+    for (std::size_t k = 0; k < C; ++k)
+    {
+        // Sigma = A A^T + small diagonal, A random, in LSB^2 then real units.
+        double A[F * F];
+        for (std::size_t i = 0; i < F * F; ++i)
+        {
+            A[i] = (k + 2.0) * gauss(rng);
+        }
+        for (std::size_t i = 0; i < F; ++i)
+        {
+            means[k * F + i] = (kCentre[k][i] - zp) * s + 0.013 * i;
+            for (std::size_t j = 0; j < F; ++j)
+            {
+                double v = (i == j) ? 0.5 : 0.0;
+                for (std::size_t m = 0; m < F; ++m)
+                {
+                    v += A[i * F + m] * A[j * F + m];
+                }
+                covariances[k * F * F + i * F + j] = v * s * s;
+            }
+        }
+    }
+    double workspace[F * (F + 1)];
+    int16_t whitening[C * F * (F + 1) / 2];
+    int32_t offset[C * F];
+    uint8_t shift[C];
+    int32_t bias[C];
+    BOOST_TEST(tinymind::buildQGaussianAnomaly(C, F, means, covariances, weights, scale, zp, reg, workspace,
+                                               whitening, offset, shift, bias));
+    const tinymind::QGaussianAnomaly<F, C> model = {whitening, offset, shift, bias};
+
+    std::uniform_int_distribution<int> value(-128, 127);
+    const double pi = 3.14159265358979323846;
+    double worst = 0.0;
+    for (int trial = 0; trial < 2000; ++trial)
+    {
+        int8_t x[F];
+        for (std::size_t f = 0; f < F; ++f)
+        {
+            x[f] = (trial % 2) ? static_cast<int8_t>(value(rng))
+                               : static_cast<int8_t>(std::max(-128.0, std::min(127.0, std::round(
+                                     kCentre[trial % 4 / 2][f] + 4.0 * gauss(rng)))));
+        }
+        double best = 1e300;
+        double bestQuadratic = 0.0;
+        for (std::size_t k = 0; k < C; ++k)
+        {
+            double sigma[F * F];
+            double d[F];
+            double y[F];
+            for (std::size_t i = 0; i < F; ++i)
+            {
+                d[i] = s * (x[i] - zp) - means[k * F + i];
+                for (std::size_t j = 0; j < F; ++j)
+                {
+                    sigma[i * F + j] = covariances[k * F * F + i * F + j] + ((i == j) ? reg * s * s : 0.0);
+                }
+            }
+            solve(F, sigma, d, y);
+            double q = 0.0;
+            for (std::size_t i = 0; i < F; ++i)
+            {
+                q += d[i] * y[i];
+            }
+            const double nll = -std::log(weights[k]) + 0.5 * q + 0.5 * (F * std::log(2.0 * pi) + logDeterminant(F, sigma));
+            if (nll < best)
+            {
+                best = nll;
+                bestQuadratic = 0.5 * q;
+            }
+        }
+        const double got = model.score(x) / 256.0;
+        // Left: the Q8 rounding of the quadratic term and of the bias, and
+        // the int16 rounding of W (half an LSB of 2^s, where W's largest
+        // entry is at least 2^14), which moves the quadratic term by a
+        // relative amount below 1e-3 for these covariances.
+        const double tolerance = 2.0 / 256.0 + 1e-3 * bestQuadratic;
+        worst = std::max(worst, std::fabs(got - best) / tolerance);
+        BOOST_TEST(std::fabs(got - best) <= tolerance, "trial " << trial << " got " << got << " want " << best);
+    }
+    BOOST_TEST(worst <= 1.0);
+    BOOST_TEST_MESSAGE("full Gaussian: worst error / tolerance " << worst);
+}
+
+BOOST_AUTO_TEST_CASE(qanomaly_full_gaussian_sees_broken_correlation)
+{
+    using namespace qanomaly_test;
+    // Two features that move together (correlation 0.95). An anomaly that
+    // moves them apart keeps each one inside its normal range, so a diagonal
+    // Gaussian barely sees it and the full covariance does.
+    const float scale = 1.0f;
+    std::mt19937 rng(9);
+    std::normal_distribution<double> gauss(0.0, 1.0);
+    const double sd = 20.0;
+    const double rho = 0.95;
+    const double mean[2] = {0.0, 0.0};
+    const double covariance[4] = {sd * sd, rho * sd * sd, rho * sd * sd, sd * sd};
+    const double variance[2] = {sd * sd, sd * sd};
+    const double one[1] = {1.0};
+    double workspace[2 * 3];
+    int16_t whitening[3];
+    int32_t offset[2];
+    uint8_t shift[1];
+    int32_t bias[1];
+    BOOST_TEST(tinymind::buildQGaussianAnomaly(1, 2, mean, covariance, one, scale, 0, 0.01, workspace, whitening,
+                                               offset, shift, bias));
+    const tinymind::QGaussianAnomaly<2, 1> full = {whitening, offset, shift, bias};
+    int8_t dMeans[2];
+    uint32_t dPrecision[2];
+    int32_t dBias[1];
+    tinymind::buildQDiagGaussianAnomaly(1, 2, mean, variance, one, scale, 0, 0.25, dMeans, dPrecision, dBias);
+    const tinymind::QDiagGaussianAnomaly<2, 1> diag = {dMeans, dPrecision, dBias};
+
+    std::vector<int32_t> normalFull, normalDiag, anomalyFull, anomalyDiag;
+    for (int i = 0; i < 400; ++i)
+    {
+        const double a = gauss(rng);
+        const double b = rho * a + std::sqrt(1.0 - rho * rho) * gauss(rng);
+        const int8_t x[2] = {static_cast<int8_t>(std::round(sd * a)), static_cast<int8_t>(std::round(sd * b))};
+        normalFull.push_back(full.score(x));
+        normalDiag.push_back(diag.score(x));
+        // The anomaly: the second feature leaves the first by one standard
+        // deviation, up or down, and stays within its usual range.
+        const double c = rho * a + std::sqrt(1.0 - rho * rho) * gauss(rng) + ((i % 2) ? 1.0 : -1.0);
+        const int8_t y[2] = {static_cast<int8_t>(std::round(sd * a)), static_cast<int8_t>(std::round(sd * c))};
+        anomalyFull.push_back(full.score(y));
+        anomalyDiag.push_back(diag.score(y));
+    }
+    const double aucFull = auc(normalFull, anomalyFull);
+    const double aucDiag = auc(normalDiag, anomalyDiag);
+    BOOST_TEST_MESSAGE("broken correlation: AUC full " << aucFull << ", diagonal " << aucDiag);
+    BOOST_TEST(aucFull > 0.95);
+    BOOST_TEST(aucDiag < 0.75);
+}
+
+BOOST_AUTO_TEST_CASE(qanomaly_full_gaussian_integer_score_is_exact)
+{
+    // Against an exact integer reference of the documented formula, with
+    // large tables that reach the per-row cap and saturate at INT32_MAX.
+    std::mt19937 rng(10);
+    std::uniform_int_distribution<int> value(-128, 127);
+    std::uniform_int_distribution<int> entry(-32768, 32767);
+    std::uniform_int_distribution<int32_t> off(-(1 << 30), 1 << 30);
+    std::uniform_int_distribution<int> shiftValue(1, 63);
+    std::uniform_int_distribution<int32_t> biasValue(-100000, 100000);
+    const std::size_t N = 4;
+    const std::size_t P = N * (N + 1) / 2;
+    int16_t whitening[2 * P];
+    int32_t offset[2 * N];
+    uint8_t shift[2];
+    int32_t bias[2];
+    bool sawCap = false;
+    bool sawSaturation = false;
+    for (int trial = 0; trial < 2000; ++trial)
+    {
+        for (std::size_t i = 0; i < 2 * P; ++i)
+        {
+            whitening[i] = static_cast<int16_t>(entry(rng));
+        }
+        for (std::size_t i = 0; i < 2 * N; ++i)
+        {
+            offset[i] = (trial % 4 == 0) ? off(rng) : off(rng) % 100000;
+        }
+        shift[0] = static_cast<uint8_t>((trial % 3 == 0) ? 1 : shiftValue(rng));
+        shift[1] = static_cast<uint8_t>((trial % 3 == 0) ? 1 : shiftValue(rng));
+        bias[0] = biasValue(rng);
+        bias[1] = biasValue(rng);
+        const tinymind::QGaussianAnomaly<N, 2> model = {whitening, offset, shift, bias};
+        int8_t x[N];
+        for (std::size_t f = 0; f < N; ++f)
+        {
+            x[f] = static_cast<int8_t>(value(rng));
+        }
+        // Reference: z in int64, z^2 in uint64, the rounded shift in 128-bit
+        // free form (the sum stays below 2^63, so adding the half is safe).
+        int64_t want = INT64_MAX;
+        for (std::size_t k = 0; k < 2; ++k)
+        {
+            uint64_t q = 0;
+            std::size_t e = k * P;
+            for (std::size_t i = 0; i < N; ++i)
+            {
+                int64_t acc = 0;
+                for (std::size_t j = 0; j <= i; ++j)
+                {
+                    acc += static_cast<int64_t>(whitening[e++]) * x[j];
+                }
+                const int64_t z = acc - offset[k * N + i];
+                uint64_t t = static_cast<uint64_t>(z * z);
+                if (t > (static_cast<uint64_t>(1) << 54))
+                {
+                    t = static_cast<uint64_t>(1) << 54;
+                    sawCap = true;
+                }
+                q += t;
+            }
+            const unsigned sh = shift[k];
+            q = (q + (static_cast<uint64_t>(1) << (sh - 1))) >> sh;
+            want = std::min(want, static_cast<int64_t>(q) + bias[k]);
+        }
+        sawSaturation = sawSaturation || (want > INT32_MAX);
+        BOOST_TEST(model.score(x) == static_cast<int32_t>(std::min<int64_t>(want, INT32_MAX)));
+    }
+    BOOST_TEST(sawCap);
+    BOOST_TEST(sawSaturation);
+}
+
+BOOST_AUTO_TEST_CASE(qanomaly_full_gaussian_builder_edge_cases)
+{
+    // Features that sum to zero leave the covariance singular: the builder
+    // refuses it without regularization and accepts it with.
+    const double mean[3] = {0.0, 0.0, 0.0};
+    const double covariance[9] = {2.0, -1.0, -1.0, -1.0, 2.0, -1.0, -1.0, -1.0, 2.0};
+    const double one[1] = {1.0};
+    double workspace[3 * 4];
+    int16_t whitening[6];
+    int32_t offset[3];
+    uint8_t shift[1];
+    int32_t bias[1];
+    BOOST_TEST(!tinymind::buildQGaussianAnomaly(1, 3, mean, covariance, one, 1.0f, 0, 0.0, workspace, whitening,
+                                                offset, shift, bias));
+    BOOST_TEST(tinymind::buildQGaussianAnomaly(1, 3, mean, covariance, one, 1.0f, 0, 0.01, workspace, whitening,
+                                               offset, shift, bias));
+    // A variance far below an LSB needs a row scale under 2^4: refused.
+    const double tiny[1] = {1e-9};
+    BOOST_TEST(!tinymind::buildQGaussianAnomaly(1, 1, mean, tiny, one, 1.0f, 0, 0.0, workspace, whitening, offset,
+                                                shift, bias));
+    // One feature, variance 4 LSB^2: W = 1/2 stored as 2^14 at s = 15, and
+    // the score at the mean is the bias, ln(sqrt(2 pi) * 2) in Q8.
+    const double four[1] = {4.0};
+    BOOST_TEST(tinymind::buildQGaussianAnomaly(1, 1, mean, four, one, 1.0f, 0, 0.0, workspace, whitening, offset,
+                                               shift, bias));
+    BOOST_TEST(whitening[0] == 16384);
+    BOOST_TEST(static_cast<int>(shift[0]) == 23);
+    BOOST_TEST(bias[0] == static_cast<int32_t>(std::round(256.0 * std::log(std::sqrt(2.0 * 3.14159265358979323846) * 2.0))));
+    const tinymind::QGaussianAnomaly<1, 1> model = {whitening, offset, shift, bias};
+    const int8_t atMean[1] = {0};
+    const int8_t twoSigma[1] = {4};
+    BOOST_TEST(model.score(atMean) == bias[0]);
+    BOOST_TEST(model.score(twoSigma) == bias[0] + 512); // (4/2)^2 / 2 = 2 nats
+}
