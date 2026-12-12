@@ -231,9 +231,57 @@ def overlap_displacement(layer, elem: int, band_rows: Optional[int] = None) -> O
     return worst
 
 
+ROW_STREAM_OPS = ("Conv", "DepthwiseConv", "AveragePool", "MaxPool", "AvgPool2D")
+
+
+def row_stream_window_rows(layer) -> int:
+    """The most input rows one output row of a convolution or pool reads
+    (QRowBandRun<Layer, 1>::windowRows() in cpp/qrowband.hpp): the rows of
+    its input a row-streamed stage keeps."""
+    g = layer.geometry
+    h, kh, sh, pt = g["InputHeight"], g["KernelHeight"], g["StrideH"], g.get("PadTop", 0)
+    oh = (h + pt + g.get("PadBottom", 0) - kh) // sh + 1
+    return max(min(h, r * sh - pt + kh) - max(0, r * sh - pt) for r in range(oh))
+
+
+def row_stream_prefix(layers, excluded=frozenset()) -> int:
+    """How many leading layers may run as one row-streamed stage: a chain
+    from the model's input of convolutions, depthwise layers and pools, each
+    output read by the next layer only, ending before the last layer.
+    excluded: layers whose generated form QRowBandRun does not take (int4 or
+    palettized weights)."""
+    readers: dict = {}
+    for i, layer in enumerate(layers):
+        for j in layer.sources:
+            readers.setdefault(j, []).append(i)
+    n = 0
+    for i, layer in enumerate(layers[:-1]):
+        if layer.op_type not in ROW_STREAM_OPS or i in excluded or _is_general_conv(layer):
+            break
+        if list(layer.sources) != [i - 1] or (i > 0 and readers.get(i - 1) != [i]):
+            break
+        n = i + 1
+    return n
+
+
+def plan_row_stream(layers, sizes: dict, stage: int, elem: int = 1) -> tuple:
+    """The arena a row-streamed stage of the first `stage` layers needs:
+    (sizes, live_until) for plan_memory. Each output inside the stage lives
+    in a window of the rows its reader reads at once, for the whole stage
+    (the layers run interleaved, one row at a time); the stage's last output
+    exists in full."""
+    planned = dict(sizes)
+    live = {}
+    for j in range(stage - 1):
+        g = layers[j + 1].geometry
+        planned[j] = row_stream_window_rows(layers[j + 1]) * g["InputWidth"] * g["InputChannels"] * elem
+        live[j] = stage - 1
+    return planned, live
+
+
 def plan_memory(layers, sizes: dict, alignment: int = 4, in_place: bool = True,
                 skip: frozenset = frozenset(), last_scratch: int = 0, keep: frozenset = frozenset(),
-                overlap: Optional[dict] = None) -> MemoryPlan:
+                overlap: Optional[dict] = None, live_until: Optional[dict] = None) -> MemoryPlan:
     """Give every intermediate output an offset into one arena.
 
     A layer's output is live from the layer that writes it to the last layer
@@ -246,7 +294,9 @@ def plan_memory(layers, sizes: dict, alignment: int = 4, in_place: bool = True,
     of scratch for the last record, live during it only (a detection
     post-processing step's working memory, which may reuse dead activations).
     The outputs in keep stay live to the end of the model (a trainable
-    model's backward() reads them after forward() returns).
+    model's backward() reads them after forward() returns). live_until maps
+    an output to a layer it stays live to at least (the windows of a
+    row-streamed stage, live until the stage ends; see plan_row_stream).
 
     Placement is TFLite Micro's greedy-by-size: the largest buffer first,
     each at the lowest aligned offset that overlaps no buffer it is live
@@ -269,6 +319,9 @@ def plan_memory(layers, sizes: dict, alignment: int = 4, in_place: bool = True,
     for j in keep:
         if 0 <= j < n:
             last_use[j] = n - 1
+    for j, t in (live_until or {}).items():
+        if 0 <= j < n:
+            last_use[j] = max(last_use[j], t)
 
     owner: dict[int, PlannedBuffer] = {}
     buffers: list[PlannedBuffer] = []
@@ -1214,6 +1267,8 @@ class GeneratedModel:
     overlapped: list = field(default_factory=list)   # (layer, input, gap): outputs written over their input
     overlap: dict = field(default_factory=dict)   # layer -> bytes its output must start below its input
     banded: dict = field(default_factory=dict)    # layer -> rows per band (QBanded), overlap="all"
+    row_stream: int = 0   # layers 0 to row_stream - 1 run as one row-streamed stage (cpp/qrowband.hpp)
+    row_windows: dict = field(default_factory=dict)   # stage output -> rows its window keeps
 
 
 # ----------------------------------------------------------------------------
@@ -1429,6 +1484,54 @@ def _is_pointwise(layer) -> bool:
     g = layer.geometry
     return (g["KernelHeight"] == 1 and g["KernelWidth"] == 1 and g["StrideH"] == 1 and g["StrideW"] == 1
             and (g["PadTop"], g["PadBottom"], g["PadLeft"], g["PadRight"]) == (0, 0, 0, 0))
+
+
+def _row_stage(layers, stage: int, chunks, ptr, windows: dict, act: str) -> str:
+    """forward()'s code for a row-streamed stage of the first `stage`
+    layers (see emit_model_header's row_stream): a loop that runs, each
+    turn, the last layer of the stage whose next output row's input rows
+    exist. A layer runs only when the next one needs its row, so a window of
+    the rows its reader reads at once never drops a row still to be read
+    (QRowWindow in cpp/qrowband.hpp)."""
+    names = [ti.sanitize(layers[i].name) for i in range(stage)]
+    for i, nm in enumerate(names):
+        call = chunks[i].strip()
+        if not re.fullmatch(r"model_detail::" + re.escape(nm) + r"_layer\.forward\([^;]*\);", call):
+            raise ValueError(f"{layers[i].name}: a row-streamed stage runs only a layer's forward(), "
+                             f"not {call!r}")
+    ind = "            "
+    out = [f"        // Layers 0 to {stage - 1}: one row-streamed stage. Each layer's output rows\n"
+           "        // are computed as the next layer needs them, into a window of the rows\n"
+           f"        // that layer reads at once; only {names[-1]}'s output exists in full.\n"
+           "        {\n"]
+    for i, nm in enumerate(names):
+        out.append(f"{ind}typedef tinymind::QRowBandRun<model_detail::{nm}_type, 1> rows{i};\n")
+    for j in range(stage - 1):
+        out.append(f"{ind}static_assert(rows{j + 1}::windowRows() == {windows[j]}, \"{names[j]}: window rows\");\n")
+        out.append(f"{ind}tinymind::QRowWindow<{act}, rows{j}::OutputRowSize, {windows[j]}> window{j} = "
+                   f"{{{ptr(j)}, 0, 0}};\n")
+    out.append(f"{ind}std::size_t done[{stage}] = {{{', '.join('0' for _ in range(stage))}}};\n")
+    last = stage - 1
+    out.append(f"{ind}while (done[{last}] < rows{last}::Bands::Count)\n{ind}{{\n")
+    ind2 = ind + "    "
+    for i in range(last, -1, -1):
+        if i == 0:
+            src = f"input + rows0::Bands::start(done[0]) * rows0::InputRowSize"
+        else:
+            src = f"window{i - 1}.row(rows{i}::Bands::start(done[{i}]))"
+        dst = (f"window{i}.push()" if i < last
+               else f"{ptr(last)} + done[{last}] * rows{last}::BandRows * rows{last}::OutputRowSize")
+        if i == last:
+            head = f"if (done[{i - 1}] >= rows{i}::inputEnd(done[{i}]))"
+        elif i > 0:
+            head = f"else if (done[{i - 1}] >= rows{i}::inputEnd(done[{i}]))"
+        else:
+            head = "else"
+        out.append(f"{ind2}{head}\n{ind2}{{\n"
+                   f"{ind2}    rows{i}::run(model_detail::{names[i]}_layer, done[{i}], {src}, {dst});\n"
+                   f"{ind2}    ++done[{i}];\n{ind2}}}\n")
+    out.append(f"{ind}}}\n        }}\n")
+    return "".join(out)
 
 
 def _slide(stream, j: int, name: str) -> str:
@@ -2740,7 +2843,8 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
                       trainable: Optional[dict] = None, train_value_type: str = "float",
                       adapt: Optional[list] = None, adapt_pixel_step: int = 1,
                       overlap=True, overlap_band_rows: int = 1, lut_palettes: bool = True,
-                      uncertainty: bool = False, fomo: Optional[int] = None) -> GeneratedModel:
+                      uncertainty: bool = False, fomo: Optional[int] = None,
+                      row_stream=False) -> GeneratedModel:
     """Write model.hpp for parsed records whose constants weights_header
     (written by emit_weights_header with the same namespace) holds.
 
@@ -2803,6 +2907,19 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
     per-tensor convolution runs as its per-channel form (the same arithmetic,
     one requantizer per channel). adapt_pixel_step: the statistics read every
     adapt_pixel_step-th output pixel. Int8 activations and weights only.
+    row_stream: run the first layers as one row-streamed stage
+    (cpp/qrowband.hpp): each of their output rows is computed just before
+    the next layer needs it, from a window of the rows that layer reads, so
+    only the stage's last output exists in full and the large early
+    activations of a vision model never do. The stage is a chain from the
+    model's input of convolutions, depthwise layers and pools
+    (row_stream_prefix). True picks the stage length that gives the smallest
+    arena, or no stage when none is smaller; an integer N streams the first N
+    layers. A stage layer recomputes nothing, but each row repeats the
+    layer's per-row set-up, and the windows slide by copying rows, so it is
+    slower. forwardLayer(0) runs the whole stage, and the hooks see the
+    stage's inner outputs as nullptr. Int8 models without int4 convolutions,
+    streaming, weight blobs, training, adaptation or an SVDF.
     uncertainty: also write modelUncertainty(output, predicted), the
     output's uncertainty score from cpp/quncertainty.hpp (larger is less
     certain): the largest probability turned around when the model ends in
@@ -2960,10 +3077,38 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
                     banded[i] = overlap_band_rows
             if d is not None:
                 overlaps[i] = d
-    plan = plan_memory(layers, {j: v * elem for j, v in sizes.items()}, alignment=alignment, in_place=in_place,
-                       skip=frozenset(stream.history) if stream is not None else frozenset(),
-                       last_scratch=det_scratch, keep=train.keep if train is not None else frozenset(),
-                       overlap=overlaps)
+    def make_plan(stage: int):
+        planned, live = plan_row_stream(layers, {j: v * elem for j, v in sizes.items()}, stage, elem)
+        ov = {i: d for i, d in overlaps.items() if i >= stage}
+        return plan_memory(layers, planned, alignment=alignment, in_place=in_place,
+                           skip=frozenset(stream.history) if stream is not None else frozenset(),
+                           last_scratch=det_scratch, keep=train.keep if train is not None else frozenset(),
+                           overlap=ov, live_until=live), ov
+
+    if row_stream is not True and row_stream is not False and \
+            not (isinstance(row_stream, int) and row_stream >= 2):
+        raise ValueError(f"row_stream must be True, False or a layer count of at least 2, not {row_stream!r}")
+    stage = 0
+    plan, plan_overlaps = make_plan(0)
+    if row_stream is not False:
+        if wide or int4_conv or weights_blob or train is not None or adapted or stream is not None or stateful:
+            raise ValueError("row_stream covers int8 models without int4 convolutions, streaming, weights_blob, "
+                             "trainable, adapt or an SVDF")
+        limit = row_stream_prefix(layers, frozenset(palettes))
+        if row_stream is True:
+            for n_stage in range(2, limit + 1):
+                candidate = make_plan(n_stage)
+                if candidate[0].arena_size < plan.arena_size:
+                    stage, (plan, plan_overlaps) = n_stage, candidate
+        elif row_stream > limit:
+            raise ValueError(f"row_stream={row_stream}: only the first {limit} layers form a chain of "
+                             "convolutions, depthwise layers and pools that a stage can stream")
+        else:
+            stage = row_stream
+            plan, plan_overlaps = make_plan(stage)
+    overlaps = plan_overlaps
+    banded = {i: rows for i, rows in banded.items() if i >= stage}
+    row_windows = {j: row_stream_window_rows(layers[j + 1]) for j in range(stage - 1)}
     check_plan(plan, layers, overlaps)
     # The layers whose output shares bytes with their input: (layer, input,
     # bytes from the output's start to the input's).
@@ -3065,6 +3210,8 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
         includes.append("qoverlap.hpp")
     if banded:
         includes.append("qbanded.hpp")
+    if stage:
+        includes.append("qrowband.hpp")
 
     p: list[str] = []
     p.append(ti.copyright_block(f"{generator} (model code generation)"))
@@ -3155,6 +3302,10 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
     input_last = max(i for i, l in enumerate(layers) if -1 in l.sources)
     p.append(f"    constexpr std::size_t kModelInputLastReader = {input_last}; "
              "// the last layer that reads the input\n")
+    if stage:
+        p.append(f"    // Layers 0 to {stage - 1} run as one row-streamed stage (cpp/qrowband.hpp): their\n"
+                 "    // outputs before the last live in windows of a few rows.\n"
+                 f"    constexpr std::size_t kModelRowStreamLayers = {stage};\n")
     if stream is not None:
         p.append("    // Streaming: each step() takes one input frame; the time axis is "
                  f"{'H' if stream.time_axis == 'H' else 'W'} of the\n"
@@ -3655,6 +3806,13 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
     starts.append(len(body))
     chunks = ["".join(body[starts[i]:starts[i + 1]]) for i in range(len(layers))]
     outs = [ptr(i) for i in range(len(layers))]
+    out_sizes = [sizes[i] for i in range(len(layers))]
+    if stage:
+        chunks[0] = _row_stage(layers, stage, chunks, ptr, row_windows, act)
+        for i in range(1, stage):
+            chunks[i] = ""
+        for i in range(stage - 1):
+            outs[i], out_sizes[i] = f"static_cast<const {act}*>(nullptr)", 0
     if detection:
         outs[last] = f"static_cast<const {act}*>(nullptr)"     # the detections are no activation
     out_param = "ModelDetections& output" if detection else f"{act}* output"
@@ -3664,7 +3822,10 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
              "    // kModelLayerOutputZeroPoint[layer]), valid until a later layer reuses its\n"
              "    // bytes. Use it to time layers or to trace activations. ModelNoHook does\n"
              "    // nothing and compiles away."
-             + (" The detection step, the last layer, reports nullptr and 0.\n" if detection else "\n"))
+             + (" The detection step, the last layer, reports nullptr and 0.\n" if detection else "\n")
+             + (f"    // Layers 0 to {stage - 1} run as one row-streamed stage, inside layer 0's\n"
+                f"    // hooks; the outputs of layers 0 to {stage - 2} never exist in full, so they\n"
+                "    // report nullptr and 0.\n" if stage else ""))
     p.append("    struct ModelNoHook\n    {\n"
              "        void before(std::size_t) {}\n"
              f"        void after(std::size_t, const {act}*, std::size_t) {{}}\n"
@@ -3675,7 +3836,7 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
         for i in range(len(layers)):
             out.append(f"{indent}hook.before({i});\n")
             out.append(chunks[i])
-            out.append(f"{indent}hook.after({i}, {outs[i]}, {sizes[i]});\n")
+            out.append(f"{indent}hook.after({i}, {outs[i]}, {out_sizes[i]});\n")
         return "".join(out)
 
     unused_arena = plan.arena_size == 0
@@ -3716,7 +3877,9 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
                  "     * be left alone between the calls, and input must stay valid until\n"
                  "     * layer kModelInputLastReader has run. A layer index out of range does\n"
                  "     * nothing.\n"
-                 "     */\n")
+                 + (f"     * Layer 0 runs layers 0 to {stage - 1}, the row-streamed stage, and\n"
+                    f"     * layers 1 to {stage - 1} do nothing.\n" if stage else "")
+                 + "     */\n")
         p.append(f"    inline void forwardLayer(std::size_t layer, {pp}const {act}* input, {out_param}, "
                  f"{sp}{act}* arena)\n"
                  "    {\n        (void)input;\n        (void)output;\n        (void)arena;\n"
@@ -3807,6 +3970,11 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
             + re.escape(nm) + r"_type;",
             lambda m: f"typedef tinymind::QBanded<{m.group(1)}, {banded[i]}> {nm}_type;", text)
         assert count == 1, (nm, count)
+    for i in range(stage):
+        nm = ti.sanitize(layers[i].name)
+        if not re.search(r"typedef tinymind::Q(?:Conv2D|Conv2DPerChannel|DepthwiseConv2D|PointwiseConv2D|"
+                         r"PointwiseConv2DPerChannel|MaxPool2D|AvgPool2D)<[^;]*> " + re.escape(nm) + r"_type;", text):
+            raise ValueError(f"{layers[i].name}: its generated form is not one a row-streamed stage runs")
     with open(path, "w") as f:
         f.write(text)
     return GeneratedModel(plan=plan, sizes=sizes, input_size=in_size, train=train,
@@ -3816,7 +3984,7 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
                           palette_layers=palette_records, stream=stream, blob=blob,
                           stateful=bool(stateful), adapted=adapted,
                           overlapped=[(i, j, gap) for i, j, gap in overlapped], overlap=dict(overlaps),
-                          banded=dict(banded))
+                          banded=dict(banded), row_stream=stage, row_windows=row_windows)
 
 
 def import_onnx_model_with_code(model_path: str, weights_path: str, model_header_path: str,
@@ -3828,7 +3996,7 @@ def import_onnx_model_with_code(model_path: str, weights_path: str, model_header
                                 trainable: Optional[dict] = None, train_value_type: str = "float",
                                 adapt: Optional[list] = None, adapt_pixel_step: int = 1,
                                 overlap=True, overlap_band_rows: int = 1, uncertainty: bool = False,
-                                fomo: Optional[int] = None):
+                                fomo: Optional[int] = None, row_stream=False):
     """Parse an ONNX model and write both the weights header and model.hpp.
     Returns (layers, GeneratedModel). streaming: write step() instead of
     forward() (see plan_stream). weights_blob: model.hpp binds its trained
@@ -3842,5 +4010,6 @@ def import_onnx_model_with_code(model_path: str, weights_path: str, model_header
                                   weights_blob=weights_blob, trainable=trainable,
                                   train_value_type=train_value_type, adapt=adapt,
                                   adapt_pixel_step=adapt_pixel_step, overlap=overlap,
-                                  overlap_band_rows=overlap_band_rows, uncertainty=uncertainty, fomo=fomo)
+                                  overlap_band_rows=overlap_band_rows, uncertainty=uncertainty, fomo=fomo,
+                                  row_stream=row_stream)
     return layers, generated

@@ -206,7 +206,23 @@ my_model::forward(input, output, arena);   // int8 NHWC in, int8 out
     two-row bands, 14,400 bytes and 8.91M cycles. Int8 models without
     training or adaptation only. `overlap=False` (`--no-overlap` on the
     TFLite importer's command line) keeps every output apart from its
-    input. The header states
+    input. `row_stream=True` (`--row-stream` on the TFLite importer's
+    command line) runs the first layers as one row-streamed stage
+    (`cpp/qrowband.hpp`): each of their output rows is computed just before
+    the next layer needs it, from a window of the rows that layer reads at
+    once (`QRowWindow`), so only the stage's last output exists in full and
+    the large early activations of a vision model never do. The stage is a
+    chain from the model's input of convolutions, depthwise layers and
+    pools, each output read only by the next; the planner tries every length
+    and keeps the one with the smallest arena, or no stage when none is
+    smaller, and `row_stream=N` streams the first N layers. TFLM's
+    `person_detect` needs 17,664 bytes this way, with its first twelve
+    layers streamed, instead of 55,296. Nothing is recomputed, but each row
+    repeats its layer's per-row set-up and the windows slide by copying
+    rows, so the stage runs slower. `forwardLayer(0)` runs the whole stage
+    and the hooks report the stage's inner outputs as `nullptr`. Int8
+    models without int4 convolutions, streaming, weight blobs, training,
+    adaptation or an SVDF. The header states
     the arena size, the size with one buffer per output
     (`kModelUnsharedSize`), and the bytes live during the busiest layer, an
     overlapped pair counted at the least it can take (`kModelPeakLiveSize`),

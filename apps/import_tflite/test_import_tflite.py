@@ -282,6 +282,12 @@ def build_model(blob, workdir, tag, edit=None, **kwargs):
                                       **kwargs)
     src = os.path.join(workdir, f"{tag}_driver.cpp")
     driver = MODEL_DRIVER.replace("@HEADER@", os.path.basename(header)).replace("@NS@", tag)
+    if gen.row_stream:
+        # The outputs inside a row-streamed stage never exist in full.
+        check = f"out != nullptr && size == {tag}::kModelLayerOutputSize[layer]"
+        assert driver.count(check) == 1
+        driver = driver.replace(check, f"(layer + 1 < {tag}::kModelRowStreamLayers ? out == nullptr && size == 0 "
+                                       f": {check})")
     if gen.blob is not None:
         # Blob mode: bind the generated blob first, and pass its params.
         data = ", ".join(str(b) for b in gen.blob.data)
@@ -2191,8 +2197,16 @@ class TflmPersonDetect(unittest.TestCase):
             got = run_exe(exe, qs)
             exe_all, _, every = build_model(blob, d, "persondetectall", overlap="all")
             got_all = run_exe(exe_all, qs)
+            exe_rows, _, rows = build_model(blob, d, "persondetectrows", row_stream=True)
+            got_rows = run_exe(exe_rows, qs)
         self.assertEqual(int((got != want).sum()), 0)
         self.assertEqual(int((got_all != want).sum()), 0)
+        self.assertEqual(int((got_rows != want).sum()), 0)
+        # Its first twelve layers row-streamed: the 48x48 and 24x24
+        # activations live in windows of three rows or one.
+        self.assertEqual(rows.row_stream, 12)
+        self.assertEqual([rows.row_windows[j] for j in range(11)], [3, 1] * 5 + [3])
+        self.assertEqual(rows.plan.arena_size, 17664)
         self.assertEqual((layers[0].op_type, layers[0].geometry["NumFilters"]), ("Conv", 8))
         self.assertEqual(gen.plan.arena_size, 55296)
         # With its depthwise and pointwise layers allowed to overlap too.

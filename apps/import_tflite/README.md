@@ -82,6 +82,15 @@ layers (the keyword-spotting DS-CNN: 11,840 bytes instead of 16,000, 19%
 more cycles on the F411). `--no-overlap` (`overlap=False` from Python) keeps
 every output apart from its input; see the ONNX importer's README.
 
+`--row-stream` (`row_stream=True`) runs the first layers as one row-streamed
+stage (`cpp/qrowband.hpp`): each of their output rows is computed just
+before the next layer needs it, so their outputs live in windows of a few
+rows and only the stage's last output exists in full. The planner picks the
+stage length with the smallest arena; `--row-stream N` streams the first N
+layers. TFLM's `person_detect` needs 17,664 bytes with its first twelve
+layers streamed, instead of 55,296 (46,080 with `--overlap-all`); the stage
+runs slower. See the ONNX importer's README.
+
 A model with a float input and output (QUANTIZE first, DEQUANTIZE last) is
 imported from the int8 tensors behind them: quantize the input with
 `kModelInputScale` / `kModelInputZeroPoint` and read the output on
@@ -592,8 +601,9 @@ TFLite importer (`make test`):
     16x8 model. TFLM's `person_detect` (a MobileNet v1 over 96x96 grey
     images, whose first depthwise layer has depth multiplier 8 over one
     channel) is bit-exact with TFLM in a 55,296-byte arena (46,080 with
-    `--overlap-all`) when a TensorFlow Lite Micro tree is present
-    (`TINYMIND_TFLM_DIR`).
+    `--overlap-all`, 17,664 with `--row-stream`, which streams its first
+    twelve layers through windows of three rows and one) when a TensorFlow
+    Lite Micro tree is present (`TINYMIND_TFLM_DIR`).
   * Transposed convolutions (`Conv2DTranspose`: SAME 3x3 at stride 2 with a
     fused ReLU, VALID 2x2 at stride 2, VALID 3x3 at strides 1 and 2),
     bit-exact with TFLM in the `constexpr` and weight-blob builds. Shifting
