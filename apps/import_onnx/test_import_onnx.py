@@ -48,6 +48,7 @@ QSoftmaxFixedPoint1D.
 
 import copy
 import os
+import types
 import shutil
 import subprocess
 import sys
@@ -2365,7 +2366,7 @@ def refresh_crcs(data: bytes) -> bytes:
 
 
 def compile_model(layers, workdir, tag, in_place=True, extra=(), int4_dense=False, activation_bits=8,
-                  int4_conv=False, palette_bits=None, palette_per_channel=True, overlap=True):
+                  int4_conv=False, palette_bits=None, palette_per_channel=True, overlap=True, row_stream=False):
     """Generate weights.hpp + model.hpp and build a driver around forward().
     Built freestanding (FLOAT=0, STD=0): the generated model must not need
     the host-only builders."""
@@ -2375,7 +2376,8 @@ def compile_model(layers, workdir, tag, in_place=True, extra=(), int4_dense=Fals
     generated = cg.emit_model_header(model, tag, layers, os.path.basename(weights), in_place=in_place,
                                      int4_dense=int4_dense, activation_bits=activation_bits,
                                      int4_conv=int4_conv, palette_bits=palette_bits,
-                                     palette_per_channel=palette_per_channel, overlap=overlap)
+                                     palette_per_channel=palette_per_channel, overlap=overlap,
+                                     row_stream=row_stream)
     src = MODEL_DRIVER.replace("@HEADER@", os.path.basename(model)).replace("@NS@", tag)
     exe = _compile(src, workdir, f"{tag}_driver",
                    ["-DTINYMIND_ENABLE_QUANTIZATION=1", "-DTINYMIND_ENABLE_FLOAT=0", "-DTINYMIND_ENABLE_STD=0"]
@@ -2567,6 +2569,94 @@ class ModelCodegen(unittest.TestCase):
             with open(os.path.join(self.workdir, f"{tag}_model.hpp")) as f:
                 text = f.read()
             self.assertEqual(text.count("tinymind::QBanded<"), len(gen.banded))
+
+    def test_row_streamed_stage_matches_hand_wiring(self):
+        """row_stream: every stage length the chain allows (a convolution, a
+        max pool, depthwise and pointwise layers and two average pools, the
+        last global), and the one the planner picks, compute what the model
+        computes without a stage (and the hand-wired program), with the
+        stage's inner outputs in windows of the rows their readers read at
+        once."""
+        for fmt, per_channel, variant in (("QDQ", False, False), ("QOperator", True, True)):
+            tag = f"cg_rows_{fmt}_{int(per_channel)}"
+            torch.manual_seed(5)
+            path = export_and_quantize(ChainNet(False, variant), CHAIN_INPUT_SHAPE, self.workdir, fmt,
+                                       per_channel, tag)
+            layers = ti.parse_onnx_model(path)
+            kinds = [l.op_type for l in layers]
+            self.assertEqual(kinds, ["Conv", "MaxPool", "DepthwiseConv", "Conv", "AveragePool", "AveragePool",
+                                     "Dense"], fmt)
+            self.assertEqual(cg.row_stream_prefix(layers), 6)
+            hand = compile_graph_harness(layers, self.workdir, tag + "_hand")
+            qs = nhwc_inputs(CHAIN_INPUT_SHAPE, layers[0])
+            exes, gens = [], []
+            for n in range(2, 7):
+                exe, gen = compile_model(layers, self.workdir, f"{tag}_{n}", row_stream=n)
+                exes.append(exe)
+                gens.append(gen)
+                self.assertEqual(gen.row_stream, n)
+            auto_exe, auto = compile_model(layers, self.workdir, tag + "_auto", row_stream=True)
+            plain_exe, plain = compile_model(layers, self.workdir, tag + "_plain")
+            outs = run_exes([plain_exe, hand, auto_exe] + exes, qs)
+            if not variant:
+                # The hand-wired harness pools without padding.
+                np.testing.assert_array_equal(outs[0], outs[1], err_msg=fmt)
+            np.testing.assert_array_equal(outs[2], outs[0], err_msg=f"{fmt}: the planner's stage")
+            for n, got in zip(range(2, 7), outs[3:]):
+                np.testing.assert_array_equal(got, outs[0], err_msg=f"{fmt}: stage of {n} layers")
+            self.assertGreater(len(np.unique(outs[0])), 10, fmt)
+            # The convolution's 8x12x6 output lives in a window of the max
+            # pool's rows: 2 (3 with the variant's 3x3 pool).
+            self.assertEqual(gens[0].row_windows, {0: 3 if variant else 2})
+            # The depthwise layer reads 3 rows, the pointwise one 1, the 2x2
+            # average pool 2 and the global one all 2 of its input's rows.
+            self.assertEqual(gens[-1].row_windows, {0: 3 if variant else 2, 1: 3, 2: 1, 3: 2, 4: 2})
+            g = layers[1].geometry
+            window = gens[0].row_windows[0] * g["InputWidth"] * g["InputChannels"]
+            self.assertEqual(gens[0].plan.buffers[[0 in b.layers for b in gens[0].plan.buffers].index(True)].size,
+                             cg._align(window, 4))
+            # The planner streams only when that makes the arena smaller.
+            self.assertLessEqual(auto.plan.arena_size, plain.plan.arena_size)
+            best = min([plain.plan.arena_size] + [x.plan.arena_size for x in gens])
+            self.assertEqual(auto.plan.arena_size, best)
+            if auto.row_stream:
+                self.assertLess(auto.plan.arena_size, plain.plan.arena_size)
+            with open(os.path.join(self.workdir, f"{tag}_6_model.hpp")) as f:
+                text = f.read()
+            # Five windows, in forward() and again in forwardLayer(0).
+            self.assertEqual(text.count("tinymind::QRowWindow<"), 10)
+            self.assertIn("kModelRowStreamLayers = 6;", text)
+
+    def test_row_stream_refusals(self):
+        torch.manual_seed(5)
+        tag = "cg_rows_refused"
+        path = export_and_quantize(ChainNet(False), CHAIN_INPUT_SHAPE, self.workdir, "QDQ", False, tag)
+        layers = ti.parse_onnx_model(path)
+        model = os.path.join(self.workdir, f"{tag}_model.hpp")
+        with self.assertRaisesRegex(ValueError, "only the first 6 layers"):
+            cg.emit_model_header(model, tag, layers, "w.hpp", row_stream=7)
+        with self.assertRaisesRegex(ValueError, "layer count of at least 2"):
+            cg.emit_model_header(model, tag, layers, "w.hpp", row_stream=1)
+        with self.assertRaisesRegex(ValueError, "row_stream covers int8 models"):
+            cg.emit_model_header(model, tag, layers, "w.hpp", row_stream=True, weights_blob=True)
+        # A branch ends the chain: ResNetish's first output feeds an Add too.
+        torch.manual_seed(1)
+        path = export_and_quantize(ResNetish(True), GRAPH_INPUT_SHAPE, self.workdir, "QDQ", True, tag + "_res")
+        res = ti.parse_onnx_model(path)
+        n = cg.row_stream_prefix(res)
+        self.assertLess(n, len(res) - 1)
+        self.assertTrue(n == len(res) - 1 or any(n - 1 in l.sources for l in res[n + 1:]) or
+                        res[n].op_type not in cg.ROW_STREAM_OPS or list(res[n].sources) != [n - 1])
+
+    def test_row_stream_window_rows(self):
+        def layer(h, kh, sh, pt, pb):
+            return types.SimpleNamespace(op_type="Conv", geometry={
+                "InputHeight": h, "KernelHeight": kh, "StrideH": sh, "PadTop": pt, "PadBottom": pb})
+        self.assertEqual(cg.row_stream_window_rows(layer(48, 3, 1, 1, 1)), 3)
+        self.assertEqual(cg.row_stream_window_rows(layer(48, 1, 1, 0, 0)), 1)
+        self.assertEqual(cg.row_stream_window_rows(layer(48, 3, 2, 0, 1)), 3)
+        self.assertEqual(cg.row_stream_window_rows(layer(2, 5, 1, 2, 2)), 2)   # the kernel overhangs the input
+        self.assertEqual(cg.row_stream_window_rows(layer(10, 2, 3, 0, 0)), 2)  # stride past the kernel
 
     def test_lut_activations_match_onnx_runtime(self):
         for fmt in ("QDQ", "QOperator"):

@@ -62,6 +62,11 @@
  *   Rows::run(layer, b, in, out)
  *                             in: input row Bands::start(b); out: output row
  *                             b * BandRows
+ *   Rows::windowRows()        the most input rows a band reads
+ *
+ * QRowWindow<T, RowSize, Capacity> keeps the last Capacity rows of a tensor
+ * in a caller's buffer, for a stage that streams it: push() makes room for
+ * the next row, row(r) finds row r.
  */
 
 namespace tinymind
@@ -361,6 +366,66 @@ namespace tinymind
         static void run(const Layer& layer, std::size_t b, const InputType* input, OutputType* output)
         {
             detail::RowBandStep<Layer, Bands, 0>::run(layer, b, input, output);
+        }
+
+        /** One past the last input row band b reads. */
+        static constexpr std::size_t inputEnd(std::size_t b)
+        {
+            return Bands::start(b) + Bands::rows(b);
+        }
+
+        /** The most input rows any band reads: a window of its input this tall suffices. */
+        static constexpr std::size_t windowRows()
+        {
+            return maxRows(0, 0);
+        }
+
+    private:
+        static constexpr std::size_t maxRows(std::size_t b, std::size_t most)
+        {
+            return (b == Bands::Count) ? most
+                                       : maxRows(b + 1, (Bands::rows(b) > most) ? Bands::rows(b) : most);
+        }
+    };
+
+    /**
+     * A window of a tensor's rows in caller memory: rows [first, first + held)
+     * of the tensor, at most Capacity of them, in order from data. A stage
+     * that produces each row of the tensor just before a reader's band needs
+     * it, and reads bands in order, never needs a row the window has dropped
+     * if Capacity is the reader's QRowBandRun::windowRows(). Initialize it as
+     * {buffer, 0, 0}; the buffer holds RowSize * Capacity values.
+     */
+    template<typename T, std::size_t RowSize, std::size_t Capacity>
+    struct QRowWindow
+    {
+        static_assert(Capacity > 0, "A window holds at least one row.");
+
+        static constexpr std::size_t Size = RowSize * Capacity;
+
+        T* data;
+        std::size_t first;
+        std::size_t held;
+
+        /** Room for row first + held, dropping the oldest row if the window is full. */
+        T* push()
+        {
+            if (held == Capacity)
+            {
+                for (std::size_t i = 0; i < RowSize * (Capacity - 1); ++i)
+                {
+                    data[i] = data[i + RowSize];
+                }
+                ++first;
+                --held;
+            }
+            return data + RowSize * held++;
+        }
+
+        /** Row r of the tensor, first <= r < first + held. */
+        const T* row(std::size_t r) const
+        {
+            return data + RowSize * (r - first);
         }
     };
 

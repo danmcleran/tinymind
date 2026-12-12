@@ -135,45 +135,6 @@ namespace qrowband_test
         return differ;
     }
 
-    // A window of a tensor's rows: rows [first, first + held) of the tensor,
-    // at most Capacity of them, in order.
-    template<std::size_t RowSize, std::size_t Capacity>
-    struct Window
-    {
-        int8_t data[RowSize * Capacity];
-        std::size_t first;
-        std::size_t held;
-
-        Window() : first(0), held(0)
-        {
-        }
-
-        int8_t* next()
-        {
-            if (held == Capacity)
-            {
-                std::memmove(data, data + RowSize, RowSize * (Capacity - 1));
-                ++first;
-                --held;
-            }
-            return data + RowSize * held++;
-        }
-
-        void dropBelow(std::size_t row)
-        {
-            while (first < row && held > 0)
-            {
-                std::memmove(data, data + RowSize, RowSize * (held - 1));
-                ++first;
-                --held;
-            }
-        }
-
-        const int8_t* row(std::size_t r) const
-        {
-            return data + RowSize * (r - first);
-        }
-    };
 } // namespace qrowband_test
 
 BOOST_AUTO_TEST_CASE(test_qrowband_every_band_matches_its_layer)
@@ -237,41 +198,45 @@ BOOST_AUTO_TEST_CASE(test_qrowband_streamed_chain_matches_the_chain)
     f3.layer.forward(c.data(), want.data());
 
     // Windows: L1 reads 3 rows of L0's output, L2 one of L1's, L3 3 of L2's.
-    Window<R0::OutputRowSize, 3> w0;
-    Window<R1::OutputRowSize, 1> w1;
-    Window<R2::OutputRowSize, 3> w2;
+    const std::size_t rows1 = R1::windowRows();
+    const std::size_t rows2 = R2::windowRows();
+    const std::size_t rows3 = R3::windowRows();
+    BOOST_TEST(rows1 == 3u);
+    BOOST_TEST(rows2 == 1u);
+    BOOST_TEST(rows3 == 3u);
+    int8_t buffer0[R0::OutputRowSize * 3];
+    int8_t buffer1[R1::OutputRowSize * 1];
+    int8_t buffer2[R2::OutputRowSize * 3];
+    ::tinymind::QRowWindow<int8_t, R0::OutputRowSize, 3> w0 = {buffer0, 0, 0};
+    ::tinymind::QRowWindow<int8_t, R1::OutputRowSize, 1> w1 = {buffer1, 0, 0};
+    ::tinymind::QRowWindow<int8_t, R2::OutputRowSize, 3> w2 = {buffer2, 0, 0};
     std::vector<int8_t> got(L3::OutputSize, 0);
     std::size_t done[4] = {0, 0, 0, 0};
-    // Pull: L3's next row needs rows of L2, which need rows of L1, and so on.
+    // Pull: run the deepest layer whose next band's input rows exist; each
+    // layer runs only when the next one needs its row, so a window of
+    // windowRows() rows never drops a row still to be read.
     while (done[3] < R3::Bands::Count)
     {
-        const std::size_t need2 = R3::Bands::start(done[3]) + R3::Bands::rows(done[3]);
-        if (done[2] < need2)
+        if (done[2] >= R3::inputEnd(done[3]))
         {
-            const std::size_t need1 = R2::Bands::start(done[2]) + R2::Bands::rows(done[2]);
-            if (done[1] < need1)
-            {
-                const std::size_t need0 = R1::Bands::start(done[1]) + R1::Bands::rows(done[1]);
-                if (done[0] < need0)
-                {
-                    R0::run(f0.layer, done[0], input.data() + R0::Bands::start(done[0]) * R0::InputRowSize,
-                            w0.next());
-                    ++done[0];
-                    continue;
-                }
-                w0.dropBelow(R1::Bands::start(done[1]));
-                R1::run(f1.layer, done[1], w0.row(R1::Bands::start(done[1])), w1.next());
-                ++done[1];
-                continue;
-            }
-            w1.dropBelow(R2::Bands::start(done[2]));
-            R2::run(f2.layer, done[2], w1.row(R2::Bands::start(done[2])), w2.next());
-            ++done[2];
-            continue;
+            R3::run(f3.layer, done[3], w2.row(R3::Bands::start(done[3])), got.data() + done[3] * R3::OutputRowSize);
+            ++done[3];
         }
-        w2.dropBelow(R3::Bands::start(done[3]));
-        R3::run(f3.layer, done[3], w2.row(R3::Bands::start(done[3])), got.data() + done[3] * R3::OutputRowSize);
-        ++done[3];
+        else if (done[1] >= R2::inputEnd(done[2]))
+        {
+            R2::run(f2.layer, done[2], w1.row(R2::Bands::start(done[2])), w2.push());
+            ++done[2];
+        }
+        else if (done[0] >= R1::inputEnd(done[1]))
+        {
+            R1::run(f1.layer, done[1], w0.row(R1::Bands::start(done[1])), w1.push());
+            ++done[1];
+        }
+        else
+        {
+            R0::run(f0.layer, done[0], input.data() + R0::Bands::start(done[0]) * R0::InputRowSize, w0.push());
+            ++done[0];
+        }
     }
     std::size_t differ = 0;
     for (std::size_t i = 0; i < want.size(); ++i)
@@ -281,6 +246,6 @@ BOOST_AUTO_TEST_CASE(test_qrowband_streamed_chain_matches_the_chain)
     BOOST_TEST(differ == 0u);
     // The windows hold 3 + 1 + 3 rows against the 30 rows of the three
     // intermediate tensors.
-    BOOST_TEST(sizeof(w0.data) + sizeof(w1.data) + sizeof(w2.data) ==
+    BOOST_TEST(sizeof(buffer0) + sizeof(buffer1) + sizeof(buffer2) ==
                3 * R0::OutputRowSize + R1::OutputRowSize + 3 * R2::OutputRowSize);
 }

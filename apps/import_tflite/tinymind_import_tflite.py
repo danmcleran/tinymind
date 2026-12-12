@@ -1971,7 +1971,7 @@ def import_tflite_model_with_code(model_path: str, weights_path: str, model_head
                                   train_value_type: str = "float", adapt: Optional[list] = None,
                                   adapt_pixel_step: int = 1, overlap=True, overlap_band_rows: int = 1,
                                   lut_palettes: bool = True, uncertainty: bool = False,
-                                  fomo: Optional[int] = None):
+                                  fomo: Optional[int] = None, row_stream=False):
     """Parse a .tflite model and write weights.hpp and model.hpp. Returns
     (layers, GeneratedModel). int4_dense / int4_conv requantize those layers'
     weights to packed int4 as for an ONNX model (the result then no longer
@@ -1995,7 +1995,10 @@ def import_tflite_model_with_code(model_path: str, weights_path: str, model_head
     emit_model_header). uncertainty: also write modelUncertainty(), the
     output's uncertainty score (cpp/quncertainty.hpp). fomo: the output is a
     per-cell class map; also write ModelFomoDecoder (cpp/qfomo.hpp) keeping
-    at most fomo detections."""
+    at most fomo detections. row_stream: run the first layers as one
+    row-streamed stage, whose activations never exist in full (True picks
+    the stage that gives the smallest arena; see the code generator's
+    emit_model_header and cpp/qrowband.hpp)."""
     layers = import_tflite_model(model_path, weights_path, namespace)
     # A 16x8 model's records carry their int16 grids; generate them as such.
     bits = 16 if layers[0].activation_bits == 16 else 8
@@ -2008,7 +2011,7 @@ def import_tflite_model_with_code(model_path: str, weights_path: str, model_head
                                      trainable=trainable, train_value_type=train_value_type,
                                      adapt=adapt, adapt_pixel_step=adapt_pixel_step, overlap=overlap,
                                      overlap_band_rows=overlap_band_rows, lut_palettes=lut_palettes,
-                                     uncertainty=uncertainty, fomo=fomo)
+                                     uncertainty=uncertainty, fomo=fomo, row_stream=row_stream)
     return layers, generated
 
 
@@ -2060,6 +2063,10 @@ def main(argv=None) -> int:
                          "bands of rows (smaller arena, slower layers; see cpp/qbanded.hpp)")
     ap.add_argument("--overlap-band-rows", type=int, default=1, metavar="N",
                     help="with --overlap-all, output rows per band (default: 1)")
+    ap.add_argument("--row-stream", nargs="?", const="auto", default=None, metavar="N",
+                    help="run the first layers as one row-streamed stage (cpp/qrowband.hpp), whose activations "
+                         "live in windows of a few rows: smaller arena, slower layers. Without N, the stage "
+                         "that gives the smallest arena; with N, the first N layers")
     ap.add_argument("--uncertainty", action="store_true",
                     help="also write modelUncertainty(output, predicted), the output's uncertainty score "
                          "(cpp/quncertainty.hpp): the largest probability turned around after a softmax, "
@@ -2093,7 +2100,9 @@ def main(argv=None) -> int:
         train_value_type=args.train_value_type, adapt=adapt, adapt_pixel_step=args.adapt_pixel_step,
         overlap=False if args.no_overlap else ("all" if args.overlap_all else True),
         overlap_band_rows=args.overlap_band_rows, lut_palettes=not args.decode_luts,
-        uncertainty=args.uncertainty, fomo=args.fomo)
+        uncertainty=args.uncertainty, fomo=args.fomo,
+        row_stream=(False if args.row_stream is None
+                    else (True if args.row_stream == "auto" else int(args.row_stream))))
     if gen.blob is not None:
         blob = cg.weights_blob(layers, args.palette_bits, palette_per_channel, model_version=args.model_version)
         with open(os.path.join(args.out_dir, args.blob), "wb") as f:
@@ -2108,6 +2117,9 @@ def main(argv=None) -> int:
     if gen.train is not None:
         print(f"trainable: backward() from layer {gen.train.logits} down to layer {gen.train.first}, "
               f"{gen.train.delta_size} delta values of scratch")
+    if gen.row_stream:
+        print(f"row-streamed stage: layers 0 to {gen.row_stream - 1}, windows of "
+              f"{[gen.row_windows[j] for j in sorted(gen.row_windows)]} rows")
     if gen.stream is not None:
         print(f"streaming: one {gen.input_size}-value frame per step(), window {gen.stream.frames[-1]} frames, "
               f"state {gen.stream.state_size} B, output valid from frame {gen.stream.receptive_frames}")
