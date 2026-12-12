@@ -107,6 +107,7 @@
 #include "qfft1d.hpp"
 #include "qmel.hpp"
 #include "qanomaly.hpp"
+#include "qrowband.hpp"
 #include "quncertainty.hpp"
 #include "qmicrofrontend.hpp"
 #include "qfomo.hpp"
@@ -888,6 +889,12 @@ bool exerciseQuantPipeline()
     static const int32_t fg_bias[1] = {0};
     const tinymind::QGaussianAnomaly<4, 1> fg = {fg_whitening, fg_offset, fg_shift, fg_bias};
     const int32_t fg_score = fg.score(km_a);
+    // One band of output rows of a 2x2 max pool, from the two input rows it
+    // reads (qrowband.hpp, the building block of row-streamed execution).
+    typedef tinymind::QMaxPool2D<int8_t, 4, 2, 1, 2, 2> RbPool;
+    static const int8_t rb_rows[4] = {3, -7, 12, 5};
+    int8_t rb_out[1] = {0};
+    tinymind::QRowBandRun<RbPool, 1>::run(RbPool(), 1, rb_rows, rb_out);
 
     // Uncertainty gate: a conformal threshold from three clean scores, a
     // tracked quantile and the abstention gate.
@@ -1413,7 +1420,7 @@ bool exerciseQuantPipeline()
         && valueIsLive(fft_re[0]) && valueIsLive(fft_mag[0])
         && valueIsLive(rfft_re[0]) && valueIsLive(rfft_mag[0])
         && valueIsLive(mel_out[0]) && valueIsLive(mfcc_out[0])
-        && valueIsLive(km_score) && valueIsLive(dg_score) && valueIsLive(fg_score)
+        && valueIsLive(km_score) && valueIsLive(dg_score) && valueIsLive(fg_score) && valueIsLive(rb_out[0])
         && ug_score == 240u && ug_class == 0u && ug_prob_score == 2767u && ug_threshold == 240u
         && ug_quantile.threshold() == 240u && ug_abstained && ug_gate.rateQ16 == 4096u
         && ut_first == 6u && ut_class == 1u && ut_s.disagreement == 15077u && ut_s.drift == 24702u
