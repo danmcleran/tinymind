@@ -1,0 +1,11 @@
+img=features board=h753 level=O3 dsp=0 compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
+size   13064	      4	   3304	  16372	   3ff4	build/h753/O3_layers/features.elf
+# begin bench
+work=logmel_256x32 med=27028 min=26994 max=27089 stack=256 match=1 
+work=mfcc_32x13 med=1854 min=1853 max=1856 stack=160 match=1 
+work=kmeans_score_32x8 med=1771 min=1759 max=1777 stack=160 match=1 
+work=gaussian_score_32x4 med=894 min=878 max=901 stack=160 match=1 
+work=full_gaussian_score_32x1 med=2417 min=2417 max=2420 stack=160 match=1 
+work=kmeans_learn_32x8 med=4129 min=4083 max=4302 stack=160 match=1 
+stack_baseline=160 static_ram=3304 
+# end bench

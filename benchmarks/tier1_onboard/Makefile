@@ -11,6 +11,7 @@
 #   make IMG=int8                build build/<BOARD>/<LEVEL>/<IMG>.elf
 #   make IMG=int8 run            flash + capture -> results/raw_<IMG>_<BOARD>_<LEVEL>.txt
 #   make BOARD=l031 LEVEL=O2 IMG=features run
+#   make BOARD=h753 DSP=1 all-run   Cortex-M7 NUCLEO-H753ZI, every image
 #   make all-run                 every image on the selected board and level
 #
 # `run` fails unless every workload reproduces the host's output hashes.
@@ -32,8 +33,13 @@ else ifeq ($(BOARD),l031)
   BOARD_SRC  = $(FC)/board/board_l031k6.cpp
   LDSCRIPT   = $(FC)/board/stm32l031k6.ld
   OCD_TARGET = target/stm32l0.cfg
+else ifeq ($(BOARD),h753)
+  CPU        = -mcpu=cortex-m7 -mthumb -mfloat-abi=hard -mfpu=fpv5-d16
+  BOARD_SRC  = $(FC)/board/board_h753zi.cpp
+  LDSCRIPT   = $(FC)/board/stm32h753zi.ld
+  OCD_TARGET = target/stm32h7x_dual_bank.cfg
 else
-  $(error BOARD must be f411 or l031)
+  $(error BOARD must be f411, l031 or h753)
 endif
 
 ifeq ($(IMG),int8)
@@ -60,15 +66,15 @@ else ifeq ($(IMG),features)
 else ifeq ($(IMG),detect)
   WORK = WORK_DETECT
   # SSD MobileNet's 1,917 anchors x 91 scores (174 KB per input, 49 KB of
-  # scratch) fit only the F411.
-  ifeq ($(BOARD),f411)
+  # scratch) fit only the F411 and the H753.
+  ifneq ($(filter $(BOARD),f411 h753),)
     WORK += -DDETECT_SSD
   endif
 else ifeq ($(IMG),speech)
   # examples/tflite_micro_speech_int8: 16.6 KB of weights and a second of
   # audio do not fit the L031K6.
-  ifneq ($(BOARD),f411)
-    $(error IMG=speech needs the F411 (BOARD=f411))
+  ifeq ($(BOARD),l031)
+    $(error IMG=speech needs the F411 or the H753)
   endif
   WORK = WORK_SPEECH
   SPEECH_AUDIO = build/speech_audio.h
@@ -93,13 +99,13 @@ else
   $(error IMG must be int8, int4, palette, blob, mnv3, 16x8, tta, features, detect, speech or train)
 endif
 
-# DSP=1 (F411 only) turns on the Arm DSP backend (SMLAD dot products),
+# DSP=1 (F411 and H753) turns on the Arm DSP backend (SMLAD dot products),
 # which the library leaves off by default; its own build directory and
 # results file keep the two builds apart.
 DSP ?= 0
 ifeq ($(DSP),1)
-  ifneq ($(BOARD),f411)
-    $(error DSP=1 needs the Cortex-M4 (BOARD=f411); the Cortex-M0+ has no DSP extension)
+  ifeq ($(BOARD),l031)
+    $(error DSP=1 needs the Cortex-M4 or M7 (BOARD=f411 or h753); the Cortex-M0+ has no DSP extension)
   endif
   DSP_DEFS = -DTINYMIND_ENABLE_SIMD_ARM_DSP=1
   SUFFIX   = _dsp
@@ -110,23 +116,16 @@ endif
 
 # LAYERS=1 also times each layer of the digits models on its own. The extra
 # copies of the layers do not fit the L031K6's flash, so it defaults on for
-# the F411 only.
+# the F411 and the H753 only.
 # The blob image's layers are built from ModelParams inside forward(), so it
 # has no layer objects to time one by one.
-ifeq ($(BOARD)$(IMG),f411blob)
+BIG_BOARD = $(filter $(BOARD),f411 h753)
+ifeq ($(BIG_BOARD),)
   LAYERS ?= 0
-else ifeq ($(BOARD)$(IMG),f411mnv3)
+else ifneq ($(filter $(IMG),blob mnv3 detect tta speech),)
   LAYERS ?= 0
-else ifeq ($(BOARD)$(IMG),f411detect)
-  LAYERS ?= 0
-else ifeq ($(BOARD)$(IMG),f411tta)
-  LAYERS ?= 0
-else ifeq ($(BOARD)$(IMG),f411speech)
-  LAYERS ?= 0
-else ifeq ($(BOARD),f411)
-  LAYERS ?= 1
 else
-  LAYERS ?= 0
+  LAYERS ?= 1
 endif
 ifeq ($(LAYERS),1)
   DSP_DEFS += -DTIME_LAYERS
@@ -136,11 +135,13 @@ endif
 RAW := results/raw_$(IMG)_$(BOARD)_$(LEVEL)$(SUFFIX)$(TRAIN_SUFFIX).txt
 B   := build/$(BOARD)/$(LEVEL)$(SUFFIX)$(TRAIN_SUFFIX)
 
-# Probe serials (STLINK_f411 / STLINK_l031) live in the untracked local.mk
+# Probe serials (STLINK_f411 / STLINK_l031 / STLINK_h753) live in the untracked local.mk
 # next door; STLINK=<serial> on the command line overrides it.
 -include $(FC)/local.mk
 STLINK ?= $(STLINK_$(BOARD))
-PORT   ?= $(firstword $(wildcard /dev/serial/by-id/usb-STMicroelectronics_*_STLink_$(STLINK)-if02))
+# ST-LINK/V2-1 ports are named ..._STLink_<serial>, the H753's STLINK-V3 ..._STLINK-V3_<serial>.
+PORT   ?= $(firstword $(wildcard /dev/serial/by-id/usb-STMicroelectronics_*_STLink_$(STLINK)-if02 \
+                                 /dev/serial/by-id/usb-STMicroelectronics_STLINK-V3_$(STLINK)-if02))
 
 CXX      = arm-none-eabi-g++
 HOST_CXX ?= g++

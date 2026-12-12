@@ -6,6 +6,7 @@
 #   make                         build build/<BOARD>/<LEVEL>/<IMG>.elf
 #   make run                     flash + capture -> results/raw_<BOARD>_<LEVEL>.txt
 #   make BOARD=l031 LEVEL=O2 run Cortex-M0+ NUCLEO-L031K6, -O2
+#   make BOARD=h753 run          Cortex-M7 NUCLEO-H753ZI
 #   make TW=ram run              twiddle tables in RAM instead of flash
 #                                (results/raw_<BOARD>_<LEVEL>_twram.txt)
 #   make IMG=fft1d run           -> results/raw_fft1d_<BOARD>_<LEVEL>.txt
@@ -32,8 +33,14 @@ else ifeq ($(BOARD),l031)
   OCD_TARGET = target/stm32l0.cfg
   # Three 1024-entry int16 buffers would take 6 KB of the L031's 8 KB.
   MAXN       = 512
+else ifeq ($(BOARD),h753)
+  CPU        = -mcpu=cortex-m7 -mthumb -mfloat-abi=hard -mfpu=fpv5-d16
+  BOARD_SRC  = $(FC)/board/board_h753zi.cpp
+  LDSCRIPT   = $(FC)/board/stm32h753zi.ld
+  OCD_TARGET = target/stm32h7x_dual_bank.cfg
+  MAXN       = 1024
 else
-  $(error BOARD must be f411 or l031)
+  $(error BOARD must be f411, l031 or h753)
 endif
 
 ifeq ($(TW),ram)
@@ -59,11 +66,13 @@ endif
 
 B   := build/$(BOARD)/$(LEVEL)$(SUFFIX)
 
-# Probe serials (STLINK_f411 / STLINK_l031) live in the untracked local.mk
+# Probe serials (STLINK_f411 / STLINK_l031 / STLINK_h753) live in the untracked local.mk
 # next door; STLINK=<serial> on the command line overrides it.
 -include $(FC)/local.mk
 STLINK ?= $(STLINK_$(BOARD))
-PORT   ?= $(firstword $(wildcard /dev/serial/by-id/usb-STMicroelectronics_*_STLink_$(STLINK)-if02))
+# ST-LINK/V2-1 ports are named ..._STLink_<serial>, the H753's STLINK-V3 ..._STLINK-V3_<serial>.
+PORT   ?= $(firstword $(wildcard /dev/serial/by-id/usb-STMicroelectronics_*_STLink_$(STLINK)-if02 \
+                                 /dev/serial/by-id/usb-STMicroelectronics_STLINK-V3_$(STLINK)-if02))
 
 CXX      = arm-none-eabi-g++
 HOST_CXX ?= g++

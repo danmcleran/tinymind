@@ -1,0 +1,14 @@
+img=16x8 board=h753 level=O2 dsp=0 compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
+size   18232	      0	   5192	  23424	   5b80	build/h753/O2_layers/16x8.elf
+# begin bench
+work=digits_16x8 med=265686 min=265686 max=265700 stack=1056 match=1 
+layer=c1_conv med=36439 
+layer=c2_conv med=176740 
+layer=add med=11961 
+layer=maxpool med=1403 
+layer=dw_conv med=10464 
+layer=pw_conv med=17643 
+layer=fc med=11060 
+layers_match=1 
+stack_baseline=272 static_ram=5192 
+# end bench

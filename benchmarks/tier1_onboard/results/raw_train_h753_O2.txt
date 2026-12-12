@@ -1,0 +1,23 @@
+img=train board=h753 level=O2 dsp=0 compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
+size   39756	      0	  22340	  62096	   f290	build/h753/O2/train.elf
+# begin bench
+work=train_head_forward med=234294 min=234268 max=234339 stack=748 match=1 
+work=train_head_backward med=144140 min=142387 max=144883 stack=748 match=1 
+trainable=2600 deltas=40 arena=2048 
+work=train_bias_forward med=234321 min=234277 max=234361 stack=764 match=1 
+work=train_bias_backward med=65311 min=64099 max=66616 stack=764 match=1 
+trainable=136 deltas=1536 arena=2048 
+work=train_bias_head_forward med=234455 min=234385 max=234519 stack=764 match=1 
+work=train_bias_head_backward med=208310 min=197023 max=209361 stack=764 match=1 
+trainable=2696 deltas=1536 arena=2048 
+work=train_sparse_forward med=234436 min=234375 max=234502 stack=764 match=1 
+work=train_sparse_backward med=217514 min=205603 max=218731 stack=764 match=1 
+trainable=2824 deltas=1536 arena=2048 
+work=train_last_two_forward med=234268 min=234256 max=234308 stack=764 match=1 
+work=train_last_two_backward med=207991 min=191065 max=217133 stack=764 match=1 
+trainable=2792 deltas=1064 arena=2048 
+work=train_all_bias_head_forward med=234520 min=234395 max=234605 stack=764 match=1 
+work=train_all_bias_head_backward med=313542 min=302747 max=320672 stack=764 match=1 
+trainable=2760 deltas=6144 arena=2048 
+stack_baseline=296 static_ram=22340 
+# end bench

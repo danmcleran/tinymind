@@ -1,0 +1,7 @@
+board=h753 level=O2 compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
+# begin bench
+type=Q8.8
+N=64 fft1d_min=11789 fft1d_med=11960 fft1d_max=12060 fft1d_match=1 
+N=128 fft1d_min=26852 fft1d_med=27032 fft1d_max=27569 fft1d_match=1 
+N=256 fft1d_min=60434 fft1d_med=60791 fft1d_max=61008 fft1d_match=1 
+# end bench

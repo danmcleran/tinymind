@@ -6,7 +6,7 @@ nav_order: 14
 
 # On-Target Benchmarks: tinymind vs TFLM vs emlearn
 
-tinymind, TensorFlow Lite for Microcontrollers (TFLM, now LiteRT for Microcontrollers) and emlearn were run on the same microcontrollers: a Cortex-M4F (NUCLEO-F411RE) and a [Cortex-M0+](#cortex-m0-nucleo-l031k6) (NUCLEO-L031K6). Every framework executed the same models, and the int8 frameworks used the same int8 weights. Everything was measured on the board; nothing was simulated.
+tinymind, TensorFlow Lite for Microcontrollers (TFLM, now LiteRT for Microcontrollers) and emlearn were run on the same microcontrollers: a Cortex-M4F (NUCLEO-F411RE) and a [Cortex-M0+](#cortex-m0-nucleo-l031k6) (NUCLEO-L031K6), and later a [Cortex-M7](#cortex-m7-nucleo-h753zi) (NUCLEO-H753ZI). Every framework executed the same models, and the int8 frameworks used the same int8 weights. Everything was measured on the board; nothing was simulated.
 
 {: .note }
 Every table re-measured 2026-11-12 on both boards, at tinymind `6a8b522` with [#275](https://github.com/danmcleran/tinymind/pull/275) (which changes only Cortex-M0+ code), with the code in [`benchmarks/framework_comparison_f411`](https://github.com/danmcleran/tinymind/tree/master/benchmarks/framework_comparison_f411). These are numbers from two boards, one compiler and five models. They describe this setup, not every workload. Updated after [#192](https://github.com/danmcleran/tinymind/pull/192), [#195](https://github.com/danmcleran/tinymind/pull/195), [#198](https://github.com/danmcleran/tinymind/pull/198), [#199](https://github.com/danmcleran/tinymind/pull/199), [#202](https://github.com/danmcleran/tinymind/pull/202), [#204](https://github.com/danmcleran/tinymind/pull/204), [#208](https://github.com/danmcleran/tinymind/pull/208), [#210](https://github.com/danmcleran/tinymind/pull/210) and [#211](https://github.com/danmcleran/tinymind/pull/211), nine tinymind fixes this benchmark prompted (see [what changed](#what-changed-since-the-first-run)), after [#229](https://github.com/danmcleran/tinymind/pull/229) and [#273](https://github.com/danmcleran/tinymind/pull/273), which the MLPerf Tiny models prompted, and after [#275](https://github.com/danmcleran/tinymind/pull/275), a Cortex-M0+ fix this refresh prompted.
@@ -256,20 +256,20 @@ A tree walk's length depends on the input, so the spread between fastest and slo
 
 ## Newer workloads: int4, 16x8, log-mel and anomaly scores
 
-[`benchmarks/tier1_onboard`](https://github.com/danmcleran/tinymind/tree/master/benchmarks/tier1_onboard) times what [#295](https://github.com/danmcleran/tinymind/pull/295) to [#300](https://github.com/danmcleran/tinymind/pull/300) added (with the later 16x8 and int4 speed-ups), tinymind against itself, on the same two boards at `-O3`. Every output matched the host's bit for bit. Cycles per call:
+[`benchmarks/tier1_onboard`](https://github.com/danmcleran/tinymind/tree/master/benchmarks/tier1_onboard) times what [#295](https://github.com/danmcleran/tinymind/pull/295) to [#300](https://github.com/danmcleran/tinymind/pull/300) added (with the later 16x8 and int4 speed-ups), tinymind against itself, on the same three boards at `-O3`. Every output matched the host's bit for bit. Cycles per call:
 
-| | NUCLEO-F411RE, scalar | NUCLEO-F411RE, Arm DSP | NUCLEO-L031K6 |
-|---|---:|---:|---:|
-| Digits CNN ([`onnx_digits_int8`]({{ site.baseurl }}/examples/onnx_digits_int8)), int8 | 477,010 | 166,055 | 755,739 |
-| Same, every weight layer on packed int4 weights | 454,288 | 172,028 | 778,803 |
-| Same, every weight layer on 3-bit palettized weights | 482,218 | 183,503 | 823,192 |
-| Same int8 model, every trained value bound from a weight blob | 478,564 | 176,577 | 818,154 |
-| Same, int16 activations (16x8) | 452,807 | 202,690 | 853,668 |
-| Log-mel frame, 256 samples, 32 bands | 46,878 | 46,878 | 185,172 |
-| k-means anomaly score, 32 features x 8 clusters | 3,569 | 3,569 | 23,571 |
-| k-means learning step | 5,461 | 5,461 | 30,700 |
+| | NUCLEO-F411RE, scalar | NUCLEO-F411RE, Arm DSP | NUCLEO-L031K6 | NUCLEO-H753ZI, scalar | NUCLEO-H753ZI, Arm DSP |
+|---|---:|---:|---:|---:|---:|
+| Digits CNN ([`onnx_digits_int8`]({{ site.baseurl }}/examples/onnx_digits_int8)), int8 | 477,010 | 166,055 | 755,739 | 244,187 | 101,201 |
+| Same, every weight layer on packed int4 weights | 454,288 | 172,028 | 778,803 | 216,030 | 105,748 |
+| Same, every weight layer on 3-bit palettized weights | 482,218 | 183,503 | 823,192 | 237,409 | 116,480 |
+| Same int8 model, every trained value bound from a weight blob | 478,564 | 176,577 | 818,154 | 224,284 | 106,888 |
+| Same, int16 activations (16x8) | 452,807 | 202,690 | 853,668 | 216,105 | 108,384 |
+| Log-mel frame, 256 samples, 32 bands | 46,878 | 46,878 | 185,172 | 27,028 | 27,028 |
+| k-means anomaly score, 32 features x 8 clusters | 3,569 | 3,569 | 23,571 | 1,771 | 1,771 |
+| k-means learning step | 5,461 | 5,461 | 30,700 | 4,129 | 4,129 |
 
-int4 halves the weights; it is 3.6% slower than int8 with the DSP backend, whose int8 dense layer now runs a four-row SMLAD kernel, 3.1% slower on the Cortex-M0+ and 4.8% faster on the Cortex-M4 with scalar kernels; its convolutions unpack their weights onto the stack, which costs 672 to 704 bytes of stack. 3-bit palettized weights take the same bytes as int4 with no retraining; decoding them costs 1.1% with scalar kernels, 10.5% with the DSP backend and 8.9% on the Cortex-M0+, almost all of it in the dense layer. Binding the int8 model from a 4,316-byte weight blob, for updates without a rebuild, takes 0.7 ms on the Cortex-M4 and 3.4 ms on the Cortex-M0+, and the bound model runs 0.5% to 8.3% slower than the `constexpr` one, measured against an int8 image built the same way (476,031, 165,476 and 755,739 cycles). 16x8 is 5% faster than scalar int8 on the Cortex-M4, 13% slower on the Cortex-M0+, and 22% slower than int8 with the DSP backend, where both use SMLAD but each 16x8 load carries half as many activations. A log-mel frame plus a k-means score takes 6.5 ms on the Cortex-M0+ at 32 MHz, 8% of an 80 ms frame at 3.2 kHz. Per-layer cycles, `-O2` figures and stack use are in the [bench README](https://github.com/danmcleran/tinymind/tree/master/benchmarks/tier1_onboard).
+int4 halves the weights; it is 3.6% slower than int8 with the DSP backend, whose int8 dense layer now runs a four-row SMLAD kernel, 3.1% slower on the Cortex-M0+ and 4.8% faster on the Cortex-M4 with scalar kernels; its convolutions unpack their weights onto the stack, which costs 672 to 704 bytes of stack. 3-bit palettized weights take the same bytes as int4 with no retraining; decoding them costs 1.1% with scalar kernels, 10.5% with the DSP backend and 8.9% on the Cortex-M0+, almost all of it in the dense layer. Binding the int8 model from a 4,316-byte weight blob, for updates without a rebuild, takes 0.7 ms on the Cortex-M4 and 3.4 ms on the Cortex-M0+, and the bound model runs 0.5% to 8.3% slower than the `constexpr` one, measured against an int8 image built the same way (476,031, 165,476 and 755,739 cycles). 16x8 is 5% faster than scalar int8 on the Cortex-M4, 13% slower on the Cortex-M0+, and 22% slower than int8 with the DSP backend, where both use SMLAD but each 16x8 load carries half as many activations. A log-mel frame plus a k-means score takes 6.5 ms on the Cortex-M0+ at 32 MHz, 8% of an 80 ms frame at 3.2 kHz. The Cortex-M7 takes 1.6 to 2.1 times fewer cycles than the Cortex-M4 on the digits models, at four times the clock, and 1.3 to 2.0 times fewer on the audio and anomaly workloads. The DSP backend gains less on it (2.4 times for int8, against 2.9 on the Cortex-M4) because the dual-issue core runs the scalar kernels faster, and 16x8 costs only 7% more than int8 with SMLAD. The blob-bound model's scalar figure is below int8's only because the two images place their code differently. Per-layer cycles, `-O2` figures and stack use are in the [bench README](https://github.com/danmcleran/tinymind/tree/master/benchmarks/tier1_onboard).
 
 ## tinymind under Clang
 

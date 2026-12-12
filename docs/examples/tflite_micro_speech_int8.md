@@ -31,6 +31,7 @@ TensorFlow Lite for Microcontrollers' `micro_speech` example runs on tinymind fr
 - **Bit-exact:** all 7,840 features and 16 scores of the recordings, and the 404 scores of the 101 stream windows, equal TFLite Micro's.
 - **Between words:** the window holding the second of noise that follows "yes" puts "yes" first at 0.41, and the windows that add the quiet start of "no" reach 0.55. TFLite Micro scores them the same; the same noise through a fresh front end scores silence at 0.97. A product would average the scores over several windows and apply a threshold, as TFLite Micro's keyword spotting demos do.
 - **On the Cortex-M4 (NUCLEO-F411RE, 100 MHz, `-O3`):** the front end takes 1.3 ms per frame, 6.5% of the 20 ms between frames; the model takes 15.4 ms per second of features with scalar kernels and 9.8 ms with the Arm DSP backend. The board checks its features and scores against TFLite Micro's. See [`benchmarks/tier1_onboard`](https://github.com/danmcleran/tinymind/tree/master/benchmarks/tier1_onboard).
+- **On the Cortex-M7 (NUCLEO-H753ZI, 400 MHz, `-O3`):** the front end takes 0.21 ms per frame and the model 1.77 ms per second of features with scalar kernels and 1.35 ms with SMLAD, so scoring every frame takes 7.8% of the CPU.
 
 ![micro_speech features and stream scores]({{ site.baseurl }}/assets/plots/tflite_micro_speech_int8.png)
 

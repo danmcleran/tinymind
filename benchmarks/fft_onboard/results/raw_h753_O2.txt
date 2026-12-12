@@ -1,0 +1,9 @@
+board=h753 level=O2 compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
+# begin bench
+twiddles=flash
+N=64 load_med=299 qfft_min=5454 qfft_med=5454 qfft_max=5466 qrfft_min=2680 qrfft_med=2680 qrfft_max=2692 qfft_match=1 qrfft_match=1 
+N=128 load_med=587 qfft_min=11926 qfft_med=11926 qfft_max=11938 qrfft_min=5831 qrfft_med=5831 qrfft_max=5859 qfft_match=1 qrfft_match=1 
+N=256 load_med=1173 qfft_min=26053 qfft_med=26053 qfft_max=26066 qrfft_min=12724 qrfft_med=12724 qrfft_max=12744 qfft_match=1 qrfft_match=1 
+N=512 load_med=2324 qfft_min=56706 qfft_med=56708 qfft_max=56709 qrfft_min=27727 qrfft_med=27727 qrfft_max=27742 qfft_match=1 qrfft_match=1 
+N=1024 load_med=4628 qfft_min=123260 qfft_med=123260 qfft_max=123264 qrfft_min=60477 qrfft_med=60477 qrfft_max=60513 qfft_match=1 qrfft_match=1 
+# end bench
