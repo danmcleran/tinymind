@@ -110,6 +110,7 @@ jobs:
         uses: ./tinymind/.github/actions/apt-install
         with:
           packages: qemu-system-arm
+          no-install-recommends: "true"
       - name: Build for qemu_cortex_m3
         run: |
           # ZEPHYR_TOOLCHAIN_VARIANT is set explicitly: with the runner's

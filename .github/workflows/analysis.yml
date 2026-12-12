@@ -499,7 +499,8 @@ jobs:
         if: needs.changes.outputs.code == 'true'
         uses: ./.github/actions/apt-install
         with:
-          packages: gcc-arm-none-eabi clang qemu-system-arm
+          packages: gcc-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib clang qemu-system-arm
+          no-install-recommends: "true"
       - name: Run the SMLAD bit-exactness sweep under QEMU
         if: needs.changes.outputs.code == 'true'
         run: make -C unit_test/embedded arm_dsp_qemu
@@ -523,7 +524,8 @@ jobs:
         if: needs.changes.outputs.code == 'true'
         uses: ./.github/actions/apt-install
         with:
-          packages: gcc-arm-none-eabi clang qemu-system-arm
+          packages: gcc-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib clang qemu-system-arm
+          no-install-recommends: "true"
       - name: Run the Helium sweeps under QEMU
         if: needs.changes.outputs.code == 'true'
         run: make -C unit_test/embedded helium_qemu
