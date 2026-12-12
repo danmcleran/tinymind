@@ -53,6 +53,9 @@
 #  include "mlperf_sww_tflite_int8.h"
 #  define MODEL_BLOB mlperf_sww_int8_tflite
 #  define MODEL_MLPERF
+#elif defined(MODEL_PERSON)
+#  include "person_tflite_int8.h"
+#  define MODEL_BLOB person_int8_tflite
 #elif defined(DTYPE_F32)
 #  include "kws_tflite_f32.h"
 #  define MODEL_BLOB kws_f32_tflite
@@ -124,7 +127,7 @@ uint32_t gArenaMin = 0;
 #endif
 #if defined(MODEL_MLP)
 using Resolver = tflite::MicroMutableOpResolver<1>;
-#elif defined(MODEL_MLPERF_SWW)
+#elif defined(MODEL_MLPERF_SWW) || defined(MODEL_PERSON)
 using Resolver = tflite::MicroMutableOpResolver<5>;
 #elif defined(MODEL_MLPERF)
 using Resolver = tflite::MicroMutableOpResolver<6>;
@@ -155,7 +158,16 @@ int be_setup(void)
 {
     const tflite::Model* model = tflite::GetModel(MODEL_BLOB);
     Resolver* resolver = new (gResolverMem) Resolver();
+#if defined(MODEL_PERSON)
+    // Exactly the graph's operators: it has no fully connected layer.
+    resolver->AddConv2D();
+    resolver->AddDepthwiseConv2D();
+    resolver->AddAveragePool2D();
+    resolver->AddReshape();
+    resolver->AddSoftmax();
+#else
     resolver->AddFullyConnected();
+#endif
 #if defined(MODEL_KWS)
     resolver->AddConv2D();
     resolver->AddMaxPool2D();

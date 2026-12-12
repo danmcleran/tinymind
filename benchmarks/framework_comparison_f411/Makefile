@@ -35,6 +35,14 @@
 #   make SUITE=mlperf LEVEL=O3 run   -> results/raw_mlperf_<LEVEL>.txt
 # gen/mlperf/ is derived from Apache-2.0 MLCommons models and is not committed.
 #
+# SUITE=person (F411 only) runs TFLite Micro's person detection model (from
+# the TFLM tree `make deps` checks out) with tinymind's three arena plans
+# (default, overlap=all, row-streamed) and with TFLM:
+#   make person-models        generate gen/person/ (venv)
+#   make host-check-person    every tinymind plan reproduces the expected hash
+#   make SUITE=person LEVEL=O3 run   -> results/raw_person_<LEVEL>.txt
+# gen/person/ is derived from an Apache-2.0 TensorFlow model and is not committed.
+#
 # LEVEL applies to every framework at once: tinymind and emlearn translation
 # units get -O2/-O3; TFLM links libs built with its default release flags
 # (O2: kernels -O2, core -Os) or with every level forced to -O3 (O3).
@@ -97,8 +105,14 @@ ifeq ($(SUITE),mlperf)
   endif
   B   := build/mlperf/$(LEVEL)
   RAW  = results/raw_mlperf_$(LEVEL).txt
+else ifeq ($(SUITE),person)
+  ifneq ($(BOARD),f411)
+    $(error SUITE=person runs on the F411 only: the model needs more than the L031's 32 KB of flash)
+  endif
+  B   := build/person/$(LEVEL)
+  RAW  = results/raw_person_$(LEVEL).txt
 else ifneq ($(SUITE),default)
-  $(error SUITE must be default or mlperf)
+  $(error SUITE must be default, mlperf or person)
 endif
 
 TOOLCHAIN ?= gcc
@@ -138,7 +152,7 @@ SIZE = arm-none-eabi-size
 COMMON = $(CPU) $(OPT) -g -ffunction-sections -fdata-sections -Wall -Wextra -Werror
 CXXFLAGS = $(COMMON) -std=c++17 -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit
 CFLAGS   = $(COMMON) -std=c99
-INC  = -Iboard -Ifw $(DATA_INC) -Igen/out -Igen/mlperf $(BOARD_DEFS)
+INC  = -Iboard -Ifw $(DATA_INC) -Igen/out -Igen/mlperf -Igen/person $(BOARD_DEFS)
 LD   = -Lboard -T $(LDSCRIPT) -nostartfiles --specs=nano.specs --specs=nosys.specs -Wl,--gc-sections
 HARNESS = $(BOARD_SRC) fw/harness.cpp
 
@@ -157,6 +171,11 @@ IMAGES = baseline \
 PROF_IMAGES = tm_mlperf_kws_prof tm_mlperf_kws_dsp_prof tflm_cmsis_mlperf_kws_int8_prof \
   tm_mlperf_ic_prof tm_mlperf_ic_dsp_prof tflm_cmsis_mlperf_ic_int8_prof \
   tm_mlperf_sww_dsp_prof tm_mlperf_sww_stream_dsp_prof tflm_cmsis_mlperf_sww_int8_prof
+else ifeq ($(SUITE),person)
+IMAGES = baseline \
+  tm_person tm_person_dsp tm_person_all tm_person_all_dsp tm_person_rows tm_person_rows_dsp \
+  tflm_cmsis_person_int8 tflm_ref_person_int8
+PROF_IMAGES = tm_person_dsp_prof tm_person_rows_dsp_prof tflm_cmsis_person_int8_prof
 else ifeq ($(BOARD),f411)
 IMAGES = baseline \
   tm_mlp tm_mlp_dsp tm_kws tm_kws_dsp \
@@ -194,6 +213,8 @@ ARENA_tflm_cmsis_mlperf_ic_int8  = 55008
 ARENA_tflm_ref_mlperf_ic_int8    = 54352
 ARENA_tflm_cmsis_mlperf_sww_int8 = 16608
 ARENA_tflm_ref_mlperf_sww_int8   = 15280
+ARENA_tflm_cmsis_person_int8 = 82320
+ARENA_tflm_ref_person_int8   = 82304
 
 ifeq ($(TOOLCHAIN),clang)
   IMAGES      := $(filter tm_%,$(IMAGES))
@@ -233,6 +254,10 @@ ifeq ($(SUITE),mlperf)
     $(foreach f,weights.hpp model.hpp stream.hpp tflite_int8.h data.h,gen/mlperf/mlperf_sww_$(f))
   TM_HDRS += $(MLPERF_GEN)
 endif
+ifeq ($(SUITE),person)
+  PERSON_GEN = $(foreach f,weights.hpp model.hpp all.hpp rows.hpp tflite_int8.h data.h,gen/person/person_$(f))
+  TM_HDRS += $(PERSON_GEN)
+endif
 SOURCES_OF = $(filter %.c %.cpp,$(1))
 
 # $(1)=image $(2)=extra defines
@@ -266,9 +291,26 @@ $(eval $(call tm_sww_rule,tm_mlperf_sww_stream_dsp,-DSTREAM $(DSP)))
 $(eval $(call tm_sww_rule,tm_mlperf_sww_dsp_prof,$(DSP) -DPROFILE))
 $(eval $(call tm_sww_rule,tm_mlperf_sww_stream_dsp_prof,-DSTREAM $(DSP) -DPROFILE))
 
-# The MLPerf headers are generated, not committed: say how to get them.
+# TFLite Micro's person detection model, under the three arena plans
+# gen/make_person.py writes; fw/be_tinymind_person.cpp.
+define tm_person_rule
+$(B)/$(1).elf: fw/be_tinymind_person.cpp $$(HARNESS) $$(TM_HDRS) | $$(B) $$(DATA_DEPS)
+	$$(TM_CXX) $$(CXXFLAGS) $$(INC) $$(TM_INC) -DMODEL_PERSON $(2) -o $$@ $$(call SOURCES_OF,$$^) $$(LD)
+endef
+$(eval $(call tm_person_rule,tm_person,))
+$(eval $(call tm_person_rule,tm_person_dsp,$(DSP)))
+$(eval $(call tm_person_rule,tm_person_all,-DVARIANT_ALL))
+$(eval $(call tm_person_rule,tm_person_all_dsp,-DVARIANT_ALL $(DSP)))
+$(eval $(call tm_person_rule,tm_person_rows,-DVARIANT_ROWS))
+$(eval $(call tm_person_rule,tm_person_rows_dsp,-DVARIANT_ROWS $(DSP)))
+$(eval $(call tm_person_rule,tm_person_dsp_prof,$(DSP) -DPROFILE))
+$(eval $(call tm_person_rule,tm_person_rows_dsp_prof,-DVARIANT_ROWS $(DSP) -DPROFILE))
+
+# The MLPerf and person headers are generated, not committed: say how to get them.
 gen/mlperf/%:
 	@echo "gen/mlperf/$* is missing: run 'make mlperf-models' first"; exit 1
+gen/person/%:
+	@echo "gen/person/$* is missing: run 'make person-models' first"; exit 1
 
 # $(1)=image $(2)=lib $(3)=defines $(4)=kernels tag $(5)=extra prerequisites (not linked)
 # Images also depend on this Makefile: it holds each image's ARENA_ size and flags,
@@ -293,6 +335,8 @@ $(eval $(call tflm_rule,tflm_cmsis_mlperf_sww_int8,$(TFLM_CMSIS),-DMODEL_MLPERF_
 $(eval $(call tflm_rule,tflm_ref_mlperf_sww_int8,$(TFLM_REF),-DMODEL_MLPERF_SWW,+ref,$(MLPERF_GEN)))
 $(eval $(call tflm_rule,tflm_cmsis_mlperf_ic_int8,$(TFLM_CMSIS),-DMODEL_MLPERF_IC,+cmsis,$(MLPERF_GEN)))
 $(eval $(call tflm_rule,tflm_ref_mlperf_ic_int8,$(TFLM_REF),-DMODEL_MLPERF_IC,+ref,$(MLPERF_GEN)))
+$(eval $(call tflm_rule,tflm_cmsis_person_int8,$(TFLM_CMSIS),-DMODEL_PERSON,+cmsis,$(PERSON_GEN)))
+$(eval $(call tflm_rule,tflm_ref_person_int8,$(TFLM_REF),-DMODEL_PERSON,+ref,$(PERSON_GEN)))
 
 # $(1)=image $(2)=extra defines
 define tm_rf_rule
@@ -377,6 +421,9 @@ ifeq ($(SUITE),mlperf)
 PROBES = tflm_cmsis_mlperf_kws_int8 tflm_ref_mlperf_kws_int8 tflm_cmsis_mlperf_ic_int8 tflm_ref_mlperf_ic_int8 \
   tflm_cmsis_mlperf_sww_int8 tflm_ref_mlperf_sww_int8
 PROBE_ARENA = 98304
+else ifeq ($(SUITE),person)
+PROBES = tflm_cmsis_person_int8 tflm_ref_person_int8
+PROBE_ARENA = 110592
 else
 PROBES = tflm_cmsis_mlp_int8 tflm_ref_mlp_int8 tflm_cmsis_mlp_f32 tflm_cmsis_kws_int8 tflm_ref_kws_int8 tflm_cmsis_kws_f32
 PROBE_ARENA = 32768
@@ -472,6 +519,15 @@ models:
 mlperf-models:
 	$(PY) -I gen/make_mlperf.py
 
+person-models:
+	TFLM=$(abspath $(TFLM)) $(PY) -I gen/make_person.py
+
+host-check-person: $(foreach f,model.hpp all.hpp rows.hpp data.h,gen/person/person_$(f))
+	@mkdir -p build
+	g++ -std=c++17 -O2 -Wall -Wextra -Werror -DTINYMIND_ENABLE_QUANTIZATION=1 -Ifw -Igen/person \
+	    -I$(TM)/cpp -I$(TM)/cpp/include -I$(TM)/include host/tm_check_person.cpp -o build/tm_check_person
+	./build/tm_check_person
+
 host-check-mlperf: $(foreach m,kws ic,gen/mlperf/mlperf_$(m)_tinymind.hpp gen/mlperf/mlperf_$(m)_data.h) gen/mlperf/mlperf_sww_stream.hpp
 	@mkdir -p build
 	g++ -std=c++17 -O2 -Wall -Wextra -Werror -DTINYMIND_ENABLE_QUANTIZATION=1 -Ifw -Igen/mlperf \
@@ -499,4 +555,4 @@ tflm-libs:
 clean:
 	rm -rf build
 
-.PHONY: all run run1 probe fit stlink stlink-check clean host-check host-check-mlperf host-bench host-bench-tflm models mlperf-models deps tflm-libs
+.PHONY: all run run1 probe fit stlink stlink-check clean host-check host-check-mlperf host-check-person host-bench host-bench-tflm models mlperf-models person-models deps tflm-libs

@@ -20,7 +20,7 @@
 * SOFTWARE.
 */
 
-// Maps MODEL_MLP / MODEL_KWS / MODEL_MLPERF_KWS / MODEL_MLPERF_IC / MODEL_MLPERF_SWW to generic
+// Maps MODEL_MLP / MODEL_KWS / MODEL_MLPERF_KWS / MODEL_MLPERF_IC / MODEL_MLPERF_SWW / MODEL_PERSON to generic
 // names used by the backends.
 #pragma once
 
@@ -77,6 +77,15 @@
 #  define TM_HASH   TM_MLPERF_SWW_HASH
 #  define X_I8      mlperf_sww_test_x_i8
 #  define MODEL_TAG "mlperf_sww"
+#elif defined(MODEL_PERSON)
+#  include "person_data.h"
+#  define N_TEST    PERSON_N_TEST
+#  define N_IN      PERSON_N_IN
+#  define N_OUT     PERSON_N_OUT
+#  define LABELS    nullptr
+#  define TM_HASH   TM_PERSON_HASH
+#  define X_I8      person_test_x_i8
+#  define MODEL_TAG "person"
 #else
-#  error "define MODEL_MLP, MODEL_KWS, MODEL_MLPERF_KWS, MODEL_MLPERF_IC or MODEL_MLPERF_SWW"
+#  error "define MODEL_MLP, MODEL_KWS, MODEL_MLPERF_KWS, MODEL_MLPERF_IC, MODEL_MLPERF_SWW or MODEL_PERSON"
 #endif

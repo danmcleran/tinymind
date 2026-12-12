@@ -89,7 +89,10 @@ rows and only the stage's last output exists in full. The planner picks the
 stage length with the smallest arena; `--row-stream N` streams the first N
 layers. TFLM's `person_detect` needs 17,664 bytes with its first twelve
 layers streamed, instead of 55,296 (46,080 with `--overlap-all`); the stage
-runs slower. See the ONNX importer's README.
+runs slower: on the F411 with SMLAD the whole model takes 13.9% more cycles
+at -O3 and 5.8% more at -O2, still fewer than TFLM with CMSIS-NN
+(`benchmarks/framework_comparison_f411`, `SUITE=person`). See the ONNX
+importer's README.
 
 A model with a float input and output (QUANTIZE first, DEQUANTIZE last) is
 imported from the int8 tensors behind them: quantize the input with

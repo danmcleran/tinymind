@@ -219,7 +219,10 @@ my_model::forward(input, output, arena);   // int8 NHWC in, int8 out
     `person_detect` needs 17,664 bytes this way, with its first twelve
     layers streamed, instead of 55,296. Nothing is recomputed, but each row
     repeats its layer's per-row set-up and the windows slide by copying
-    rows, so the stage runs slower. `forwardLayer(0)` runs the whole stage
+    rows, so the stage runs slower: person_detect takes 13.9% more cycles
+    on the F411 at -O3 (5.8% at -O2), in 28,048 bytes of RAM against
+    TFLM's 83,908 (`benchmarks/framework_comparison_f411`, `SUITE=person`).
+    `forwardLayer(0)` runs the whole stage
     and the hooks report the stage's inner outputs as `nullptr`. Int8
     models without int4 convolutions, streaming, weight blobs, training,
     adaptation or an SVDF. The header states
