@@ -28,6 +28,24 @@ inputs:
     description: Seconds to allow for a single apt-get update.
     required: false
     default: "120"
+  no-install-recommends:
+    description: >
+      "true" installs only the packages' dependencies, not what they merely
+      recommend. qemu-system-arm recommends its GUI, audio and display
+      modules: on a bare 26.04 image the SMLAD and Helium jobs' install comes
+      to 351 packages and 904 MB with them, and to 112 packages and 725 MB
+      without (the Arm C and C++ libraries named explicitly), so a slow or
+      lagging mirror has far fewer packages to fail on. On 2026-12-09 a
+      fallback mirror's index listed amd64v3 gstreamer and libsndfile
+      packages its pool did not have yet, and the SMLAD job failed on those
+      four 404s; none of them is installed without the recommendations. A
+      job that sets this must name any recommended package it does need,
+      such as gcc-arm-none-eabi's C and C++ libraries
+      (libnewlib-arm-none-eabi, libstdc++-arm-none-eabi-newlib). Off by
+      default: clang's sanitizer runtimes and clang-tidy's helpers arrive as
+      recommendations.
+    required: false
+    default: "false"
   install-timeout:
     description: >
       Seconds to allow for a single apt-get install. The default is generous
@@ -48,6 +66,27 @@ runs:
         max="${{ inputs.attempts }}"
         update_timeout="${{ inputs.update-timeout }}"
         install_timeout="${{ inputs.install-timeout }}"
+        install_opts=""
+        if [ "${{ inputs.no-install-recommends }}" = "true" ]; then
+          install_opts="--no-install-recommends"
+        fi
+
+        # What apt was reading when an attempt failed. On 2026-12-09 and -10
+        # two jobs on runner image 20261207.23.1 updated from
+        # packages.microsoft.com alone, with no Ubuntu index at all, so every
+        # package was "Unable to locate"; the logs could not say why, and the
+        # mirror fallbacks below rewrite a source apt was not using.
+        show_sources() {
+          echo "::group::apt-install: apt sources after attempt $1"
+          for f in /etc/apt/apt-mirrors.txt /etc/apt/sources.list /etc/apt/sources.list.d/*; do
+            [ -f "$f" ] || continue
+            echo "--- $f"
+            sudo grep -vE '^[[:space:]]*(#|$)' "$f" || true
+          done
+          echo "--- apt-cache policy (origins)"
+          apt-cache policy | grep -E '^ *[0-9]+ ' || true
+          echo "::endgroup::"
+        }
 
         # Bound apt's own network waits so a stalled socket fails fast rather
         # than blocking until the job's global timeout. The outer `timeout`
@@ -116,7 +155,7 @@ runs:
           # cannot outlive its budget.
           status=0
           sudo timeout -k 30 "$update_timeout" apt-get $apt_opts update &&
-            sudo timeout -k 30 "$install_timeout" apt-get $apt_opts install -y $packages ||
+            sudo timeout -k 30 "$install_timeout" apt-get $apt_opts install -y $install_opts $packages ||
             status=$?
 
           if [ "$status" -eq 0 ]; then
@@ -129,6 +168,8 @@ runs:
           else
             echo "apt-install: attempt $attempt/$max failed (exit $status)" >&2
           fi
+
+          show_sources "$attempt"
 
           if [ "$attempt" -lt "$max" ]; then
             wait=$((attempt * 10))
