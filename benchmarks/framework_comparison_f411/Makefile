@@ -6,6 +6,10 @@
 # 32 MHz, 32 KB flash, 8 KB SRAM): own build/l031/ and results/raw_l031_*
 # files, and a 32-sample MLP test set so the images fit in flash.
 #
+# BOARD=h753 retargets them at a NUCLEO-H753ZI (Cortex-M7 @ 400 MHz, caches
+# on, 128 KB DTCM): own build/h753/ and results/raw_h753_* files; every
+# SUITE runs there. `make BOARD=h753 tflm-libs` builds its TFLM libraries.
+#
 #   make deps                 venv (TF, emlearn, sklearn) + TFLM clone + TFLM libs
 #   make host-check           tinymind int8 outputs reproduce the expected hashes
 #   make host-bench           time tinymind on the build host, scalar and each x86
@@ -65,6 +69,7 @@ else
 endif
 TFLM_ARCH_f411 := cortex-m4+fp
 TFLM_ARCH_l031 := cortex-m0plus
+TFLM_ARCH_h753 := cortex-m7+fp
 TFLM_ARCH  := $(TFLM_ARCH_$(BOARD))
 TFLM_CMSIS := $(TFLM_GEN)/cortex_m_generic_$(TFLM_ARCH)_release_cmsis_nn_gcc/lib/libtensorflow-microlite.a
 TFLM_REF   := $(TFLM_GEN)/cortex_m_generic_$(TFLM_ARCH)_release_gcc/lib/libtensorflow-microlite.a
@@ -94,23 +99,34 @@ else ifeq ($(BOARD),l031)
   RAM_BYTES = 8192
   DATA_INC = -I$(B)/data
   BOARD_DEFS = -DBENCH_SMALL_RAM
+else ifeq ($(BOARD),h753)
+  # NUCLEO-H753ZI: Cortex-M7 at 400 MHz, double-precision FPU (FPv5-D16),
+  # caches on, .data/.bss/stack in the 128 KB DTCM (board/board_h753zi.cpp).
+  CPU      = -mcpu=cortex-m7 -mthumb -mfloat-abi=hard -mfpu=fpv5-d16
+  BOARD_SRC = board/board_h753zi.cpp
+  LDSCRIPT = board/stm32h753zi.ld
+  # The plain stm32h7x.cfg maps bank 1 only; an image past 1 MB runs into bank 2.
+  OCD_TARGET = target/stm32h7x_dual_bank.cfg
+  B       := build/h753/$(LEVEL)
+  RAW      = results/raw_h753_$(LEVEL).txt
+  DATA_INC =
+  BOARD_DEFS =
 else
-  $(error BOARD must be f411 or l031)
+  $(error BOARD must be f411, l031 or h753)
 endif
 
 SUITE ?= default
-ifeq ($(SUITE),mlperf)
-  ifneq ($(BOARD),f411)
-    $(error SUITE=mlperf runs on the F411 only: no reference model fits the L031's 8 KB of RAM)
+ifneq ($(filter $(SUITE),mlperf person),)
+  ifeq ($(BOARD),l031)
+    $(error SUITE=$(SUITE) runs on the F411 and the H753 only: no such model fits the L031's 32 KB of flash and 8 KB of RAM)
   endif
-  B   := build/mlperf/$(LEVEL)
-  RAW  = results/raw_mlperf_$(LEVEL).txt
-else ifeq ($(SUITE),person)
-  ifneq ($(BOARD),f411)
-    $(error SUITE=person runs on the F411 only: the model needs more than the L031's 32 KB of flash)
+  ifeq ($(BOARD),f411)
+    B   := build/$(SUITE)/$(LEVEL)
+    RAW  = results/raw_$(SUITE)_$(LEVEL).txt
+  else
+    B   := build/$(BOARD)/$(SUITE)/$(LEVEL)
+    RAW  = results/raw_$(BOARD)_$(SUITE)_$(LEVEL).txt
   endif
-  B   := build/person/$(LEVEL)
-  RAW  = results/raw_person_$(LEVEL).txt
 else ifneq ($(SUITE),default)
   $(error SUITE must be default, mlperf or person)
 endif
@@ -131,7 +147,10 @@ endif
 # replugging (which renumbers /dev/ttyACM*) does not matter.
 -include local.mk
 STLINK ?= $(STLINK_$(BOARD))
-STLINK_VCPS := $(sort $(wildcard /dev/serial/by-id/usb-STMicroelectronics_*_STLink_*-if02))
+# ST-LINK/V2-1 probes (the F411's and L031's) name their port ..._STLink_<serial>,
+# the STLINK-V3 (the H753's) ..._STLINK-V3_<serial>.
+STLINK_VCPS := $(sort $(wildcard /dev/serial/by-id/usb-STMicroelectronics_*_STLink_*-if02 \
+                                 /dev/serial/by-id/usb-STMicroelectronics_STLINK-V3_*-if02))
 STLINK_ALL  := $(foreach v,$(STLINK_VCPS),$(lastword $(subst _, ,$(v:%-if02=%))))
 ifeq ($(STLINK),)
   ifeq ($(words $(STLINK_ALL)),1)
@@ -176,7 +195,7 @@ IMAGES = baseline \
   tm_person tm_person_dsp tm_person_all tm_person_all_dsp tm_person_rows tm_person_rows_dsp \
   tflm_cmsis_person_int8 tflm_ref_person_int8
 PROF_IMAGES = tm_person_dsp_prof tm_person_rows_dsp_prof tflm_cmsis_person_int8_prof
-else ifeq ($(BOARD),f411)
+else ifneq ($(filter $(BOARD),f411 h753),)
 IMAGES = baseline \
   tm_mlp tm_mlp_dsp tm_kws tm_kws_dsp \
   tflm_cmsis_mlp_int8 tflm_ref_mlp_int8 tflm_cmsis_mlp_f32 \

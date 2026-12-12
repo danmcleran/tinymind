@@ -12,7 +12,8 @@ Versions: tinymind (this repo; results below at `6a8b522`) · TFLM @ `18811372` 
 emlearn 0.23.2 · TensorFlow 2.21 (converter only) · scikit-learn 1.9.1.
 
 A second board, a Cortex-M0+ NUCLEO-L031K6 with 32 KB of flash, runs the same comparison; see
-[Cortex-M0+: NUCLEO-L031K6](#cortex-m0-nucleo-l031k6).
+[Cortex-M0+: NUCLEO-L031K6](#cortex-m0-nucleo-l031k6). A third, a Cortex-M7 NUCLEO-H753ZI, runs every
+F411 suite; see [Cortex-M7: NUCLEO-H753ZI](#cortex-m7-nucleo-h753zi).
 
 This folder lives outside `examples/` on purpose. The top-level build and `check-clang-examples` build
 every Makefile under `examples/` with the host compiler, and this one targets Arm only. CI does not build
@@ -465,6 +466,39 @@ TFLM keeps in its arena. Full tables, O2 and per layer, are in
 * **Flash** grows by 20 KB at -O3 (10 KB at -O2): each layer's edge bands and its uniform middle are
   separate instantiations of the layer.
 
+## Cortex-M7: NUCLEO-H753ZI
+
+`BOARD=h753` runs the default, `SUITE=mlperf` and `SUITE=person` image sets on a NUCLEO-H753ZI:
+STM32H753ZI, Cortex-M7 at 400 MHz with its instruction and data caches on, flash at two wait states,
+the double-precision FPU (`-mfpu=fpv5-d16`). `board/board_h753zi.cpp` sets the clocks from the HSI
+through PLL1 (AXI and AHB at 200 MHz, every APB at 100 MHz) and puts the ST-LINK's virtual COM port on
+USART3; the M7's DWT ignores writes until its lock access register is unlocked. `.data`, `.bss` and the
+stack live in the 128 KB DTCM, the same RAM budget as the F411, so every image that fits one fits the
+other. TFLM links libraries built for `cortex-m7+fp` (`make BOARD=h753 tflm-libs`); its smallest
+arenas, bisected on this board, equal the F411's.
+
+Every image's output hash matches, on every model and at both levels. Cycles at -O3 (and -O2 where the
+order changes); full tables in [`results/REPORT_h753.md`](results/REPORT_h753.md),
+[`results/REPORT_h753_mlperf.md`](results/REPORT_h753_mlperf.md) and
+[`results/REPORT_h753_person.md`](results/REPORT_h753_person.md):
+
+| Model | tinymind +SMLAD | TFLM CMSIS-NN | tinymind fewer cycles |
+|---|---:|---:|---:|
+| MLP 64-32-16-10 | 4,850 | 7,677 | 36.8% |
+| KWS CNN (this benchmark's) | 111,410 | 363,719 | 69.4% |
+| MLPerf KWS DS-CNN | 4,567,546 | 5,506,615 | 17.1% (-O2: 0.3% more) |
+| MLPerf IC ResNet-8 | 17,140,261 | 21,284,652 | 19.5% |
+| MLPerf streaming wake word, whole window | 1,276,402 | 1,631,439 | 21.8% |
+| MLPerf streaming wake word, `step()` | 105,810 | 1,631,439 (whole window) | 15.4x |
+| person_detect, default arena plan | 14,318,208 | 16,486,785 | 13.2% |
+| person_detect, row-streamed | 15,215,845 | 16,486,785 | 7.7% |
+
+* **At -O2 the MLPerf keyword spotting model is a tie** (5,367,677 cycles against CMSIS-NN's 5,349,352);
+  at -O3 tinymind takes 17.1% fewer. Everywhere else tinymind takes fewer cycles at both levels.
+* **Row streaming costs less on the M7:** person_detect row-streamed takes 6.3% more cycles than the
+  default plan at -O3 and 1.7% at -O2 (13.9% and 5.8% on the F411), in the same 28,040 bytes of RAM
+  against TFLM's 83,924.
+
 ## Clang (tinymind only)
 
 `make TOOLCHAIN=clang ... run` builds only the tinymind images, with Clang, into `<build dir>-clang` and
@@ -566,6 +600,12 @@ make SUITE=person LEVEL=O2 run # -> results/raw_person_O2.txt
 make SUITE=person LEVEL=O3 run # -> results/raw_person_O3.txt
 .venv/bin/python -I report.py person  # -> results/REPORT_person.md
 
+make BOARD=h753 tflm-libs      # TFLM libs for the Cortex-M7
+make BOARD=h753 LEVEL=O3 run   # NUCLEO-H753ZI -> results/raw_h753_O3.txt
+make BOARD=h753 SUITE=mlperf LEVEL=O3 run  # -> results/raw_h753_mlperf_O3.txt
+make BOARD=h753 SUITE=person LEVEL=O3 run  # -> results/raw_h753_person_O3.txt
+.venv/bin/python -I report.py h753  # also h753-mlperf, h753-person -> results/REPORT_h753*.md
+
 make TOOLCHAIN=clang LEVEL=O3 run             # tinymind images with Clang -> results/raw_O3_clang.txt
 make TOOLCHAIN=clang SUITE=mlperf LEVEL=O3 run  # -> results/raw_mlperf_O3_clang.txt
 make TOOLCHAIN=clang BOARD=l031 LEVEL=O3 run    # -> results/raw_l031_O3_clang.txt
@@ -583,14 +623,14 @@ sizes; update the `ARENA_*` values in the Makefile if they change.
 
 With a single ST-LINK attached, `run` finds it. With several, the Makefile refuses to guess and asks for
 `STLINK=<serial>` (`make stlink` lists the attached probes and their ports). Put `STLINK = <serial>` in an
-untracked `local.mk` to stop repeating it, or one `STLINK_f411` / `STLINK_l031` per board. openocd and the serial capture both follow that serial, so
+untracked `local.mk` to stop repeating it, or one `STLINK_f411` / `STLINK_l031` / `STLINK_h753` per board. openocd and the serial capture both follow that serial, so
 replugging, which renumbers `/dev/ttyACM*`, cannot point them at different boards.
 
 ## Layout
 
 | Path | What |
 |---|---|
-| `board/` | Bare-metal F411 and L031 support: clock, USART2 on the ST-LINK VCP, cycle counter (DWT / SysTick), stack painting, linker scripts (`sections.ld` shared, `unbounded.ld` for `make fit`) |
+| `board/` | Bare-metal F411, L031 and H753 support: clock, the UART on the ST-LINK VCP (USART2, USART3 on the H753), cycle counter (DWT / SysTick), caches on the H753, stack painting, linker scripts (`sections.ld` shared, `unbounded.ld` for `make fit`) |
 | `fw/harness.cpp` | Times one backend and prints a `key=value` report |
 | `fw/be_*.c*` | One backend per framework: tinymind, TFLM, emlearn, empty baseline |
 | `gen/make_models.py` | Trains/quantizes the models and emits every framework's headers into `gen/out/` |

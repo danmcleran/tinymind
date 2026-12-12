@@ -180,6 +180,20 @@ TFLite Micro's person detection model (a MobileNet v1 over 96×96 grey images) i
 
 Reproduce with `make person-models`, then `make SUITE=person LEVEL=O3 run`; full tables, `-O2` and per layer, are in [`results/REPORT_person.md`](https://github.com/danmcleran/tinymind/blob/master/benchmarks/framework_comparison_f411/results/REPORT_person.md).
 
+## Cortex-M7: NUCLEO-H753ZI
+
+The same images also run on a NUCLEO-H753ZI: a Cortex-M7 at 400 MHz with its caches on and data in its 128 KB tightly coupled RAM, the F411's RAM budget. Every output matches TFLM's. `-O3` cycles, tinymind with SMLAD against TFLM with CMSIS-NN:
+
+| Model | tinymind | TFLM CMSIS-NN | tinymind fewer cycles |
+|---|---:|---:|---:|
+| MLP | 4,850 | 7,677 | 36.8% |
+| MLPerf KWS DS-CNN | 4,567,546 | 5,506,615 | 17.1% |
+| MLPerf IC ResNet-8 | 17,140,261 | 21,284,652 | 19.5% |
+| MLPerf streaming wake word (whole window) | 1,276,402 | 1,631,439 | 21.8% |
+| person_detect, row-streamed | 15,215,845 | 16,486,785 | 7.7% |
+
+At `-O2` the keyword spotting DS-CNN is a tie (0.3% more cycles than CMSIS-NN); everything else is faster at both levels. Row streaming costs person_detect 6.3% at `-O3` on the M7 (13.9% on the F411). Reproduce with `make BOARD=h753 tflm-libs`, then `make BOARD=h753 [SUITE=mlperf|person] LEVEL=O3 run`; tables in [`results/REPORT_h753.md`](https://github.com/danmcleran/tinymind/blob/master/benchmarks/framework_comparison_f411/results/REPORT_h753.md) and its `_mlperf` and `_person` siblings.
+
 ## Cortex-M0+: NUCLEO-L031K6
 
 The same harness, backends and models on the smallest class of part, plus one model that emlearn can also run in integer arithmetic.

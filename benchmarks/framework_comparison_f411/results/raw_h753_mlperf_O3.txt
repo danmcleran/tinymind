@@ -1,0 +1,512 @@
+level=O3
+image=baseline
+# begin bench
+name=baseline
+setup_rc=0
+setup_cycles=46
+infer_min=11
+infer_med=11
+infer_max=18
+n_test=1
+hash=0x811C9DC5
+stack_bytes=128
+static_ram=132
+arena_used=0
+# end bench
+level=O3
+image=tm_mlperf_kws
+# begin bench
+name=tinymind_int8/mlperf_kws
+setup_rc=0
+setup_cycles=31
+infer_min=9483471
+infer_med=9484303
+infer_max=9485843
+n_test=8
+hash=0xF623A166
+hash_match=1
+stack_bytes=908
+static_ram=16636
+arena_used=0
+# end bench
+level=O3
+image=tm_mlperf_kws_dsp
+# begin bench
+name=tinymind_int8+dsp/mlperf_kws
+setup_rc=0
+setup_cycles=31
+infer_min=4566798
+infer_med=4567546
+infer_max=4568843
+n_test=8
+hash=0xF623A166
+hash_match=1
+stack_bytes=924
+static_ram=16636
+arena_used=0
+# end bench
+level=O3
+image=tflm_cmsis_mlperf_kws_int8
+# begin bench
+name=tflm_int8+cmsis/mlperf_kws
+setup_rc=0
+setup_cycles=251463
+infer_min=5505082
+infer_med=5506615
+infer_max=5509038
+n_test=8
+hash=0xF623A166
+hash_match=1
+stack_bytes=1128
+static_ram=23412
+arena_used=22820
+# end bench
+level=O3
+image=tflm_ref_mlperf_kws_int8
+# begin bench
+name=tflm_int8+ref/mlperf_kws
+setup_rc=0
+setup_cycles=224703
+infer_min=37917109
+infer_med=37921750
+infer_max=37924866
+n_test=8
+hash=0xF623A166
+hash_match=1
+stack_bytes=644
+static_ram=23364
+arena_used=22772
+# end bench
+level=O3
+image=tm_mlperf_ic
+# begin bench
+name=tinymind_int8/mlperf_ic
+setup_rc=0
+setup_cycles=44
+infer_min=42872646
+infer_med=42876930
+infer_max=42901998
+n_test=8
+hash=0x8897F6ED
+hash_match=1
+stack_bytes=2264
+static_ram=52368
+arena_used=0
+# end bench
+level=O3
+image=tm_mlperf_ic_dsp
+# begin bench
+name=tinymind_int8+dsp/mlperf_ic
+setup_rc=0
+setup_cycles=46
+infer_min=17135425
+infer_med=17140261
+infer_max=17141943
+n_test=8
+hash=0x8897F6ED
+hash_match=1
+stack_bytes=2316
+static_ram=52368
+arena_used=0
+# end bench
+level=O3
+image=tflm_cmsis_mlperf_ic_int8
+# begin bench
+name=tflm_int8+cmsis/mlperf_ic
+setup_rc=0
+setup_cycles=210637
+infer_min=21277920
+infer_med=21284652
+infer_max=21287224
+n_test=8
+hash=0x8897F6ED
+hash_match=1
+stack_bytes=1128
+static_ram=55588
+arena_used=54996
+# end bench
+level=O3
+image=tflm_ref_mlperf_ic_int8
+# begin bench
+name=tflm_int8+ref/mlperf_ic
+setup_rc=0
+setup_cycles=192119
+infer_min=109325770
+infer_med=109333156
+infer_max=109347748
+n_test=8
+hash=0x8897F6ED
+hash_match=1
+stack_bytes=708
+static_ram=54932
+arena_used=54340
+# end bench
+level=O3
+image=tm_mlperf_sww
+# begin bench
+name=tinymind_int8/mlperf_sww
+setup_rc=0
+setup_cycles=46
+infer_min=2860663
+infer_med=2861075
+infer_max=2861369
+n_test=8
+hash=0x9D79D229
+hash_match=1
+stack_bytes=260
+static_ram=7992
+arena_used=0
+# end bench
+level=O3
+image=tm_mlperf_sww_dsp
+# begin bench
+name=tinymind_int8+dsp/mlperf_sww
+setup_rc=0
+setup_cycles=42
+infer_min=1276246
+infer_med=1276402
+infer_max=1276673
+n_test=8
+hash=0x9D79D229
+hash_match=1
+stack_bytes=508
+static_ram=7992
+arena_used=0
+# end bench
+level=O3
+image=tm_mlperf_sww_stream
+# begin bench
+name=tinymind_int8/mlperf_sww_stream
+setup_rc=0
+setup_cycles=42
+infer_min=185808
+infer_med=186258
+infer_max=186536
+n_test=8
+hash=0x9D79D229
+hash_match=1
+stack_bytes=160
+static_ram=4260
+arena_used=0
+# end bench
+level=O3
+image=tm_mlperf_sww_stream_dsp
+# begin bench
+name=tinymind_int8+dsp/mlperf_sww_stream
+setup_rc=0
+setup_cycles=42
+infer_min=105568
+infer_med=105810
+infer_max=105964
+n_test=8
+hash=0x9D79D229
+hash_match=1
+stack_bytes=296
+static_ram=4260
+arena_used=0
+# end bench
+level=O3
+image=tflm_cmsis_mlperf_sww_int8
+# begin bench
+name=tflm_int8+cmsis/mlperf_sww
+setup_rc=0
+setup_cycles=291544
+infer_min=1630763
+infer_med=1631439
+infer_max=1631937
+n_test=8
+hash=0x9D79D229
+hash_match=1
+stack_bytes=1096
+static_ram=17156
+arena_used=16596
+# end bench
+level=O3
+image=tflm_ref_mlperf_sww_int8
+# begin bench
+name=tflm_int8+ref/mlperf_sww
+setup_rc=0
+setup_cycles=266218
+infer_min=8340337
+infer_med=8344464
+infer_max=8351622
+n_test=8
+hash=0x9D79D229
+hash_match=1
+stack_bytes=644
+static_ram=15828
+arena_used=15268
+# end bench
+level=O3
+image=tm_mlperf_kws_prof
+# begin bench
+name=tinymind_int8/mlperf_kws
+setup_rc=0
+setup_cycles=41
+infer_min=9492410
+infer_med=9493253
+infer_max=9494768
+n_test=8
+hash=0xF623A166
+hash_match=1
+stack_bytes=1164
+static_ram=16636
+arena_used=0
+layer.0.conv0=1252420
+layer.1.dw1=293728
+layer.2.pw2=1794717
+layer.3.dw3=293686
+layer.4.pw4=1794471
+layer.5.dw5=294571
+layer.6.pw6=1794668
+layer.7.dw7=294518
+layer.8.pw8=1794426
+layer.9.avgpool9=10251
+layer.10.fc10=3163
+layer.11.softmax11=2604
+# end bench
+level=O3
+image=tm_mlperf_kws_dsp_prof
+# begin bench
+name=tinymind_int8+dsp/mlperf_kws
+setup_rc=0
+setup_cycles=41
+infer_min=4649886
+infer_med=4650739
+infer_max=4652347
+n_test=8
+hash=0xF623A166
+hash_match=1
+stack_bytes=1180
+static_ram=16636
+arena_used=0
+layer.0.conv0=659158
+layer.1.dw1=293710
+layer.2.pw2=712802
+layer.3.dw3=294544
+layer.4.pw4=712571
+layer.5.dw5=293676
+layer.6.pw6=712821
+layer.7.dw7=294523
+layer.8.pw8=712597
+layer.9.avgpool9=10221
+layer.10.fc10=1584
+layer.11.softmax11=2692
+# end bench
+level=O3
+image=tflm_cmsis_mlperf_kws_int8_prof
+# begin bench
+name=tflm_int8+cmsis/mlperf_kws
+setup_rc=0
+setup_cycles=246946
+infer_min=5508000
+infer_med=5509439
+infer_max=5511460
+n_test=8
+hash=0xF623A166
+hash_match=1
+stack_bytes=1392
+static_ram=23828
+arena_used=22820
+layer.0.CONV_2D=810184
+layer.1.DEPTHWISE_CONV_2D=443436
+layer.2.CONV_2D=723477
+layer.3.DEPTHWISE_CONV_2D=442845
+layer.4.CONV_2D=723324
+layer.5.DEPTHWISE_CONV_2D=442949
+layer.6.CONV_2D=723111
+layer.7.DEPTHWISE_CONV_2D=442863
+layer.8.CONV_2D=723212
+layer.9.AVERAGE_POOL_2D=27764
+layer.10.RESHAPE=424
+layer.11.FULLY_CONNECTED=2697
+layer.12.SOFTMAX=4311
+# end bench
+level=O3
+image=tm_mlperf_ic_prof
+# begin bench
+name=tinymind_int8/mlperf_ic
+setup_rc=0
+setup_cycles=41
+infer_min=42860572
+infer_med=42869408
+infer_max=42883216
+n_test=8
+hash=0x8897F6ED
+hash_match=1
+stack_bytes=2504
+static_ram=52368
+arena_used=0
+layer.0.conv0=1715390
+layer.1.conv1=8141498
+layer.2.conv2=8140416
+layer.3.add3=278633
+layer.4.conv4=4076621
+layer.5.conv5=7778134
+layer.6.pw6=514065
+layer.7.add7=153699
+layer.8.conv8=3919688
+layer.9.conv9=7676629
+layer.10.pw10=516345
+layer.11.add11=73804
+layer.12.avgpool12=5241
+layer.13.fc13=2682
+layer.14.softmax14=2692
+# end bench
+level=O3
+image=tm_mlperf_ic_dsp_prof
+# begin bench
+name=tinymind_int8+dsp/mlperf_ic
+setup_rc=0
+setup_cycles=42
+infer_min=17141789
+infer_med=17143167
+infer_max=17144937
+n_test=8
+hash=0x8897F6ED
+hash_match=1
+stack_bytes=2548
+static_ram=52368
+arena_used=0
+layer.0.conv0=1035978
+layer.1.conv1=3133016
+layer.2.conv2=3132424
+layer.3.add3=278607
+layer.4.conv4=1593508
+layer.5.conv5=2873815
+layer.6.pw6=285653
+layer.7.add7=153689
+layer.8.conv8=1475299
+layer.9.conv9=2825557
+layer.10.pw10=253681
+layer.11.add11=69729
+layer.12.avgpool12=5189
+layer.13.fc13=1702
+layer.14.softmax14=3075
+# end bench
+level=O3
+image=tflm_cmsis_mlperf_ic_int8_prof
+# begin bench
+name=tflm_int8+cmsis/mlperf_ic
+setup_rc=0
+setup_cycles=212510
+infer_min=21310194
+infer_med=21313170
+infer_max=21328864
+n_test=8
+hash=0x8897F6ED
+hash_match=1
+stack_bytes=1392
+static_ram=56004
+arena_used=54996
+layer.0.CONV_2D=1737387
+layer.1.CONV_2D=3872752
+layer.2.CONV_2D=3859864
+layer.3.ADD=799788
+layer.4.CONV_2D=1764160
+layer.5.CONV_2D=3164995
+layer.6.CONV_2D=384117
+layer.7.ADD=400568
+layer.8.CONV_2D=1581339
+layer.9.CONV_2D=3233303
+layer.10.CONV_2D=303805
+layer.11.ADD=200780
+layer.12.AVERAGE_POOL_2D=15105
+layer.13.RESHAPE=353
+layer.14.FULLY_CONNECTED=2289
+layer.15.SOFTMAX=3999
+# end bench
+level=O3
+image=tm_mlperf_sww_dsp_prof
+# begin bench
+name=tinymind_int8+dsp/mlperf_sww
+setup_rc=0
+setup_cycles=42
+infer_min=1267036
+infer_med=1267306
+infer_max=1267603
+n_test=8
+hash=0x9D79D229
+hash_match=1
+stack_bytes=724
+static_ram=7992
+arena_used=0
+layer.0.dwconv0=19875
+layer.1.conv1=243746
+layer.2.dwconv2=80593
+layer.3.conv3=489443
+layer.4.dwconv4=89023
+layer.5.conv5=323567
+layer.6.dwconv6=10617
+layer.7.conv7=7538
+layer.8.fc9=437
+layer.9.softmax10=1113
+# end bench
+level=O3
+image=tm_mlperf_sww_stream_dsp_prof
+# begin bench
+name=tinymind_int8+dsp/mlperf_sww_stream
+setup_rc=0
+setup_cycles=31
+infer_min=107860
+infer_med=108054
+infer_max=108270
+n_test=8
+hash=0x9D79D229
+hash_match=1
+stack_bytes=552
+static_ram=4260
+arena_used=0
+layer.0.dwconv0=1731
+layer.1.conv1=12483
+layer.2.dwconv2=6398
+layer.3.conv3=30282
+layer.4.dwconv4=8600
+layer.5.conv5=30534
+layer.6.dwconv6=10655
+layer.7.conv7=7670
+layer.8.fc9=447
+layer.9.softmax10=1122
+# end bench
+level=O3
+image=tflm_cmsis_mlperf_sww_int8_prof
+# begin bench
+name=tflm_int8+cmsis/mlperf_sww
+setup_rc=0
+setup_cycles=288761
+infer_min=1631869
+infer_med=1632527
+infer_max=1633011
+n_test=8
+hash=0x9D79D229
+hash_match=1
+stack_bytes=1368
+static_ram=17572
+arena_used=16596
+layer.0.DEPTHWISE_CONV_2D=62114
+layer.1.CONV_2D=278084
+layer.2.DEPTHWISE_CONV_2D=196789
+layer.3.CONV_2D=513856
+layer.4.DEPTHWISE_CONV_2D=183915
+layer.5.CONV_2D=353881
+layer.6.DEPTHWISE_CONV_2D=17856
+layer.7.CONV_2D=21865
+layer.8.RESHAPE=412
+layer.9.FULLY_CONNECTED=1258
+layer.10.SOFTMAX=2216
+# end bench
+size image=baseline flash=2812 ram=132
+size image=tm_mlperf_kws flash=60284 ram=16636
+size image=tm_mlperf_kws_dsp flash=61088 ram=16636
+size image=tflm_cmsis_mlperf_kws_int8 flash=150688 ram=23412
+size image=tflm_ref_mlperf_kws_int8 flash=106104 ram=23364
+size image=tm_mlperf_ic flash=157640 ram=52368
+size image=tm_mlperf_ic_dsp flash=144548 ram=52368
+size image=tflm_cmsis_mlperf_ic_int8 flash=214080 ram=55588
+size image=tflm_ref_mlperf_ic_int8 flash=180168 ram=54932
+size image=tm_mlperf_sww flash=84924 ram=7992
+size image=tm_mlperf_sww_dsp flash=91876 ram=7992
+size image=tm_mlperf_sww_stream flash=72376 ram=4260
+size image=tm_mlperf_sww_stream_dsp flash=76528 ram=4260
+size image=tflm_cmsis_mlperf_sww_int8 flash=173456 ram=17156
+size image=tflm_ref_mlperf_sww_int8 flash=129384 ram=15828
