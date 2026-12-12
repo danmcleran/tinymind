@@ -424,6 +424,47 @@ O3, 100 MHz:
   multiply-add, history move included; that is close to what the four-row kernel can do with its
   weights in flash.
 
+## Person detection: row-streamed execution (F411)
+
+`SUITE=person` runs TFLite Micro's person detection model (`person_detect.tflite`, a MobileNet v1 over
+96x96 grey images with a two-class softmax), taken unmodified from the TFLM tree `make deps` checks out.
+It goes through the TFLite importer three times over one weights header, once per arena plan:
+
+* **default:** convolutions and pools write over an input that dies with them (55,296-byte arena);
+* **overlap=all:** depthwise and pointwise layers do too, in bands of one output row (46,080 bytes);
+* **row-streamed** (`--row-stream`): the first 12 layers run interleaved one output row at a time, and
+  each tensor between them is kept as a window of the rows its reader needs (17,664 bytes).
+
+The 4 test inputs are seeded random int8 images, not camera frames. TensorFlow Lite's Python interpreter
+refuses this model (its depthwise filters carry per-channel scales on axis 3), so the expected hash comes
+from tinymind on the host (`make host-check-person`, which also checks that the three plans agree), and
+TFLM reproduces it on the board. The model is Apache-2.0 (the TensorFlow Authors); `make person-models`
+writes the headers into the gitignored `gen/person/`.
+
+O3, 100 MHz. RAM is static RAM plus peak stack, and includes tinymind's 9,216-byte input buffer, which
+TFLM keeps in its arena. Full tables, O2 and per layer, are in
+[`results/REPORT_person.md`](results/REPORT_person.md).
+
+| Framework | Cycles | ms | Flash | RAM | Bit-exact |
+|---|---:|---:|---:|---:|---|
+| tinymind +SMLAD, default plan | **22,725,002** | **227.3** | 291,100 | 65,672 | yes |
+| tinymind +SMLAD, overlap=all | 22,588,093 | 225.9 | 289,048 | 56,456 | yes |
+| tinymind +SMLAD, row-streamed | 25,873,814 | 258.7 | 311,356 | **28,048** | yes |
+| tinymind scalar, row-streamed | 54,104,943 | 541.0 | 301,600 | 28,028 | yes |
+| TFLM CMSIS-NN | 29,257,710 | 292.6 | 381,416 | 83,908 | yes |
+| TFLM reference | 156,276,754 | 1,562.8 | 343,264 | 83,316 | yes |
+
+* **Row streaming cuts RAM to a third of TFLM's** (28,048 against 83,908 bytes, and 43% of tinymind's
+  default plan), and still takes 11.6% fewer cycles than TFLM with CMSIS-NN (13.9% at -O2).
+* **It costs time:** 13.9% more cycles than the default plan at -O3 and 5.8% at -O2, all of it in the
+  streamed layers, which run one output row per call (11.6% and 17.4% more than the same 12 layers
+  unstreamed, from the per-layer profile). At -O3 the stage's twelve kernels are inlined into one loop,
+  and the profiled build, whose per-layer hook changes those inlining decisions, ran it 2.0M cycles
+  faster; keeping each layer's band step out of line saved 4.4% at -O3 but cost 1.1% at -O2, so it was
+  not adopted.
+* **Flash** grows by 20 KB at -O3 (10 KB at -O2): each layer's edge bands and its uniform middle are
+  separate instantiations of the layer.
+
 ## Clang (tinymind only)
 
 `make TOOLCHAIN=clang ... run` builds only the tinymind images, with Clang, into `<build dir>-clang` and
@@ -519,6 +560,12 @@ make SUITE=mlperf LEVEL=O2 run # -> results/raw_mlperf_O2.txt
 make SUITE=mlperf LEVEL=O3 run # -> results/raw_mlperf_O3.txt
 .venv/bin/python -I report.py mlperf  # -> results/REPORT_mlperf.md
 
+make person-models             # TFLM's person_detect through the importer, three arena plans -> gen/person/
+make host-check-person         # every plan reproduces the expected hash
+make SUITE=person LEVEL=O2 run # -> results/raw_person_O2.txt
+make SUITE=person LEVEL=O3 run # -> results/raw_person_O3.txt
+.venv/bin/python -I report.py person  # -> results/REPORT_person.md
+
 make TOOLCHAIN=clang LEVEL=O3 run             # tinymind images with Clang -> results/raw_O3_clang.txt
 make TOOLCHAIN=clang SUITE=mlperf LEVEL=O3 run  # -> results/raw_mlperf_O3_clang.txt
 make TOOLCHAIN=clang BOARD=l031 LEVEL=O3 run    # -> results/raw_l031_O3_clang.txt
@@ -550,9 +597,12 @@ replugging, which renumbers `/dev/ttyACM*`, cannot point them at different board
 | `gen/make_trees.py` | Trains the random forest and emits it for tinymind and emlearn (`make models` runs it) |
 | `gen/subset.py` | Cuts a test set down to its first N samples for the L031 build |
 | `gen/make_mlperf.py` | Fetches the MLPerf Tiny reference models and translates them into `gen/mlperf/` (`make mlperf-models`, not committed); the streaming wake word model through `apps/import_tflite`, as `forward()` and as `step()` |
+| `gen/make_person.py` | TFLite Micro's person detection model through `apps/import_tflite` under three arena plans: default, overlap=all, row-streamed (`make person-models`, not committed) |
+| `fw/be_tinymind_person.cpp` | tinymind backend for it: `-DVARIANT_ALL`, `-DVARIANT_ROWS` pick the plan |
+| `host/tm_check_person.cpp` | Host hash check of the three plans (`make host-check-person`) |
 | `fw/be_tinymind_sww.cpp` | tinymind backend for the streaming wake word model: `forward()` over the window, or `step()` over one frame (`-DSTREAM`); `-DPROFILE` times layers through the generated model's hook |
 | `host/tm_check.cpp` | Host-side tinymind hash check |
 | `host/tm_check_mlperf.cpp` | The same for the MLPerf models (`make host-check-mlperf`) |
 | `host/tm_host_bench.cpp` | Host timing of tinymind, per x86 SIMD backend (`make host-bench`) |
 | `host/tflm_host_bench.cpp` | Host timing of TFLM, reference and CMSIS-NN kernels (`make host-bench-tflm`) |
-| `report.py` | `results/raw_<LEVEL>.txt` → `results/REPORT.md`; `report.py l031` → `results/REPORT_l031.md`; `report.py mlperf` → `results/REPORT_mlperf.md` |
+| `report.py` | `results/raw_<LEVEL>.txt` → `results/REPORT.md`; `report.py l031` → `results/REPORT_l031.md`; `report.py mlperf` → `results/REPORT_mlperf.md`; `report.py person` → `results/REPORT_person.md` |

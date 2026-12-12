@@ -65,3 +65,7 @@ int      be_profile(uint32_t* cycles, const char** tags, int max);
 // The streaming wake word model over its 8 windows; the whole-window and the
 // streaming tinymind images must both give it.
 #define TM_MLPERF_SWW_HASH 0x9D79D229u
+// TFLite Micro's person detection model (gen/make_person.py) over its 4
+// generated inputs; `make host-check-person` recomputes it, and every arena
+// plan (default, overlap=all, row-streamed) must give it.
+#define TM_PERSON_HASH 0x9602DBF1u

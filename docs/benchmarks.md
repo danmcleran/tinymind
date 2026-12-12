@@ -162,6 +162,24 @@ MLPerf Tiny v1.3 added a streaming wake word model: 40 log-mel energies per 32 m
 
 Reproduce with `make mlperf-models`, then `make SUITE=mlperf LEVEL=O3 run`; full tables, `-O2` included, are in [`results/REPORT_mlperf.md`](https://github.com/danmcleran/tinymind/blob/master/benchmarks/framework_comparison_f411/results/REPORT_mlperf.md).
 
+## Person detection with row-streamed execution
+
+TFLite Micro's person detection model (a MobileNet v1 over 96×96 grey images) is mostly memory: its first layers' outputs are 18 to 36 KB each. The TFLite importer's `--row-stream` option runs those layers interleaved one output row at a time, keeping each tensor between them as a window of the rows its reader needs, so they never exist in full. `SUITE=person` runs the model under three arena plans, each from the unmodified `.tflite` file, and with TFLM. Every image's outputs equal TFLM's.
+
+`-O3`, 100 MHz:
+
+| Framework | Cycles | ms | Flash | RAM |
+|---|---:|---:|---:|---:|
+| tinymind +SMLAD, default arena plan | **22,725,002** | **227.3** | 291,100 | 65,672 |
+| tinymind +SMLAD, overlap=all | 22,588,093 | 225.9 | 289,048 | 56,456 |
+| **tinymind +SMLAD, row-streamed** | 25,873,814 | 258.7 | 311,356 | **28,048** |
+| TFLM CMSIS-NN | 29,257,710 | 292.6 | 381,416 | 83,908 |
+
+- **Row-streamed, tinymind needs a third of TFLM's RAM and still takes 11.6% fewer cycles** than TFLM with CMSIS-NN (13.9% at `-O2`). The planned arena falls from 55,296 to 17,664 bytes; RAM here also counts the 9,216-byte input buffer and the stack.
+- **The price is time and flash:** 13.9% more cycles than the default plan at `-O3` (5.8% at `-O2`), all in the twelve streamed layers, which repeat their per-row set-up for every row, and 20 KB more flash at `-O3` for the band variants of each layer.
+
+Reproduce with `make person-models`, then `make SUITE=person LEVEL=O3 run`; full tables, `-O2` and per layer, are in [`results/REPORT_person.md`](https://github.com/danmcleran/tinymind/blob/master/benchmarks/framework_comparison_f411/results/REPORT_person.md).
+
 ## Cortex-M0+: NUCLEO-L031K6
 
 The same harness, backends and models on the smallest class of part, plus one model that emlearn can also run in integer arithmetic.
@@ -321,7 +339,7 @@ make host-check      # tinymind int8 outputs reproduce the expected hashes
 make LEVEL=O3 run    # build, flash and capture every image
 ```
 
-For the MLPerf Tiny reference models, `make mlperf-models` downloads them and `make SUITE=mlperf LEVEL=O3 run` writes `results/raw_mlperf_O3.txt`.
+For the MLPerf Tiny reference models, `make mlperf-models` downloads them and `make SUITE=mlperf LEVEL=O3 run` writes `results/raw_mlperf_O3.txt`. For person detection, `make person-models` generates its headers from the TFLM tree and `make SUITE=person LEVEL=O3 run` writes `results/raw_person_O3.txt`.
 
 On a NUCLEO-L031K6, `make BOARD=l031 LEVEL=O3 run` builds and runs the Cortex-M0+ images (`results/raw_l031_O3.txt`), and `make BOARD=l031 fit` reports what the images that do not fit would need.
 

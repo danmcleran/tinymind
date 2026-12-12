@@ -22,8 +22,9 @@ SOFTWARE.
 
 """Turn results/raw_<LEVEL>.txt into results/REPORT.md (F411, the default),
 results/raw_l031_<LEVEL>.txt into results/REPORT_l031.md with `report.py l031`,
-or results/raw_mlperf_<LEVEL>.txt (SUITE=mlperf) into results/REPORT_mlperf.md
-with `report.py mlperf`.
+results/raw_mlperf_<LEVEL>.txt (SUITE=mlperf) into results/REPORT_mlperf.md
+with `report.py mlperf`, or results/raw_person_<LEVEL>.txt (SUITE=person) into
+results/REPORT_person.md with `report.py person`.
 
 flash = image flash - baseline image flash - embedded test-set bytes
 ram   = (.data+.bss - baseline) + (peak stack - baseline peak stack)
@@ -39,13 +40,17 @@ BOARDS = {
     "l031": {"raw": "results/raw_l031_{lv}.txt", "build": "build/l031/{lv}", "mhz": 32, "out": "results/REPORT_l031.md"},
     "mlperf": {"raw": "results/raw_mlperf_{lv}.txt", "build": "build/mlperf/{lv}", "mhz": 100,
                "out": "results/REPORT_mlperf.md"},
+    "person": {"raw": "results/raw_person_{lv}.txt", "build": "build/person/{lv}", "mhz": 100,
+               "out": "results/REPORT_person.md"},
 }
 BOARD = BOARDS[sys.argv[1] if len(sys.argv) > 1 else "f411"]
-MLPERF = BOARD["out"].endswith("_mlperf.md")
+PERSON = BOARD["out"].endswith("_person.md")
+# Both suites run imported .tflite graphs, whose per-layer tables line up the same way.
+MLPERF = BOARD["out"].endswith("_mlperf.md") or PERSON
 LEVELS = ["O2", "O3"]
 TEST_SYMS = ("mlp_test_x_i8", "mlp_test_x_f32", "mlp_test_y", "kws_test_x_i8", "kws_test_x_f32",
              "rf_test_x_i8", "rf_test_y", "mlperf_kws_test_x_i8", "mlperf_ic_test_x_i8",
-             "mlperf_sww_test_x_i8", "mlperf_sww_frames_i8")
+             "mlperf_sww_test_x_i8", "mlperf_sww_frames_i8", "person_test_x_i8")
 
 
 def parse(level):
@@ -95,6 +100,13 @@ NICE = {
 for m in ("kws", "ic", "sww"):
     NICE.update({f"tm_mlperf_{m}": "tinymind int8 (scalar)", f"tm_mlperf_{m}_dsp": "tinymind int8 (+SMLAD)",
                  f"tflm_cmsis_mlperf_{m}_int8": "TFLM int8 (CMSIS-NN)", f"tflm_ref_mlperf_{m}_int8": "TFLM int8 (reference)"})
+NICE.update({"tm_person": "tinymind int8, default arena plan (scalar)",
+             "tm_person_dsp": "tinymind int8, default arena plan (+SMLAD)",
+             "tm_person_all": "tinymind int8, overlap=all (scalar)",
+             "tm_person_all_dsp": "tinymind int8, overlap=all (+SMLAD)",
+             "tm_person_rows": "tinymind int8, row-streamed (scalar)",
+             "tm_person_rows_dsp": "tinymind int8, row-streamed (+SMLAD)",
+             "tflm_cmsis_person_int8": "TFLM int8 (CMSIS-NN)", "tflm_ref_person_int8": "TFLM int8 (reference)"})
 NICE.update({"tm_mlperf_sww_stream": "tinymind int8 step(), one frame (scalar)",
              "tm_mlperf_sww_stream_dsp": "tinymind int8 step(), one frame (+SMLAD)"})
 if BOARD["mhz"] == 32:
@@ -112,10 +124,14 @@ for m in ("kws", "ic"):
 ORDER["mlperf_sww"] = ["tm_mlperf_sww", "tm_mlperf_sww_dsp", "tm_mlperf_sww_stream", "tm_mlperf_sww_stream_dsp",
                        "tflm_cmsis_mlperf_sww_int8", "tflm_ref_mlperf_sww_int8"]
 
+ORDER["person"] = ["tm_person", "tm_person_dsp", "tm_person_all", "tm_person_all_dsp", "tm_person_rows",
+                   "tm_person_rows_dsp", "tflm_cmsis_person_int8", "tflm_ref_person_int8"]
 data = {lv: parse(lv) for lv in LEVELS}
 out = []
 mhz = BOARD["mhz"]
-if MLPERF:
+if PERSON:
+    models = [("person", "TFLite Micro person detection model (MobileNet v1, 96x96x1 -> 2), 4 random int8 inputs")]
+elif MLPERF:
     models = [("mlperf_kws", "MLPerf(R) Tiny reference keyword spotting model (DS-CNN, 49x10x1 -> 12), "
                "8 random int8 inputs"),
               ("mlperf_ic", "MLPerf(R) Tiny reference image classification model (ResNet-8, 32x32x3 -> 10), "
@@ -172,6 +188,7 @@ for model, title in models:
     imgs, heads = zip(*[(i, h) for i, h in [(f"tm_{model}_prof", "tinymind scalar"),
                                             (f"tm_{model}_dsp_prof", "tinymind +SMLAD"),
                                             (f"tm_{model}_stream_dsp_prof", "tinymind step() +SMLAD"),
+                                            (f"tm_{model}_rows_dsp_prof", "tinymind row-streamed +SMLAD"),
                                             (f"tflm_cmsis_{model}_int8_prof", "TFLM CMSIS-NN")]
                         if i in data["O2"][0]])
     out.append("| Layer | " + " | ".join(f"{h} O2 | {h} O3" for h in heads) + " |")
