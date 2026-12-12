@@ -25,7 +25,7 @@
 #
 #   - name: tinymind
 #     url: https://github.com/danmcleran/tinymind
-#     revision: v25.0
+#     revision: v26.0
 #     path: modules/lib/tinymind
 manifest:
   remotes:
