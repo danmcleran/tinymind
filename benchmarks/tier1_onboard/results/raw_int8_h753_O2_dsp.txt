@@ -1,0 +1,6 @@
+img=int8 board=h753 level=O2 dsp=1 compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
+size   15176	      0	   1680	  16856	   41d8	build/h753/O2_dsp/int8.elf
+# begin bench
+work=digits_int8 med=112324 min=112324 max=112325 stack=924 match=1 
+stack_baseline=200 static_ram=1680 
+# end bench

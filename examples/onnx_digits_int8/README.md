@@ -140,12 +140,15 @@ costs little time:
 | Cortex-M0+ (NUCLEO-L031K6, 32 MHz) | 755,739 cycles (23.6 ms) | 778,803 cycles (24.3 ms) |
 | Cortex-M4, scalar kernels (NUCLEO-F411RE, 100 MHz) | 477,010 (4.8 ms) | 454,288 (4.5 ms) |
 | Cortex-M4, Arm DSP backend | 166,055 (1.7 ms) | 172,028 (1.7 ms) |
+| Cortex-M7, scalar kernels (NUCLEO-H753ZI, 400 MHz) | 244,187 (0.61 ms) | 216,030 (0.54 ms) |
+| Cortex-M7, Arm DSP backend | 101,201 (0.25 ms) | 105,748 (0.26 ms) |
 
 The dense layer computes from its packed weights, on SMLAD with the Arm DSP
 backend. Each convolution unpacks its weights (at most 576 bytes here) onto
 the stack for the length of its call and runs the int8 kernels over them,
 which costs one pass over the weights and that much stack: the model's
-deepest stack grows from 636 to 1,340 bytes on the Cortex-M4 and from 1,420
+deepest stack grows from 636 to 1,340 bytes on the Cortex-M4 (1,372 on the
+Cortex-M7) and from 1,420
 to 2,092 on the Cortex-M0+. A layer with more than
 `TINYMIND_INT4_CONV_UNPACK_MAX_BYTES` weights (1,024 by default) computes
 from the packed weights instead, more slowly.
@@ -218,6 +221,8 @@ On the boards ([`benchmarks/tier1_onboard`](../../benchmarks/tier1_onboard),
 | Cortex-M0+ (NUCLEO-L031K6, 32 MHz) | 755,739 cycles (23.6 ms) | 823,192 cycles (25.7 ms) |
 | Cortex-M4, scalar kernels (NUCLEO-F411RE, 100 MHz) | 477,010 (4.8 ms) | 482,218 (4.8 ms) |
 | Cortex-M4, Arm DSP backend | 166,055 (1.7 ms) | 183,503 (1.8 ms) |
+| Cortex-M7, scalar kernels (NUCLEO-H753ZI, 400 MHz) | 244,187 (0.61 ms) | 237,409 (0.59 ms) |
+| Cortex-M7, Arm DSP backend | 101,201 (0.25 ms) | 116,480 (0.29 ms) |
 
 The convolutions run at the int8 layers' speed plus one pass over their
 weights. Nearly all of the difference is the dense layer, whose 2,560
@@ -261,8 +266,13 @@ an int8 image built the same way):
 | Cortex-M0+ (NUCLEO-L031K6, 32 MHz) | 755,739 cycles | 818,154 (+8.3%) | 109,247 (3.4 ms) |
 | Cortex-M4, scalar kernels (NUCLEO-F411RE, 100 MHz) | 476,031 | 478,564 (+0.5%) | 72,502 (0.7 ms) |
 | Cortex-M4, Arm DSP backend | 165,476 | 176,577 (+6.7%) | 72,502 |
+| Cortex-M7, scalar kernels (NUCLEO-H753ZI, 400 MHz) | 242,472 | 224,284 (-7.5%) | 57,428 (0.14 ms) |
+| Cortex-M7, Arm DSP backend | 98,871 | 106,888 (+8.1%) | 57,417 |
 
-The bound model is slower because the parameters are no longer constants
+On the Cortex-M7 with scalar kernels the bound model comes out faster: the
+two images place their code differently, and the M7's timings move with code
+placement (see the bench's README). Otherwise the bound model is slower,
+because the parameters are no longer constants
 the compiler can fold, and `QAdd` keeps the out-of-line reference loop that
 the constants proved it never needs. Binding is mostly the CRC over the
 4,284-byte payload. CRC-32 detects corruption, not tampering: authenticate a
@@ -310,6 +320,8 @@ summing blocks of 256 terms before widening. On the boards
 | Cortex-M0+ (NUCLEO-L031K6, 32 MHz) | 755,739 cycles (23.6 ms) | 853,668 cycles (26.7 ms) |
 | Cortex-M4, scalar kernels (NUCLEO-F411RE, 100 MHz) | 477,010 (4.8 ms) | 452,807 (4.5 ms) |
 | Cortex-M4, Arm DSP backend | 166,055 (1.7 ms) | 202,690 (2.0 ms) |
+| Cortex-M7, scalar kernels (NUCLEO-H753ZI, 400 MHz) | 244,187 (0.61 ms) | 216,105 (0.54 ms) |
+| Cortex-M7, Arm DSP backend | 101,201 (0.25 ms) | 108,384 (0.27 ms) |
 
 With the Arm DSP backend the 16x8 convolutions and dense layer use SMLAD on
 int16 activation pairs, and each convolution output is requantized with one
@@ -354,7 +366,8 @@ scores 92.1% overall and 74.7% on the last 300 digits; the adapted model
 scores 96.7% and 95.7%.
 
 On the NUCLEO-F411RE observing a frame costs 122k cycles on top of
-`forward()`'s 440k (scalar kernels, `-O3`) or 166k (Arm DSP backend); see
+`forward()`'s 440k (scalar kernels, `-O3`) or 166k (Arm DSP backend), and on the
+NUCLEO-H753ZI (Cortex-M7) 71k on top of 243k or 100k; see
 [`benchmarks/tier1_onboard`](../../benchmarks/tier1_onboard). The drift here
 is simulated on the 8 x 8 digits, which are themselves counts of set pixels
 in 4 x 4 blocks rather than a sensor's raw readings, so it shows what the

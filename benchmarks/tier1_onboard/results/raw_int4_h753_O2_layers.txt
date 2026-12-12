@@ -1,0 +1,14 @@
+img=int4 board=h753 level=O2 dsp=0 compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
+size   15632	      0	   3128	  18760	   4948	build/h753/O2_layers/int4.elf
+# begin bench
+work=digits_int4 med=242301 min=242290 max=242301 stack=1380 match=1 
+layer=c1_conv med=26880 
+layer=c2_conv med=165176 
+layer=add med=13036 
+layer=maxpool med=1312 
+layer=dw_conv med=10422 
+layer=pw_conv med=13561 
+layer=fc med=11850 
+layers_match=1 
+stack_baseline=200 static_ram=3128 
+# end bench

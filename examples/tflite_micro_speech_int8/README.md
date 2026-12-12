@@ -69,7 +69,7 @@ differs between the two: in the stream its noise estimate has followed the
 spotting demo adds on top of the model, such as averaging the scores over
 several windows and a detection threshold.
 
-## Timing on a Cortex-M4
+## Timing on the boards
 
 `benchmarks/tier1_onboard` (`IMG=speech`) runs the same front end and model on
 the NUCLEO-F411RE (100 MHz) and checks the "yes" recording's features and
@@ -77,7 +77,9 @@ scores against `reference.hpp` on the board. At `-O3` the front end takes 1.3
 ms per frame, 6.5% of the 20 ms between frames, and the model takes 15.4 ms
 per second of features with the scalar kernels and 9.8 ms with the Arm DSP
 backend (SMLAD). Scoring every other frame, as the stream above does, then
-takes about 30% of the CPU.
+takes about 30% of the CPU. On the NUCLEO-H753ZI (Cortex-M7, 400 MHz) the
+front end takes 0.21 ms per frame and the model 1.77 ms with the scalar
+kernels and 1.35 ms with SMLAD, so scoring every frame takes 7.8% of the CPU.
 
 ## Build and run
 

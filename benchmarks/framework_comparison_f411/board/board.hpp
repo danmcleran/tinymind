@@ -20,7 +20,8 @@
 * SOFTWARE.
 */
 
-// Minimal NUCLEO-F411RE support shared by every benchmark image.
+// Minimal board support shared by every benchmark image: one implementation per
+// board (board.cpp for the NUCLEO-F411RE, board_l031k6.cpp, board_h753zi.cpp).
 #pragma once
 
 #include <stdint.h>
@@ -30,8 +31,8 @@ extern "C"
 {
 #endif
 
-void     board_init(void);           // 100 MHz clock, USART2 115200, DWT on
-uint32_t board_cycles(void);         // DWT CYCCNT
+void     board_init(void);           // clock, VCP UART 115200, cycle counter on
+uint32_t board_cycles(void);         // DWT CYCCNT (SysTick-extended on the L031)
 void     board_puts(const char* s);
 void     board_put_u32(uint32_t v);
 void     board_put_i32(int32_t v);

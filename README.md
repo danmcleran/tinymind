@@ -1261,7 +1261,7 @@ tinymind/
   formal/                       # CBMC proofs over the fixed-point qformat kernels
   fuzz/                         # libFuzzer int8 kernel harnesses, committed corpus, cross-build agreement, MSan replay
   benchmarks/
-    framework_comparison_f411/  # tinymind vs TFLM (CMSIS-NN / reference) vs emlearn on a NUCLEO-F411RE
+    framework_comparison_f411/  # tinymind vs TFLM (CMSIS-NN / reference) vs emlearn on a NUCLEO-F411RE, NUCLEO-L031K6 and NUCLEO-H753ZI
   tools/                        # CI runner-image container (ci-image.sh), compile-commands filter, Pages generators, size_report/ (regenerates docs/size-comparison.md), src/ forwarder generator, package version check
   packaging/                    # Consumers that build tinymind through CMake, PlatformIO, Arduino, Zephyr and ESP-IDF in CI, and their shared self-test
   src/                          # Arduino / PlatformIO layout: generated forwarding headers to cpp/ and cpp/include/, tinymind.h, the lookup-table source

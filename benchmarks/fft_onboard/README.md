@@ -1,6 +1,6 @@
 # tinymind's FFTs on the board
 
-Cycles per forward transform for tinymind's FFTs on real input, measured on two Cortex-M boards:
+Cycles per forward transform for tinymind's FFTs on real input, measured on three Cortex-M boards:
 
 * `QFFT1D<N>`, the int16 complex radix-2 FFT, fed the samples in its real buffer and zeros in its imaginary
   buffer;
@@ -17,13 +17,16 @@ described in [`docs/architectures/fft.md`](../../docs/architectures/fft.md).
 * **NUCLEO-L031K6**: STM32L031K6, Cortex-M0+ at 32 MHz, 1 flash wait state. The M0+ has no DWT cycle
   counter; the board code extends SysTick to 32 bits. N stops at 512 here: three 1,024-entry int16 buffers
   would take 6 KB of the 8 KB of RAM.
+* **NUCLEO-H753ZI**: STM32H753ZI, Cortex-M7 at 400 MHz, 2 flash wait states, instruction and data caches on,
+  data and stack in the 128 KB DTCM. Cycles from the DWT cycle counter.
 * arm-none-eabi-gcc 13.2.1, `-std=c++14`, at `-O2` and `-O3`. The board support (clock, UART, cycle counter,
   linker scripts) and the ST-LINK selection are shared with
   [`../framework_comparison_f411`](../framework_comparison_f411).
 * Input: pseudo-random samples, a different frame (one of 8) on each run; full-scale int16 for `QFFT1D` and
   `QRFFT1D`, a quarter of that range for `FFT1D` (|x| < 32 in Q8.8). Each figure is the median of 33 runs after
-  one untimed warm-up. The minimum and maximum agree with the median to within 0.05%, so the timing does not
-  depend on the input.
+  one untimed warm-up. On the F411 and the L031 the minimum and maximum agree with the median to within
+  0.05%, so the timing does not depend on the input; on the H753 they agree to within 0.5% for `QFFT1D` and
+  `QRFFT1D` and 2% for `FFT1D`.
 * Each transform sits in its own `noinline` function and is timed alone. The copy of the samples into
   `QFFT1D`'s real buffer and the zeroing of its imaginary buffer are timed separately (`load_med`) and are
   not in the `QFFT1D` column; they would add 0.9 to 4.4% to it.
@@ -35,7 +38,8 @@ described in [`docs/architectures/fft.md`](../../docs/architectures/fft.md).
 
 ## Results
 
-tinymind at #285 (`FFT1D`) and #284 (`QFFT1D`, `QRFFT1D`). Cycles per forward transform.
+tinymind at #285 (`FFT1D`) and #284 (`QFFT1D`, `QRFFT1D`) on the F411 and the L031, and at #376 on the H753
+(the FFT code has not changed since #285). Cycles per forward transform.
 
 ### NUCLEO-F411RE (Cortex-M4F, 100 MHz)
 
@@ -60,6 +64,19 @@ At 100 MHz and `-O3`, `QRFFT1D<256>` takes 0.24 ms and `QFFT1D<256>` 0.50 ms.
 
 At 32 MHz and `-O3`, `QRFFT1D<256>` takes 1.9 ms and `QFFT1D<256>` 3.9 ms.
 
+### NUCLEO-H753ZI (Cortex-M7, 400 MHz)
+
+| N | `QFFT1D` -O3 | `QRFFT1D` -O3 | Speedup -O3 | `QFFT1D` -O2 | `QRFFT1D` -O2 | Speedup -O2 |
+|---:|---:|---:|---:|---:|---:|---:|
+| 64 | 5,717 | 2,629 | 2.17× | 5,454 | 2,680 | 2.04× |
+| 128 | 12,385 | 5,950 | 2.08× | 11,926 | 5,831 | 2.05× |
+| 256 | 27,117 | 12,969 | 2.09× | 26,053 | 12,724 | 2.05× |
+| 512 | 58,688 | 28,238 | 2.08× | 56,708 | 27,727 | 2.05× |
+| 1024 | 124,400 | 61,595 | 2.02× | 123,260 | 60,477 | 2.04× |
+
+At 400 MHz and `-O3`, `QRFFT1D<256>` takes 32 µs and `QFFT1D<256>` 68 µs. The M7 takes 1.8 to 1.9 times
+fewer cycles than the F411 for the same transform.
+
 ### Twiddle tables in RAM (`TW=ram`, -O3)
 
 | N | F411 `QFFT1D` | F411 `QRFFT1D` | Speedup | L031 `QFFT1D` | L031 `QRFFT1D` | Speedup |
@@ -70,18 +87,21 @@ At 32 MHz and `-O3`, `QRFFT1D<256>` takes 1.9 ms and `QFFT1D<256>` 3.9 ms.
 | 512 | 104,300 | 48,659 | 2.14× | 265,047 | 129,374 | 2.05× |
 | 1024 | 212,324 | 107,238 | 1.98× | | | |
 
-RAM tables save 3 to 9% on the F411 and 1 to 3% on the L031.
+RAM tables save 3 to 9% on the F411 and 1 to 3% on the L031. On the H753, whose flash is read through the
+data cache, they make no real difference: `QFFT1D` is 1.1 to 1.4% faster with them up to N = 512 and 1.2%
+slower at 1,024, and `QRFFT1D` within 0.7% either way (-O3: 5,637, 12,228, 26,736, 58,051 and 125,921 cycles
+for `QFFT1D`; 2,646, 5,935, 12,972, 28,176 and 61,588 for `QRFFT1D`).
 
 ### `FFT1D<Q8.8>` (`IMG=fft1d`)
 
-| N | F411 -O3 | F411 -O2 | L031 -O3 | L031 -O2 |
-|---:|---:|---:|---:|---:|
-| 64 | 15,047 | 14,844 | 39,340 | 39,833 |
-| 128 | 33,787 | 33,336 | 89,790 | 90,911 |
-| 256 | 74,548 | 73,936 | 202,696 | 204,691 |
+| N | F411 -O3 | F411 -O2 | L031 -O3 | L031 -O2 | H753 -O3 | H753 -O2 |
+|---:|---:|---:|---:|---:|---:|---:|
+| 64 | 15,047 | 14,844 | 39,340 | 39,833 | 11,854 | 11,960 |
+| 128 | 33,787 | 33,336 | 89,790 | 90,911 | 26,837 | 27,032 |
+| 256 | 74,548 | 73,936 | 202,696 | 204,691 | 60,219 | 60,791 |
 
 `FFT1D<Q8.8, 256>` takes 6.3 ms on the 32 MHz M0+ at `-O3`. It is slower than `QFFT1D` at every size, on
-both boards.
+every board.
 
 ## What the numbers say
 
@@ -91,6 +111,9 @@ both boards.
   L031, 117 to 128.
 * `FFT1D<Q8.8>` costs 72 to 78 cycles per butterfly on the F411 at `-O3` and 198 to 205 on the L031, also
   smooth in N since #285 (below).
+* On the Cortex-M7 at `-O3` a `QFFT1D` butterfly costs 24 to 30 cycles and an `FFT1D<Q8.8>` one 59 to 62, and
+  `QRFFT1D` is 2.02 to 2.17 times faster than `QFFT1D`. The dual-issue M7 gains more on the int16 FFTs (1.8 to
+  1.9 times fewer cycles than the F411) than on `FFT1D<Q8.8>` (1.24 to 1.27 times).
 
 ## What changed in #284
 
@@ -131,7 +154,7 @@ earlier results, `FFT1D<Q8.8>` is 1.08 to 1.36 times faster on the F411 at `-O3`
 ## Reproduce
 
 With `arm-none-eabi-gcc`, `openocd`, a host `g++`, and the board attached (probe serials in
-`../framework_comparison_f411/local.mk`, as `STLINK_f411=` and `STLINK_l031=`, or `STLINK=<serial>`):
+`../framework_comparison_f411/local.mk`, as `STLINK_f411=`, `STLINK_l031=` and `STLINK_h753=`, or `STLINK=<serial>`):
 
 ```
 make LEVEL=O3 run                  # F411 -> results/raw_f411_O3.txt
@@ -142,6 +165,7 @@ make TW=ram LEVEL=O3 run           # -> results/raw_f411_O3_twram.txt
 make BOARD=l031 TW=ram LEVEL=O3 run
 make IMG=fft1d LEVEL=O3 run        # -> results/raw_fft1d_f411_O3.txt
 make IMG=fft1d BOARD=l031 LEVEL=O2 run
+make BOARD=h753 LEVEL=O3 run       # H753 -> results/raw_h753_O3.txt (also TW=ram, IMG=fft1d)
 ```
 
 `make` alone builds the image without flashing it. A changed tinymind header rebuilds the image and the

@@ -273,13 +273,13 @@ The divide-by-2 scaling at each stage means intermediate values never exceed the
 
 `FFT1D<Q8.8, N>` (the type of the fixed-point example above), cycles per forward transform, arm-none-eabi-gcc 13.2.1, `-O3`, median of 33 runs, output bit-identical to the host's:
 
-| FFT Size | Cortex-M0+ (L031) | Time @ 32 MHz | Cortex-M4F (F411) | Time @ 100 MHz |
-|---|---|---|---|---|
-| 64 | 39,340 | 1.2 ms | 15,047 | 0.15 ms |
-| 128 | 89,790 | 2.8 ms | 33,787 | 0.34 ms |
-| 256 | 202,696 | 6.3 ms | 74,548 | 0.75 ms |
+| FFT Size | Cortex-M0+ (L031) | Time @ 32 MHz | Cortex-M4F (F411) | Time @ 100 MHz | Cortex-M7 (H753) | Time @ 400 MHz |
+|---|---|---|---|---|---|---|
+| 64 | 39,340 | 1.2 ms | 15,047 | 0.15 ms | 11,854 | 0.03 ms |
+| 128 | 89,790 | 2.8 ms | 33,787 | 0.34 ms | 26,837 | 0.07 ms |
+| 256 | 202,696 | 6.3 ms | 74,548 | 0.75 ms | 60,219 | 0.15 ms |
 
-`-O2` is within 2% of these on both cores. Real-time processing at a 1 kHz sample rate is feasible up to 256-point FFTs on a 32 MHz Cortex-M0+: a 256-sample window takes 256 ms to fill and about 6 ms to transform. For int16 data, [`QFFT1D` and `QRFFT1D`](#int8-quantized-counterpart) are faster at every size. The bench is [`benchmarks/fft_onboard`](https://github.com/danmcleran/tinymind/tree/master/benchmarks/fft_onboard) (`IMG=fft1d`).
+`-O2` is within 2% of these on every core. Real-time processing at a 1 kHz sample rate is feasible up to 256-point FFTs on a 32 MHz Cortex-M0+: a 256-sample window takes 256 ms to fill and about 6 ms to transform. For int16 data, [`QFFT1D` and `QRFFT1D`](#int8-quantized-counterpart) are faster at every size. The bench is [`benchmarks/fft_onboard`](https://github.com/danmcleran/tinymind/tree/master/benchmarks/fft_onboard) (`IMG=fft1d`).
 
 ## Use Cases
 
@@ -312,20 +312,20 @@ rfft.forward(samples, re, im);                   // im[0] and im[N/2] are 0
 tinymind::QRFFT1D<N>::magnitudeSquared(re, im, power);
 ```
 
-It packs the samples into N/2 complex values (even samples real, odd samples imaginary), runs an N/2-point complex FFT on them, and separates the even and odd spectra in a final split step. At N = 256 that is 448 butterflies, 64 of them multiply-free, plus 128 split outputs, against 1,024 butterflies for `QFFT1D<256>`. Measured on two Cortex-M boards, it runs a little over twice as fast as `QFFT1D` with a zeroed imaginary buffer (see the table below). It reads the samples from a const buffer it leaves unchanged and writes N + 2 int16 values of output: when the samples already sit in their own buffer (an ADC or DMA buffer), that is the whole work space, against the 2N values `QFFT1D` needs for its in-place real and imaginary buffers. Counting the input buffer, `QRFFT1D` uses two int16 values more.
+It packs the samples into N/2 complex values (even samples real, odd samples imaginary), runs an N/2-point complex FFT on them, and separates the even and odd spectra in a final split step. At N = 256 that is 448 butterflies, 64 of them multiply-free, plus 128 split outputs, against 1,024 butterflies for `QFFT1D<256>`. Measured on three Cortex-M boards, it runs a little over twice as fast as `QFFT1D` with a zeroed imaginary buffer (see the table below). It reads the samples from a const buffer it leaves unchanged and writes N + 2 int16 values of output: when the samples already sit in their own buffer (an ADC or DMA buffer), that is the whole work space, against the 2N values `QFFT1D` needs for its in-place real and imaginary buffers. Counting the input buffer, `QRFFT1D` uses two int16 values more.
 
 Cycles per forward transform at `-O3`, arm-none-eabi-gcc 13.2.1, twiddle tables in flash, median of 33 runs; both transforms reproduce the host's output bit for bit:
 
-| N | Cortex-M4F (F411) `QFFT1D` | `QRFFT1D` | Speedup | Cortex-M0+ (L031) `QFFT1D` | `QRFFT1D` | Speedup |
-|---:|---:|---:|---:|---:|---:|---:|
-| 64 | 10,136 | 4,685 | 2.16× | 24,575 | 11,657 | 2.11× |
-| 128 | 22,757 | 10,808 | 2.11× | 55,290 | 27,013 | 2.05× |
-| 256 | 50,165 | 24,103 | 2.08× | 124,247 | 60,255 | 2.06× |
-| 512 | 112,346 | 53,427 | 2.10× | 269,153 | 133,729 | 2.01× |
-| 1024 | 233,516 | 118,027 | 1.98× | | | |
+| N | Cortex-M4F (F411) `QFFT1D` | `QRFFT1D` | Speedup | Cortex-M0+ (L031) `QFFT1D` | `QRFFT1D` | Speedup | Cortex-M7 (H753) `QFFT1D` | `QRFFT1D` | Speedup |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 64 | 10,136 | 4,685 | 2.16× | 24,575 | 11,657 | 2.11× | 5,717 | 2,629 | 2.17× |
+| 128 | 22,757 | 10,808 | 2.11× | 55,290 | 27,013 | 2.05× | 12,385 | 5,950 | 2.08× |
+| 256 | 50,165 | 24,103 | 2.08× | 124,247 | 60,255 | 2.06× | 27,117 | 12,969 | 2.09× |
+| 512 | 112,346 | 53,427 | 2.10× | 269,153 | 133,729 | 2.01× | 58,688 | 28,238 | 2.08× |
+| 1024 | 233,516 | 118,027 | 1.98× | | | | 124,400 | 61,595 | 2.02× |
 
-At N = 256 that is 0.24 ms against 0.50 ms on the 100 MHz Cortex-M4F, and 1.9 ms against 3.9 ms on the 32 MHz Cortex-M0+ (whose 8 KB of RAM stops the bench at N = 512). The `QFFT1D` column leaves out copying the samples in and zeroing the imaginary buffer, which a real-input caller also pays (1 to 3% at `-O3`). The `-O2` figures, the tables placed in RAM, and the bench itself are in [`benchmarks/fft_onboard`](https://github.com/danmcleran/tinymind/tree/master/benchmarks/fft_onboard); across all of them the speedup stays between 1.98 and 2.23.
+At N = 256 that is 0.24 ms against 0.50 ms on the 100 MHz Cortex-M4F, 1.9 ms against 3.9 ms on the 32 MHz Cortex-M0+ (whose 8 KB of RAM stops the bench at N = 512), and 32 µs against 68 µs on the 400 MHz Cortex-M7. The `QFFT1D` column leaves out copying the samples in and zeroing the imaginary buffer, which a real-input caller also pays (1 to 3% at `-O3`). The `-O2` figures, the tables placed in RAM, and the bench itself are in [`benchmarks/fft_onboard`](https://github.com/danmcleran/tinymind/tree/master/benchmarks/fft_onboard); across all of them the speedup stays between 1.98 and 2.23.
 
-On a core with a saturating instruction (`__ARM_FEATURE_SAT`, such as the Cortex-M4) each butterfly saturates its four outputs with `SSAT`; elsewhere with a plain conditional. On the Cortex-M4F at `-O3` a radix-2 butterfly costs 46 to 53 cycles, and 117 to 128 on the Cortex-M0+.
+On a core with a saturating instruction (`__ARM_FEATURE_SAT`, such as the Cortex-M4) each butterfly saturates its four outputs with `SSAT`; elsewhere with a plain conditional. On the Cortex-M4F at `-O3` a radix-2 butterfly costs 46 to 53 cycles, 24 to 30 on the dual-issue Cortex-M7, and 117 to 128 on the Cortex-M0+.
 
 Packing two real samples into one complex value lets a component of the inner FFT reach √2 times full scale, which a plain packed FFT would saturate on full-scale input such as clipped audio. `QRFFT1D` takes that headroom in the first inner stage, whose twiddle is exactly 1, so no int16 input can saturate an intermediate. The price is a little precision: against an exact DFT / N its largest bin error is about 1.3 to 1.7 times `QFFT1D`'s on the same input, which is a few LSB of the 16-bit spectrum, and its bins differ from `QFFT1D`'s by at most log2(N) LSB. Use `QFFT1D<N>` with a zeroed imaginary buffer when those LSB matter more than the halved work. The input buffer must not overlap the outputs.

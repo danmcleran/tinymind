@@ -24,7 +24,9 @@ SOFTWARE.
 results/raw_l031_<LEVEL>.txt into results/REPORT_l031.md with `report.py l031`,
 results/raw_mlperf_<LEVEL>.txt (SUITE=mlperf) into results/REPORT_mlperf.md
 with `report.py mlperf`, or results/raw_person_<LEVEL>.txt (SUITE=person) into
-results/REPORT_person.md with `report.py person`.
+results/REPORT_person.md with `report.py person`. `report.py h753`,
+`report.py h753-mlperf` and `report.py h753-person` do the same for the
+NUCLEO-H753ZI's results/raw_h753_*.txt.
 
 flash = image flash - baseline image flash - embedded test-set bytes
 ram   = (.data+.bss - baseline) + (peak stack - baseline peak stack)
@@ -42,6 +44,12 @@ BOARDS = {
                "out": "results/REPORT_mlperf.md"},
     "person": {"raw": "results/raw_person_{lv}.txt", "build": "build/person/{lv}", "mhz": 100,
                "out": "results/REPORT_person.md"},
+    "h753": {"raw": "results/raw_h753_{lv}.txt", "build": "build/h753/{lv}", "mhz": 400,
+             "out": "results/REPORT_h753.md"},
+    "h753-mlperf": {"raw": "results/raw_h753_mlperf_{lv}.txt", "build": "build/h753/mlperf/{lv}", "mhz": 400,
+                    "out": "results/REPORT_h753_mlperf.md"},
+    "h753-person": {"raw": "results/raw_h753_person_{lv}.txt", "build": "build/h753/person/{lv}", "mhz": 400,
+                    "out": "results/REPORT_h753_person.md"},
 }
 BOARD = BOARDS[sys.argv[1] if len(sys.argv) > 1 else "f411"]
 PERSON = BOARD["out"].endswith("_person.md")

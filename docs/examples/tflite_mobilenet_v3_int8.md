@@ -23,7 +23,7 @@ All 17,970 test outputs equal TFLM's, and the model is 98.4% accurate (the float
 
 On the left is the confusion matrix on the 1,797 test digits. On the right are the two squeeze-excite gates: for each digit, each channel's mean gate minus that channel's mean over all digits. The first gate barely depends on the digit (no digit moves a channel more than 0.023); the second, in the third block, opens or shuts single channels by up to 0.25 for one digit.
 
-On a Cortex-M4 at 100 MHz (NUCLEO-F411RE, `-O3`) one inference takes 1,415,032 cycles (14.2 ms) with scalar kernels and 910,571 (9.1 ms) with the Arm DSP backend, and its outputs match TFLM's. At `-Os` the model is 39,580 bytes of code and read-only data on a Cortex-M0+, more than the 32 KB of flash of the NUCLEO-L031K6; a part with 64 KB runs it.
+On a Cortex-M4 at 100 MHz (NUCLEO-F411RE, `-O3`) one inference takes 1,415,032 cycles (14.2 ms) with scalar kernels and 910,571 (9.1 ms) with the Arm DSP backend; on a Cortex-M7 at 400 MHz (NUCLEO-H753ZI) 899,490 (2.2 ms) and 586,351 (1.5 ms). Its outputs match TFLM's on both boards. At `-Os` the model is 39,580 bytes of code and read-only data on a Cortex-M0+, more than the 32 KB of flash of the NUCLEO-L031K6; a part with 64 KB runs it.
 
 ## Build and run
 

@@ -1,0 +1,14 @@
+img=int8 board=h753 level=O3 dsp=0 compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
+size   25036	      0	   3128	  28164	   6e04	build/h753/O3_layers/int8.elf
+# begin bench
+work=digits_int8 med=244187 min=244187 max=244192 stack=800 match=1 
+layer=c1_conv med=25240 
+layer=c2_conv med=186072 
+layer=add med=6715 
+layer=maxpool med=1316 
+layer=dw_conv med=5636 
+layer=pw_conv med=10316 
+layer=fc med=8310 
+layers_match=1 
+stack_baseline=200 static_ram=3128 
+# end bench

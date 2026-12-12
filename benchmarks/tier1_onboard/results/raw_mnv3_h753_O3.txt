@@ -1,0 +1,6 @@
+img=mnv3 board=h753 level=O3 dsp=0 compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
+size   63264	      0	   3348	  66612	  10434	build/h753/O3/mnv3.elf
+# begin bench
+work=mobilenet_v3 med=899490 min=898067 max=900057 stack=620 match=1 
+stack_baseline=128 static_ram=3348 
+# end bench

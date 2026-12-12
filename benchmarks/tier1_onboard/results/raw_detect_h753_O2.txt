@@ -1,0 +1,11 @@
+img=detect board=h753 level=O2 dsp=0 compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
+size  417016	      4	  57148	 474168	  73c38	build/h753/O2/detect.elf
+# begin bench
+work=detect_fast_192x3 med=51123 min=35163 max=54481 stack=292 match=1 
+detections=40 scratch=6632 
+work=detect_regular_192x3 med=54778 min=48007 max=56130 stack=292 match=1 
+detections=40 scratch=6180 
+work=detect_ssd_1917x90 med=2537348 min=2537252 max=2566556 stack=300 match=1 
+detections=20 scratch=56656 
+stack_baseline=176 static_ram=57148 
+# end bench

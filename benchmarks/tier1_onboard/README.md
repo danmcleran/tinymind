@@ -1,6 +1,6 @@
 # The Tier 1 work on the board
 
-Cycles per call, measured on two Cortex-M boards, for what #295 to #300 added:
+Cycles per call, measured on three Cortex-M boards, for what #295 to #300 added:
 
 * the generated digits model of [`examples/onnx_digits_int8`](../../examples/onnx_digits_int8) in its four
   variants: int8 (`model.hpp`), int8 with every weight layer on packed int4 weights (`model_int4.hpp`), with
@@ -18,10 +18,10 @@ Cycles per call, measured on two Cortex-M boards, for what #295 to #300 added:
   `QKMeansAnomalyTrainer<32, 8>::learn`;
 * detection post-processing, `QDetectionPostProcess` (`IMG=detect`): a small detector's heads, 8 x 8 cells
   x 3 anchors (192) with 3 classes and a background column, in the fast and the regular form (10
-  detections, score threshold 0.5, IoU 0.6), and on the F411 SSD MobileNet v1's shape, 1,917 anchors over
+  detections, score threshold 0.5, IoU 0.6), and on the F411 and the H753 SSD MobileNet v1's shape, 1,917 anchors over
   six feature maps with 90 classes and a background column, with the TF Object Detection API's export
   settings (fast form, 10 detections, score threshold 1e-8, so every anchor is a candidate, IoU 0.6);
-* TensorFlow Lite Micro's micro_speech on the F411 (`IMG=speech`,
+* TensorFlow Lite Micro's micro_speech on the F411 and the H753 (`IMG=speech`,
   [`examples/tflite_micro_speech_int8`](../../examples/tflite_micro_speech_int8)): its audio front end
   (`QMicroFrontend<480, 512, 40>`) on one 30 ms frame, and its keyword model on one second of features.
 
@@ -32,10 +32,14 @@ Cycles per call, measured on two Cortex-M boards, for what #295 to #300 added:
   `DSP=1`, which sets `TINYMIND_ENABLE_SIMD_ARM_DSP=1` (SMLAD dot products for int8 x int8).
 * **NUCLEO-L031K6**: STM32L031K6, Cortex-M0+ at 32 MHz, 1 flash wait state, 32 KB of flash and 8 KB of RAM. The
   board code extends SysTick to a 32-bit cycle counter.
+* **NUCLEO-H753ZI**: STM32H753ZI, Cortex-M7 at 400 MHz, 2 flash wait states, instruction and data caches on,
+  data and stack in the 128 KB DTCM (the F411's RAM budget). Cycles from the DWT cycle counter. Built with
+  and without `DSP=1`, like the F411, and runs every image the F411 runs; its figures are in
+  [NUCLEO-H753ZI](#nucleo-h753zi-cortex-m7-400-mhz) below.
 * arm-none-eabi-gcc 13.2.1, `-std=c++14`, at `-O2` and `-O3`. The board support and the ST-LINK selection are
   shared with [`../framework_comparison_f411`](../framework_comparison_f411).
 * One workload group per image (`IMG=int8 | int4 | palette | blob | mnv3 | 16x8 | tta | features | detect | speech`), so that each fits the L031K6's flash (all but `mnv3` and `speech`, which need more than its 32 KB; the L031's `detect` image leaves out SSD MobileNet's shape, and its `tta` image fits at `-O2` only and leaves out `forward()` and `calibrate()`).
-  On the F411 the model images also time each layer on its own (`LAYERS=1`, too big for the L031K6): the
+  On the F411 and the H753 the model images also time each layer on its own (`LAYERS=1`, too big for the L031K6): the
   seven layer objects of the generated model, called in `forward()`'s order, each in its own `noinline`
   function, with the final output checked against `forward()`'s.
 * Inputs: the first 8 test digits of the optical digits set, mapped through the models' input tables; 8
@@ -251,21 +255,105 @@ adapted channel a requantizer, a bias and two 64-bit statistics, over 40 channel
 bytes; the calibration's 672 bytes are needed only while calibrating. The L031 -O2 image is 29,396 bytes
 of flash.
 
+### NUCLEO-H753ZI (Cortex-M7, 400 MHz)
+
+The same images, measured at #376 with the same compiler; every output hash matched. Cycles per call,
+milliseconds at 400 MHz in brackets. Each layer's own time is in the `results/raw_*_h753_*_layers.txt`
+files.
+
+| Digits model | -O3 scalar | -O3 DSP | -O2 scalar | -O2 DSP |
+|---|---:|---:|---:|---:|
+| int8 | 244,187 (0.61) | 101,201 (0.25) | 257,549 | 115,434 |
+| int4 | 216,030 (0.54) | 105,748 (0.26) | 242,301 | 120,003 |
+| palettized, 3-bit | 237,409 (0.59) | 116,480 (0.29) | 260,243 | 140,647 |
+| 16x8 | 216,105 (0.54) | 108,384 (0.27) | 265,686 | 130,645 |
+| int4 / int8 | 0.88 | 1.04 | 0.94 | 1.04 |
+| palettized / int8 | 0.97 | 1.15 | 1.01 | 1.22 |
+| 16x8 / int8 | 0.88 | 1.07 | 1.03 | 1.13 |
+| int8, `LAYERS=0` | 242,472 | 98,871 | 255,467 | 112,324 |
+| bound to its blob (`LAYERS=0`) | 224,284 | 106,888 | 264,115 | 119,694 |
+| blob / int8 | 0.925 | 1.081 | 1.034 | 1.066 |
+| bind (CRCs and decode) | 57,428 | 57,417 | 57,483 | 57,485 |
+| MobileNetV3 (`IMG=mnv3`) | 899,490 (2.25) | 586,351 (1.47) | 971,336 | 666,464 |
+
+| Other workloads | -O3 | -O2 |
+|---|---:|---:|
+| Log-mel frame, 256 samples, 32 bands | 27,028 (0.07) | 28,392 |
+| MFCC, 32 bands -> 13 | 1,854 | 1,860 |
+| k-means score, 32 features x 8 clusters | 1,771 | 1,768 |
+| Gaussian score, 32 features x 4 components | 894 | 1,424 |
+| Full-covariance Gaussian score, 32 features x 1 component | 2,417 | 3,045 |
+| k-means learning step, 32 x 8 | 4,129 | 4,176 |
+| micro_speech front end, one 30 ms frame | 83,821 (0.21) | 88,559 |
+| micro_speech keyword model, scalar | 706,549 (1.77) | 741,411 |
+| micro_speech keyword model, DSP | 539,145 (1.35) | 538,026 |
+| Detection, 192 anchors x 3 classes, fast | 48,447 (0.12) | 51,123 |
+| Detection, 192 anchors x 3 classes, regular | 52,723 (0.13) | 54,778 |
+| Detection, 1,917 anchors x 90 classes, fast | 2,399,863 (6.00) | 2,537,348 |
+
+The log-mel, anomaly and detection workloads use no int8 x int8 dot product, and their `DSP=1` figures are
+identical; the micro_speech front end's differ by at most 185 cycles.
+
+On-device training (`IMG=train`, scalar build; one image holds every method, as on the F411). `backward()`
+with float deltas, and float against q12.20:
+
+| Method | -O3 forward | -O3 backward | -O2 backward | -O3 float / q12.20 | -O2 float / q12.20 |
+|---|---:|---:|---:|---:|---:|
+| `head` | 219,473 | 144,163 (0.36) | 144,140 | 144,163 / 75,688 | 144,140 / 78,490 |
+| `bias` | 219,551 | 60,571 (0.15) | 65,311 | 60,571 / 30,604 | 65,311 / 33,492 |
+| `bias_head` | 219,826 | 204,415 (0.51) | 208,310 | 204,415 / 102,230 | 208,310 / 110,876 |
+| `sparse` | 219,270 | 210,660 (0.53) | 217,514 | 210,660 / 105,046 | 217,514 / 116,005 |
+| `last_two` | 218,966 | 188,108 (0.47) | 207,991 | 188,108 / 99,737 | 207,991 / 108,611 |
+| `all_bias_head` | 229,598 | 282,245 (0.71) | 313,542 | 282,245 / 149,654 | 313,542 / 186,789 |
+
+Test-time adaptation (`IMG=tta`, `adapt_pixel_step=4`):
+
+| | -O3 scalar | -O3 DSP | -O2 scalar | -O2 DSP |
+|---|---:|---:|---:|---:|
+| `forward()` | 243,029 | 99,512 | 259,374 | 117,441 |
+| `forwardAdapted()`, observing the frame | 294,985 | 171,661 | 370,896 | 229,252 |
+| `forwardAdapted()`, not observing | 223,924 | 101,223 | 259,375 | 117,486 |
+| `calibrate()` | 305,735 | 163,704 | 349,751 | 208,002 |
+| observing / `forward()` | 1.21 | 1.73 | 1.43 | 1.95 |
+
+What the Cortex-M7 changes:
+
+* **Inference takes 1.5 to 2.4 times fewer cycles than on the F411, and SMLAD gains less.** The
+  scalar int8 digits model takes 1.95 times fewer cycles than on the F411 at -O3 and the SMLAD one 1.64
+  times fewer, so the DSP backend cuts the model's cycles 2.41 times on the M7 against 2.87 times on the M4:
+  the M7 issues two instructions per cycle, which helps the scalar kernels more than the SMLAD ones.
+  MobileNetV3 and detection take 1.5 to 1.7 times fewer cycles, the log-mel frame 1.73 times, the anomaly
+  scores 2.0 to 2.4 times; the k-means learning step only 1.3 times.
+* **16x8 costs far less over int8 than on the F411.** With the DSP backend 16x8 costs 7%
+  more than int8 with the DSP backend (22% on the F411), int4 4% (also 4%), palettized weights 15% (11%).
+  Without the DSP backend at -O3 int4 and 16x8 are both 12% faster than int8.
+* **Some figures move with code placement.** At -O3 with scalar kernels the blob model is 7.5% faster than
+  the int8 model it is built from, and `forwardAdapted()` without observing is 8% faster than
+  `forward()` in the same image, although each does the same arithmetic as the other or more; at -O2 and
+  with SMLAD the order is as expected. Compare H753 images that hold the same code, or read the per-layer
+  files.
+* **Float training gains nothing from the M7.** Float `backward()` takes 0.87 to 1.15 times its F411 cycles
+  while the forward pass takes half, so a step costs 1.28 to 1.96 inferences (1.16 to 1.46 on the F411) for
+  the five methods that also run on the L031. q12.20 deltas halve `backward()` (0.50 to 0.53 of the float
+  figure at -O3).
+* **micro_speech can score every frame.** The front end takes 1% of each 20 ms frame and the keyword model
+  1.35 ms with SMLAD, so scoring every frame takes 7.8% of the CPU.
+
 ### Stack
 
 The deepest stack each workload adds, above what the harness itself uses at the same point (`-O3`):
 
-| | F411 DSP | L031 |
-|---|---:|---:|
-| digits int8 | 636 B | 1,420 B |
-| digits int4 | 1,340 B | 2,092 B |
-| digits palettized | 1,164 B | 1,964 B |
-| digits 16x8 | 936 B | 1,460 B |
-| digits, `forwardAdapted()` | 740 B | 1,444 B (-O2) |
-| log-mel frame | 88 B | 148 B |
-| micro_speech front end frame | 332 B | |
-| micro_speech keyword model | 756 B | |
-| MFCC, k-means, both Gaussians, learning | 0 to 36 B | 0 to 36 B |
+| | F411 DSP | L031 | H753 DSP |
+|---|---:|---:|---:|
+| digits int8 | 636 B | 1,420 B | 636 B |
+| digits int4 | 1,340 B | 2,092 B | 1,372 B |
+| digits palettized | 1,164 B | 1,964 B | 1,164 B |
+| digits 16x8 | 936 B | 1,460 B | 936 B |
+| digits, `forwardAdapted()` | 740 B | 1,444 B (-O2) | 728 B |
+| log-mel frame | 88 B | 148 B | 96 B |
+| micro_speech front end frame | 332 B | | 328 B |
+| micro_speech keyword model | 756 B | | 760 B |
+| MFCC, k-means, both Gaussians, learning | 0 to 36 B | 0 to 36 B | 0 B |
 
 ## What the numbers say
 
@@ -342,7 +430,8 @@ make BOARD=l031 LEVEL=O2 all-run    # Cortex-M0+
 make BOARD=l031 IMG=features run    # one image
 make BOARD=l031 LEVEL=O2 IMG=train TRAIN=sparse run   # one training method on the L031
 make BOARD=l031 IMG=train VALUE=q TRAIN=sparse run    # the same with q12.20 deltas
+make BOARD=h753 all-run             # Cortex-M7 (also DSP=1, LEVEL=O2)
 ```
 
 `make run` writes `results/raw_<img>_<board>_<level>[_dsp][_layers][_q][_<method>].txt`. The probe serials come from
-`../framework_comparison_f411/local.mk` (`STLINK_f411`, `STLINK_l031`) or `STLINK=<serial>`.
+`../framework_comparison_f411/local.mk` (`STLINK_f411`, `STLINK_l031`, `STLINK_h753`) or `STLINK=<serial>`.

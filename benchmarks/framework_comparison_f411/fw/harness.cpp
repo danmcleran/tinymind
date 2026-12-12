@@ -20,7 +20,7 @@
 * SOFTWARE.
 */
 
-// Times one backend on the F411 and prints a key=value report over the VCP.
+// Times one backend on the board and prints a key=value report over the VCP.
 #include "board.hpp"
 #include "backend.hpp"
 

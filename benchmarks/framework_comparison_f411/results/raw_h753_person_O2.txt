@@ -1,0 +1,291 @@
+level=O2
+image=baseline
+# begin bench
+name=baseline
+setup_rc=0
+setup_cycles=47
+infer_min=12
+infer_med=12
+infer_max=19
+n_test=1
+hash=0x811C9DC5
+stack_bytes=120
+static_ram=132
+arena_used=0
+# end bench
+level=O2
+image=tm_person
+# begin bench
+name=tinymind_int8/person
+setup_rc=0
+setup_cycles=46
+infer_min=27455958
+infer_med=27456181
+infer_max=27456756
+n_test=4
+hash=0x9602DBF1
+hash_match=1
+stack_bytes=1268
+static_ram=64648
+arena_used=55296
+# end bench
+level=O2
+image=tm_person_dsp
+# begin bench
+name=tinymind_int8+dsp/person
+setup_rc=0
+setup_cycles=28
+infer_min=14850422
+infer_med=14850936
+infer_max=14851788
+n_test=4
+hash=0x9602DBF1
+hash_match=1
+stack_bytes=1268
+static_ram=64648
+arena_used=55296
+# end bench
+level=O2
+image=tm_person_all
+# begin bench
+name=tinymind_int8/person_all
+setup_rc=0
+setup_cycles=50
+infer_min=27527161
+infer_med=27527365
+infer_max=27527555
+n_test=4
+hash=0x9602DBF1
+hash_match=1
+stack_bytes=1268
+static_ram=55432
+arena_used=46080
+# end bench
+level=O2
+image=tm_person_all_dsp
+# begin bench
+name=tinymind_int8+dsp/person_all
+setup_rc=0
+setup_cycles=41
+infer_min=14690445
+infer_med=14690669
+infer_max=14690975
+n_test=4
+hash=0x9602DBF1
+hash_match=1
+stack_bytes=1268
+static_ram=55432
+arena_used=46080
+# end bench
+level=O2
+image=tm_person_rows
+# begin bench
+name=tinymind_int8/person_rows
+setup_rc=0
+setup_cycles=37
+infer_min=29203402
+infer_med=29204448
+infer_max=29205432
+n_test=4
+hash=0x9602DBF1
+hash_match=1
+stack_bytes=1260
+static_ram=27016
+arena_used=17664
+# end bench
+level=O2
+image=tm_person_rows_dsp
+# begin bench
+name=tinymind_int8+dsp/person_rows
+setup_rc=0
+setup_cycles=28
+infer_min=15107006
+infer_med=15107960
+infer_max=15109530
+n_test=4
+hash=0x9602DBF1
+hash_match=1
+stack_bytes=1276
+static_ram=27016
+arena_used=17664
+# end bench
+level=O2
+image=tflm_cmsis_person_int8
+# begin bench
+name=tflm_int8+cmsis/person
+setup_rc=0
+setup_cycles=1337633
+infer_min=15949618
+infer_med=15949954
+infer_max=15950248
+n_test=4
+hash=0x9602DBF1
+hash_match=1
+stack_bytes=1308
+static_ram=82868
+arena_used=82308
+# end bench
+level=O2
+image=tflm_ref_person_int8
+# begin bench
+name=tflm_int8+ref/person
+setup_rc=0
+setup_cycles=1291331
+infer_min=87408459
+infer_med=87419927
+infer_max=87429737
+n_test=4
+hash=0x9602DBF1
+hash_match=1
+stack_bytes=732
+static_ram=82852
+arena_used=82292
+# end bench
+level=O2
+image=tm_person_dsp_prof
+# begin bench
+name=tinymind_int8+dsp/person
+setup_rc=0
+setup_cycles=50
+infer_min=14334375
+infer_med=14334599
+infer_max=14336514
+n_test=4
+hash=0x9602DBF1
+hash_match=1
+stack_bytes=1140
+static_ram=64648
+arena_used=55296
+layer.0.dwconv0=604239
+layer.1.dwconv1=738590
+layer.2.conv2=867319
+layer.3.dwconv3=503862
+layer.4.conv4=638207
+layer.5.dwconv5=737401
+layer.6.conv6=1048534
+layer.7.dwconv7=276112
+layer.8.conv8=527838
+layer.9.dwconv9=470662
+layer.10.conv10=809640
+layer.11.dwconv11=166434
+layer.12.conv12=413223
+layer.13.dwconv13=278226
+layer.14.conv14=731619
+layer.15.dwconv15=278142
+layer.16.conv16=731416
+layer.17.dwconv17=278093
+layer.18.conv18=731325
+layer.19.dwconv19=278122
+layer.20.conv20=731417
+layer.21.dwconv21=278131
+layer.22.conv22=731304
+layer.23.dwconv23=124010
+layer.24.conv24=398497
+layer.25.dwconv25=224888
+layer.26.conv26=729130
+layer.27.avgpool27=4954
+layer.28.conv28=1291
+layer.29.softmax30=1035
+# end bench
+level=O2
+image=tm_person_rows_dsp_prof
+# begin bench
+name=tinymind_int8+dsp/person_rows
+setup_rc=0
+setup_cycles=36
+infer_min=15350578
+infer_med=15351408
+infer_max=15352618
+n_test=4
+hash=0x9602DBF1
+hash_match=1
+stack_bytes=1252
+static_ram=27016
+arena_used=17664
+layer.0.dwconv0=8427798
+layer.1.dwconv1=12
+layer.2.conv2=13
+layer.3.dwconv3=13
+layer.4.conv4=11
+layer.5.dwconv5=12
+layer.6.conv6=13
+layer.7.dwconv7=12
+layer.8.conv8=10
+layer.9.dwconv9=10
+layer.10.conv10=12
+layer.11.dwconv11=11
+layer.12.conv12=413189
+layer.13.dwconv13=277905
+layer.14.conv14=730256
+layer.15.dwconv15=277632
+layer.16.conv16=729937
+layer.17.dwconv17=277590
+layer.18.conv18=730047
+layer.19.dwconv19=277590
+layer.20.conv20=729987
+layer.21.dwconv21=277583
+layer.22.conv22=729964
+layer.23.dwconv23=123796
+layer.24.conv24=397699
+layer.25.dwconv25=223941
+layer.26.conv26=729139
+layer.27.avgpool27=4928
+layer.28.conv28=1290
+layer.29.softmax30=1203
+# end bench
+level=O2
+image=tflm_cmsis_person_int8_prof
+# begin bench
+name=tflm_int8+cmsis/person
+setup_rc=0
+setup_cycles=1350355
+infer_min=15955775
+infer_med=15956018
+infer_max=15956454
+n_test=4
+hash=0x9602DBF1
+hash_match=1
+stack_bytes=1580
+static_ram=83284
+arena_used=82308
+layer.0.DEPTHWISE_CONV_2D=1274531
+layer.1.DEPTHWISE_CONV_2D=1054637
+layer.2.CONV_2D=1393508
+layer.3.DEPTHWISE_CONV_2D=509140
+layer.4.CONV_2D=757186
+layer.5.DEPTHWISE_CONV_2D=987223
+layer.6.CONV_2D=1053736
+layer.7.DEPTHWISE_CONV_2D=247485
+layer.8.CONV_2D=533698
+layer.9.DEPTHWISE_CONV_2D=478486
+layer.10.CONV_2D=812384
+layer.11.DEPTHWISE_CONV_2D=120092
+layer.12.CONV_2D=429814
+layer.13.DEPTHWISE_CONV_2D=227339
+layer.14.CONV_2D=729110
+layer.15.DEPTHWISE_CONV_2D=227918
+layer.16.CONV_2D=729153
+layer.17.DEPTHWISE_CONV_2D=227959
+layer.18.CONV_2D=729155
+layer.19.DEPTHWISE_CONV_2D=227301
+layer.20.CONV_2D=729276
+layer.21.DEPTHWISE_CONV_2D=227911
+layer.22.CONV_2D=729097
+layer.23.DEPTHWISE_CONV_2D=57670
+layer.24.CONV_2D=470908
+layer.25.DEPTHWISE_CONV_2D=104266
+layer.26.CONV_2D=867150
+layer.27.AVERAGE_POOL_2D=12234
+layer.28.CONV_2D=3363
+layer.29.RESHAPE=530
+layer.30.SOFTMAX=1663
+# end bench
+size image=baseline flash=2480 ram=132
+size image=tm_person flash=317260 ram=64648
+size image=tm_person_dsp flash=325244 ram=64648
+size image=tm_person_all flash=317208 ram=55432
+size image=tm_person_all_dsp flash=325272 ram=55432
+size image=tm_person_rows flash=326352 ram=27016
+size image=tm_person_rows_dsp flash=335360 ram=27016
+size image=tflm_cmsis_person_int8 flash=409048 ram=82868
+size image=tflm_ref_person_int8 flash=374576 ram=82852
