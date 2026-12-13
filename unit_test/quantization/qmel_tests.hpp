@@ -411,3 +411,51 @@ BOOST_AUTO_TEST_CASE(qmel_mfcc_matches_float_dct)
         BOOST_TEST(std::abs(out[c]) <= 2);
     }
 }
+
+namespace qmel_test
+{
+    // QMfcc::forward computes two coefficients per pass (one on Thumb-1); this
+    // checks every shape against the plain one-row sum, bit for bit, over the
+    // full int16 range of both the table and the input.
+    template<std::size_t NumBands, std::size_t NumCoeffs>
+    void checkMfccExact(unsigned seed)
+    {
+        std::mt19937 rng(seed);
+        std::uniform_int_distribution<int> value(-32768, 32767);
+        int16_t table[NumCoeffs * NumBands];
+        for (std::size_t i = 0; i < NumCoeffs * NumBands; ++i)
+        {
+            table[i] = static_cast<int16_t>(value(rng));
+        }
+        const tinymind::QMfcc<NumBands, NumCoeffs> mfcc = {table};
+        for (int trial = 0; trial < 50; ++trial)
+        {
+            int16_t logMel[NumBands];
+            for (std::size_t m = 0; m < NumBands; ++m)
+            {
+                logMel[m] = static_cast<int16_t>(value(rng));
+            }
+            int32_t out[NumCoeffs];
+            mfcc.forward(logMel, out);
+            for (std::size_t c = 0; c < NumCoeffs; ++c)
+            {
+                int64_t acc = 0;
+                for (std::size_t m = 0; m < NumBands; ++m)
+                {
+                    acc += static_cast<int64_t>(table[c * NumBands + m]) * logMel[m];
+                }
+                const int32_t expected = static_cast<int32_t>((acc + (static_cast<int64_t>(1) << 14)) >> 15);
+                BOOST_TEST(out[c] == expected, "coefficient " << c << " of " << NumCoeffs);
+            }
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(qmel_mfcc_is_exact_for_every_coefficient_count)
+{
+    qmel_test::checkMfccExact<32, 1>(1);
+    qmel_test::checkMfccExact<32, 2>(2);
+    qmel_test::checkMfccExact<32, 13>(3);
+    qmel_test::checkMfccExact<40, 40>(4);
+    qmel_test::checkMfccExact<5, 3>(5);
+}
