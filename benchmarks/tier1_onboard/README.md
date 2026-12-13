@@ -128,7 +128,7 @@ and 24,844 cycles, with and without `DSP=1` alike.
 
 | | F411 -O3 | F411 -O2 | L031 -O3 | L031 -O2 |
 |---|---:|---:|---:|---:|
-| Log-mel frame, 256 samples, 32 bands | 46,947 (0.47) | 47,594 | 185,172 (5.79) | 187,724 |
+| Log-mel frame, 256 samples, 32 bands | 46,947 (0.47) | 47,594 | 174,213 (5.44) | 181,409 |
 | MFCC, 32 bands -> 13 | 2,742 | 2,774 | 33,567 (1.05) | 33,561 |
 | k-means score, 32 features x 8 clusters | 3,577 | 3,902 | 23,570 (0.74) | 23,684 |
 | Gaussian score, 32 features x 4 components | 1,964 | 2,479 | 12,435 (0.39) | 13,330 |
@@ -413,7 +413,7 @@ The deepest stack each workload adds, above what the harness itself uses at the 
   16x8 c2_conv is 1.19 times the int8 one with SMLAD, which reads four int8 activations per load to the
   16x8 kernel's two.
 * **The audio front end fits a Cortex-M0+ in real time.** At 3.2 kHz a 256-sample frame lasts 80 ms; the
-  log-mel frame and a k-means score take 6.5 ms of it at 32 MHz (8% of the CPU), and learning one frame
+  log-mel frame and a k-means score take 6.2 ms of it at 32 MHz (8% of the CPU), and learning one frame
   takes 1 ms more. On the F411 the same work takes 0.5 ms.
 * **micro_speech runs in real time on the F411 with room to spare.** A new frame arrives every 20 ms; the
   front end takes 1.3 ms of it (6.5% of the CPU). Scoring the last second takes 15.4 ms with scalar kernels

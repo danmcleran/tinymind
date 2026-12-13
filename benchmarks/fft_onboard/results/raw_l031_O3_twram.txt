@@ -1,8 +1,8 @@
 board=l031 level=O3 compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
 # begin bench
 twiddles=ram
-N=64 load_med=468 qfft_min=24248 qfft_med=24248 qfft_max=24248 qrfft_min=11433 qrfft_med=11433 qrfft_max=11433 qfft_match=1 qrfft_match=1 
-N=128 load_med=750 qfft_min=54514 qfft_med=54514 qfft_max=54514 qrfft_min=26532 qrfft_med=26532 qrfft_max=26532 qfft_match=1 qrfft_match=1 
-N=256 load_med=1310 qfft_min=120654 qfft_med=120654 qfft_max=120654 qrfft_min=59165 qrfft_med=59165 qrfft_max=59165 qfft_match=1 qrfft_match=1 
-N=512 load_med=2430 qfft_min=265047 qfft_med=265047 qfft_max=265047 qrfft_min=129374 qrfft_med=129374 qrfft_max=129412 qfft_match=1 qrfft_match=1 
+N=64 load_med=468 qfft_min=18328 qfft_med=18328 qfft_max=18328 qrfft_min=9536 qrfft_med=9536 qrfft_max=9536 qfft_match=1 qrfft_match=1 
+N=128 load_med=750 qfft_min=40722 qfft_med=40722 qfft_max=40722 qrfft_min=21638 qrfft_med=21638 qrfft_max=21638 qfft_match=1 qrfft_match=1 
+N=256 load_med=1310 qfft_min=89980 qfft_med=89980 qfft_max=89980 qrfft_min=47474 qrfft_med=47474 qrfft_max=47474 qfft_match=1 qrfft_match=1 
+N=512 load_med=2430 qfft_min=196453 qfft_med=196453 qfft_max=196453 qrfft_min=103151 qrfft_med=103151 qrfft_max=103190 qfft_match=1 qrfft_match=1 
 # end bench
