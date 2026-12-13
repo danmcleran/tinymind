@@ -90,9 +90,9 @@ test digits match TFLM's):
 
 | | Cycles | Time | Stack |
 |---|---:|---:|---:|
-| Cortex-M4, scalar kernels (NUCLEO-F411RE, 100 MHz) | 1,415,032 | 14.2 ms | 444 B |
+| Cortex-M4, scalar kernels (NUCLEO-F411RE, 100 MHz) | 1,273,872 | 12.7 ms | 632 B |
 | Cortex-M4, Arm DSP backend | 910,571 | 9.1 ms | 528 B |
-| Cortex-M7, scalar kernels (NUCLEO-H753ZI, 400 MHz) | 899,490 | 2.2 ms | 492 B |
+| Cortex-M7, scalar kernels (NUCLEO-H753ZI, 400 MHz) | 820,124 | 2.1 ms | 616 B |
 | Cortex-M7, Arm DSP backend | 586,351 | 1.5 ms | 528 B |
 
 Compiled at `-Os`, a translation unit holding only `model.hpp` and a `main`

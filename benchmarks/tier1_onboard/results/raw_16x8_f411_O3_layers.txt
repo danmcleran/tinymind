@@ -1,13 +1,13 @@
-img=16x8 board=f411 level=O3 dsp=0 compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
-size   35384	      0	   5192	  40576	   9e80	build/f411/O3_layers/16x8.elf
+img=16x8 board=f411 level=O3 dsp=0 toolchain=gcc compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
+size   35896	      0	   5192	  41088	   a080	build/f411/O3_layers/16x8.elf
 # begin bench
-work=digits_16x8 med=452807 min=452807 max=452808 stack=1232 match=1 
-layer=c1_conv med=35141 
-layer=c2_conv med=345821 
-layer=add med=17331 
+work=digits_16x8 med=246343 min=246343 max=246345 stack=1220 match=1 
+layer=c1_conv med=35172 
+layer=c2_conv med=139465 
+layer=add med=17322 
 layer=maxpool med=2113 
-layer=dw_conv med=10495 
-layer=pw_conv med=17781 
+layer=dw_conv med=9897 
+layer=pw_conv med=18299 
 layer=fc med=23616 
 layers_match=1 
 stack_baseline=272 static_ram=5192 

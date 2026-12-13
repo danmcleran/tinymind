@@ -53,9 +53,9 @@ image=tm_kws
 name=tinymind_int8/kws
 setup_rc=0
 setup_cycles=21
-infer_min=254766
-infer_med=254766
-infer_max=254768
+infer_min=236046
+infer_med=236046
+infer_max=236046
 n_test=8
 hash=0x6B1854D3
 hash_match=1
@@ -237,22 +237,22 @@ image=tm_kws_prof
 # begin bench
 name=tinymind_int8/kws
 setup_rc=0
-setup_cycles=19
-infer_min=256627
-infer_med=256630
-infer_max=256630
+setup_cycles=21
+infer_min=231880
+infer_med=231900
+infer_max=231900
 n_test=8
 hash=0x6B1854D3
 hash_match=1
 stack_bytes=700
 static_ram=9408
 arena_used=0
-layer.0.conv3x3=183748
-layer.1.maxpool=10158
-layer.2.dwconv3x3=20668
-layer.3.pwconv=41835
-layer.4.avgpool=2282
-layer.5.fc=1302
+layer.0.conv3x3=151112
+layer.1.maxpool=10161
+layer.2.dwconv3x3=20660
+layer.3.pwconv=41825
+layer.4.avgpool=2281
+layer.5.fc=1289
 # end bench
 level=O3
 image=tm_kws_dsp_prof
@@ -321,7 +321,7 @@ layer.5.FULLY_CONNECTED=2031
 size image=baseline flash=2592 ram=132
 size image=tm_mlp flash=31840 ram=256
 size image=tm_mlp_dsp flash=33668 ram=256
-size image=tm_kws flash=12400 ram=4976
+size image=tm_kws flash=12472 ram=4976
 size image=tm_kws_dsp flash=12044 ram=4976
 size image=tflm_cmsis_mlp_int8 flash=66616 ram=2004
 size image=tflm_ref_mlp_int8 flash=55544 ram=1908

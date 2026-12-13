@@ -1,0 +1,14 @@
+img=16x8 board=f411 level=O3 dsp=0 toolchain=clang compiler=Ubuntu clang version 18.1.3 (1ubuntu1)
+size   31520	      0	   5192	  36712	   8f68	build/f411/O3_layers-clang/16x8.elf
+# begin bench
+work=digits_16x8 med=310155 min=310155 max=310155 stack=1016 match=1 
+layer=c1_conv med=45565 
+layer=c2_conv med=180854 
+layer=add med=20615 
+layer=maxpool med=1924 
+layer=dw_conv med=14507 
+layer=pw_conv med=27520 
+layer=fc med=19293 
+layers_match=1 
+stack_baseline=80 static_ram=5192 
+# end bench

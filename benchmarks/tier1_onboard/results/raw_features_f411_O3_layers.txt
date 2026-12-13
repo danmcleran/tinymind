@@ -1,11 +1,11 @@
 img=features board=f411 level=O3 dsp=0 toolchain=gcc compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
-size   13024	      4	   3304	  16332	   3fcc	build/f411/O3_layers/features.elf
+size   12888	      4	   3304	  16196	   3f44	build/f411/O3_layers/features.elf
 # begin bench
-work=logmel_256x32 med=46947 min=46930 max=46971 stack=248 match=1 
-work=mfcc_32x13 med=2742 min=2742 max=2742 stack=160 match=1 
-work=kmeans_score_32x8 med=3577 min=3577 max=3578 stack=160 match=1 
-work=gaussian_score_32x4 med=1964 min=1964 max=1967 stack=160 match=1 
-work=full_gaussian_score_32x1 med=5686 min=5686 max=5686 stack=160 match=1 
-work=kmeans_learn_32x8 med=2930 min=2912 max=2981 stack=160 match=1 
+work=logmel_256x32 med=39086 min=39074 max=39101 stack=248 match=1 
+work=mfcc_32x13 med=2742 min=2742 max=2746 stack=160 match=1 
+work=kmeans_score_32x8 med=3559 min=3559 max=3562 stack=160 match=1 
+work=gaussian_score_32x4 med=1964 min=1964 max=1964 stack=160 match=1 
+work=full_gaussian_score_32x1 med=5686 min=5686 max=5689 stack=160 match=1 
+work=kmeans_learn_32x8 med=2930 min=2912 max=2983 stack=160 match=1 
 stack_baseline=160 static_ram=3304 
 # end bench

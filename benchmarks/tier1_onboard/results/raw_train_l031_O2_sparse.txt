@@ -1,8 +1,8 @@
-img=train board=l031 level=O2 dsp=0 compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
-size   25932	      0	   5728	  31660	   7bac	build/l031/O2_sparse/train.elf
+img=train board=l031 level=O2 dsp=0 toolchain=gcc compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
+size   26008	      0	   5728	  31736	   7bf8	build/l031/O2_sparse/train.elf
 # begin bench
-work=train_sparse_forward med=788810 min=788720 max=788888 stack=1644 match=1 
-work=train_sparse_backward med=4370444 min=4020644 max=4502751 stack=1644 match=1 
+work=train_sparse_forward med=782904 min=782817 max=782984 stack=1644 match=1 
+work=train_sparse_backward med=4364823 min=4013118 max=4497916 stack=1644 match=1 
 trainable=2824 deltas=1536 arena=1024 
 stack_baseline=336 static_ram=5728 
 # end bench

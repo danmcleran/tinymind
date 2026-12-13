@@ -1,6 +1,6 @@
-img=16x8 board=l031 level=O3 dsp=0 compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
-size   24632	      0	   3228	  27860	   6cd4	build/l031/O3/16x8.elf
+img=16x8 board=l031 level=O3 dsp=0 toolchain=gcc compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
+size   25216	      0	   3228	  28444	   6f1c	build/l031/O3/16x8.elf
 # begin bench
-work=digits_16x8 med=853668 min=853601 max=853708 stack=1732 match=1 
+work=digits_16x8 med=673564 min=673523 max=673617 stack=1764 match=1 
 stack_baseline=272 static_ram=3228 
 # end bench

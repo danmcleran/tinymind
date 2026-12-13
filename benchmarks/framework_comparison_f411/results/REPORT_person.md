@@ -2,11 +2,11 @@
 
 | Framework | O2 cycles | O3 cycles | O3 us @100MHz | flash O2 / O3 (B) | RAM (B) | int8 bit-exact |
 |---|---:|---:|---:|---:|---:|---|
-| tinymind int8, default arena plan (scalar) | 49,986,294 | 48,068,165 | 480,682 | 278,352 / 280,212 | 65,664 | yes |
+| tinymind int8, default arena plan (scalar) | 34,725,995 | 34,181,900 | 341,819 | 294,972 / 297,644 | 65,692 | yes |
 | tinymind int8, default arena plan (+SMLAD) | 23,761,170 | 22,725,002 | 227,250 | 287,184 / 291,100 | 65,672 | yes |
-| tinymind int8, overlap=all (scalar) | 49,384,564 | 48,238,327 | 482,383 | 278,264 / 280,284 | 56,448 | yes |
+| tinymind int8, overlap=all (scalar) | 34,919,095 | 34,176,769 | 341,768 | 294,964 / 298,688 | 56,476 | yes |
 | tinymind int8, overlap=all (+SMLAD) | 23,708,138 | 22,588,093 | 225,881 | 287,240 / 289,048 | 56,456 | yes |
-| tinymind int8, row-streamed (scalar) | 52,607,302 | 54,104,943 | 541,049 | 287,316 / 301,600 | 28,028 | yes |
+| tinymind int8, row-streamed (scalar) | 34,839,277 | 37,248,981 | 372,490 | 305,520 / 318,256 | 28,088 | yes |
 | tinymind int8, row-streamed (+SMLAD) | 25,127,634 | 25,873,814 | 258,738 | 297,520 / 311,356 | 28,048 | yes |
 | TFLM int8 (CMSIS-NN) | 29,191,347 | 29,257,710 | 292,577 | 372,008 / 381,416 | 83,908 | yes |
 | TFLM int8 (reference) | 138,150,964 | 156,276,754 | 1,562,768 | 337,600 / 343,264 | 83,316 | yes |

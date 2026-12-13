@@ -1,4 +1,4 @@
-img=speech board=f411 level=O3 dsp=0 compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
+img=speech board=f411 level=O3 dsp=0 toolchain=gcc compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
 size   66996	      4	  11028	  78028	  130cc	build/f411/O3/speech.elf
 # begin bench
 work=speech_frontend_frame med=130756 min=129539 max=132425 stack=556 match=1 

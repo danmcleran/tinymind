@@ -1,4 +1,4 @@
-img=detect board=h753 level=O3 dsp=0 compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
+img=detect board=h753 level=O3 dsp=0 toolchain=gcc compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
 size  420056	      4	  57148	 477208	  74818	build/h753/O3/detect.elf
 # begin bench
 work=detect_fast_192x3 med=48447 min=33588 max=51780 stack=220 match=1 

@@ -274,10 +274,28 @@ namespace tinymind { namespace simd {
      *   acc[0] += w0 . (x0 - zp)    acc[1] += w1 . (x0 - zp)
      *   acc[2] += w0 . (x1 - zp)    acc[3] += w1 . (x1 - zp)
      * The Arm DSP backend computes the four in one blocked loop, so each
-     * load feeds two SMLADs. Every other build makes four
-     * int8DotWithZeroPoint calls, which keeps its results and its speed
-     * exactly as they were. Same integer sums either way.
+     * load feeds two SMLADs. A build with no SIMD backend does the same in
+     * portable code, four accumulators in one loop, so each byte loaded
+     * feeds two multiplies: GCC compiled the four separate dot products
+     * it made before as four loops, and the digits model's 3x3x8
+     * convolution ran 381,281 cycles on the Cortex-M4 against 157,938
+     * fused. The vector backends keep their four calls, which keeps their
+     * results and their speed exactly as they were, and so does Thumb-1:
+     * on the Cortex-M0+ at -O3 the fused loop made the digits model with
+     * run-time weights 12.7% slower (817,860 cycles against 921,797) and
+     * the palettized one 11.1%, against 0.4% gained on the constexpr one.
+     * Same integer sums every way.
+     *
+     * TINYMIND_SIMD_SCALAR_ONLY is defined when no SIMD backend is
+     * compiled in, and only then.
      */
+#if !(TINYMIND_ENABLE_SIMD_AVX512_VNNI || TINYMIND_ENABLE_SIMD_AVX512F || TINYMIND_ENABLE_SIMD_AVX_VNNI || \
+      TINYMIND_ENABLE_SIMD_AVX2 || TINYMIND_ENABLE_SIMD_SVE || TINYMIND_ENABLE_SIMD_NEON_DOTPROD || \
+      TINYMIND_ENABLE_SIMD_NEON || TINYMIND_ENABLE_SIMD_HELIUM_MVE_I || TINYMIND_ENABLE_SIMD_ARM_DSP || \
+      TINYMIND_ENABLE_SIMD_RVV)
+#define TINYMIND_SIMD_SCALAR_ONLY 1
+#endif
+
     inline void int8Dot2x2WithZeroPoint(const int8_t* x0, const int8_t* x1,
                                         const int8_t* w0, const int8_t* w1,
                                         std::size_t n, int8_t zp, int32_t* acc)
@@ -286,6 +304,30 @@ namespace tinymind { namespace simd {
     !defined(TINYMIND_SIMD_X86_VECTOR_DOT) && !TINYMIND_ENABLE_SIMD_NEON && \
     !TINYMIND_ENABLE_SIMD_NEON_DOTPROD && !TINYMIND_ENABLE_SIMD_SVE
         arm_dsp::int8Dot2x2WithZeroPoint(x0, x1, w0, w1, n, zp, acc);
+#elif defined(TINYMIND_SIMD_SCALAR_ONLY) && !(defined(__ARM_ARCH_ISA_THUMB) && (__ARM_ARCH_ISA_THUMB == 1))
+        int32_t a0 = 0;
+        int32_t a1 = 0;
+        int32_t a2 = 0;
+        int32_t a3 = 0;
+        const int32_t z = static_cast<int32_t>(zp);
+#if !defined(__OPTIMIZE_SIZE__)
+#pragma GCC unroll 8
+#endif
+        for (std::size_t i = 0; i < n; ++i)
+        {
+            const int32_t xa = static_cast<int32_t>(x0[i]) - z;
+            const int32_t xb = static_cast<int32_t>(x1[i]) - z;
+            const int32_t wa = static_cast<int32_t>(w0[i]);
+            const int32_t wb = static_cast<int32_t>(w1[i]);
+            a0 += wa * xa;
+            a1 += wb * xa;
+            a2 += wa * xb;
+            a3 += wb * xb;
+        }
+        acc[0] += a0;
+        acc[1] += a1;
+        acc[2] += a2;
+        acc[3] += a3;
 #else
         acc[0] += int8DotWithZeroPoint(x0, w0, n, zp);
         acc[1] += int8DotWithZeroPoint(x0, w1, n, zp);
@@ -335,6 +377,60 @@ namespace tinymind { namespace simd {
             }
         }
     };
+
+#if defined(TINYMIND_SIMD_SCALAR_ONLY)
+    /**
+     * The 16x8 form of the same block, for builds with no SIMD backend:
+     * four int32 sums in one loop over each kernel row, in blocks of at
+     * most 256 terms widened to int64 as int16x8DotWithZeroPointScalar
+     * does, so the sums are its own. Written here rather than as a
+     * dotProduct2x2WithZeroPoint specialization: Clang did not inline that
+     * one, ran it with a run-time length, and the digits model's 16x8
+     * convolution went from 188,937 to 331,808 cycles on the Cortex-M4.
+     */
+    template<std::size_t KH, std::size_t RowLength, std::size_t PixelStep, std::size_t WindowLength>
+    struct ConvRows2x2<int16_t, int8_t, int64_t, KH, RowLength, PixelStep, WindowLength>
+    {
+        static void apply(const int16_t* const* rows, std::size_t offset, const int8_t* w0, int16_t zp,
+                          int64_t* acc)
+        {
+            const int32_t z = static_cast<int32_t>(zp);
+            for (std::size_t kh = 0; kh < KH; ++kh)
+            {
+                const int16_t* const x0 = rows[kh] + offset;
+                const int16_t* const x1 = x0 + PixelStep;
+                const int8_t* const wa = w0 + kh * RowLength;
+                const int8_t* const wb = wa + WindowLength;
+                for (std::size_t i = 0; i < RowLength; i += 256u)
+                {
+                    const std::size_t end = (RowLength - i > 256u) ? (i + 256u) : RowLength;
+                    int32_t a0 = 0;
+                    int32_t a1 = 0;
+                    int32_t a2 = 0;
+                    int32_t a3 = 0;
+#if !defined(__OPTIMIZE_SIZE__)
+#pragma GCC unroll 8
+#endif
+                    for (std::size_t j = i; j < end; ++j)
+                    {
+                        const int32_t xa = static_cast<int32_t>(x0[j]) - z;
+                        const int32_t xb = static_cast<int32_t>(x1[j]) - z;
+                        const int32_t va = static_cast<int32_t>(wa[j]);
+                        const int32_t vb = static_cast<int32_t>(wb[j]);
+                        a0 += xa * va;
+                        a1 += xa * vb;
+                        a2 += xb * va;
+                        a3 += xb * vb;
+                    }
+                    acc[0] += static_cast<int64_t>(a0);
+                    acc[1] += static_cast<int64_t>(a1);
+                    acc[2] += static_cast<int64_t>(a2);
+                    acc[3] += static_cast<int64_t>(a3);
+                }
+            }
+        }
+    };
+#endif
 
 #if TINYMIND_ENABLE_SIMD_ARM_DSP && !TINYMIND_ENABLE_SIMD_HELIUM_MVE_I && \
     !defined(TINYMIND_SIMD_X86_VECTOR_DOT) && !TINYMIND_ENABLE_SIMD_NEON && \
@@ -387,6 +483,13 @@ namespace tinymind { namespace simd {
             arm_dsp::int8DotRows4WithZeroPoint<N, RowStride>(x, w, zp, acc);
         }
     };
+#elif defined(TINYMIND_SIMD_SCALAR_ONLY) && !(defined(__ARM_ARCH_ISA_THUMB) && (__ARM_ARCH_ISA_THUMB == 1))
+    // The portable 2x2 loop of int8Dot2x2WithZeroPoint is blocked too, so
+    // wide pointwise layers take it: on the Cortex-M7 it took the MLPerf
+    // Tiny DS-CNN from 9,484,303 cycles to 6,468,050. Thumb-1, with eight
+    // low registers for four accumulators and four pointers, keeps the
+    // one-filter loop; it is not measured there.
+    constexpr bool kBlockedConvRows2x2 = true;
 #else
     constexpr bool kBlockedConvRows2x2 = false;
 #endif

@@ -1,7 +1,7 @@
 img=features board=l031 level=O2 dsp=0 toolchain=gcc compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
-size   12936	      4	   3308	  16248	   3f78	build/l031/O2/features.elf
+size   12872	      4	   3308	  16184	   3f38	build/l031/O2/features.elf
 # begin bench
-work=logmel_256x32 med=181409 min=181313 max=181645 stack=508 match=1 
+work=logmel_256x32 med=139262 min=139164 max=139503 stack=492 match=1 
 work=mfcc_32x13 med=33561 min=33561 max=33561 stack=360 match=1 
 work=kmeans_score_32x8 med=23684 min=23674 max=23694 stack=380 match=1 
 work=gaussian_score_32x4 med=13330 min=13326 max=13338 stack=396 match=1 

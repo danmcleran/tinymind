@@ -226,6 +226,7 @@ all-run:
 	@for img in int8 int4 palette blob mnv3 16x8 tta features detect speech; do \
 	  if [ "$(BOARD)$(LEVEL)$$img" = l031O3tta ]; then echo "IMG=tta: skipped on the L031 at -O3 (does not fit its flash); run LEVEL=O2"; continue; fi; \
 	  if [ "$(BOARD)$$img" = l031speech ]; then echo "IMG=speech: skipped on the L031 (does not fit its flash)"; continue; fi; \
+	  if [ "$(BOARD)$$img" = l031mnv3 ]; then echo "IMG=mnv3: skipped on the L031 (does not fit its flash)"; continue; fi; \
 	  $(MAKE) --no-print-directory IMG=$$img DSP=$(DSP) run || exit 1; done
 ifeq ($(BOARD),l031)
 ifeq ($(LEVEL),O3)

@@ -83,10 +83,10 @@ The tables are host-built constants, so they live in flash.
 
 On the boards
 ([`benchmarks/tier1_onboard`](../../benchmarks/tier1_onboard), `-O3`, with
-pre-emphasis 0.97), a log-mel frame takes 174,213 cycles on the Cortex-M0+
-of a NUCLEO-L031K6 (5.4 ms at 32 MHz) and 46,947 on the Cortex-M4 of a
-NUCLEO-F411RE (0.47 ms at 100 MHz), and 27,082 on the Cortex-M7 of a
-NUCLEO-H753ZI (0.07 ms at 400 MHz); the 13 MFCCs add 33,567, 2,742 and 1,187.
+pre-emphasis 0.97), a log-mel frame takes 131,239 cycles on the Cortex-M0+
+of a NUCLEO-L031K6 (4.1 ms at 32 MHz) and 39,086 on the Cortex-M4 of a
+NUCLEO-F411RE (0.39 ms at 100 MHz), and 22,968 on the Cortex-M7 of a
+NUCLEO-H753ZI (0.06 ms at 400 MHz); the 13 MFCCs add 33,567, 2,742 and 1,184.
 
 ## Build and run
 
