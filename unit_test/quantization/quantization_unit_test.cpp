@@ -6359,6 +6359,141 @@ void checkRfft(std::size_t trials)
 
 } // namespace
 
+namespace qfft_exact_test
+{
+    inline int16_t clamp16(int32_t v)
+    {
+        return static_cast<int16_t>((v < -32768) ? -32768 : ((v > 32767) ? 32767 : v));
+    }
+
+    // QFFT1D::forward's arithmetic written out plainly, with every sum
+    // saturated: bit reversal, then radix-2 stages of (top +- t) >> 1.
+    template<std::size_t N>
+    void referenceForward(int16_t* re, int16_t* im, const int16_t* cosT, const int16_t* sinT)
+    {
+        std::size_t bits = 0;
+        while ((static_cast<std::size_t>(1) << bits) < N)
+        {
+            ++bits;
+        }
+        for (std::size_t i = 0; i < N; ++i)
+        {
+            std::size_t r = 0;
+            std::size_t x = i;
+            for (std::size_t b = 0; b < bits; ++b)
+            {
+                r = (r << 1) | (x & 1u);
+                x >>= 1;
+            }
+            if (i < r)
+            {
+                std::swap(re[i], re[r]);
+                std::swap(im[i], im[r]);
+            }
+        }
+        for (std::size_t half = 1; half < N; half <<= 1)
+        {
+            const std::size_t stride = (N / 2) / half;
+            for (std::size_t g = 0; g < N; g += 2 * half)
+            {
+                for (std::size_t p = 0; p < half; ++p)
+                {
+                    const int32_t c = cosT[p * stride];
+                    const int32_t s = sinT[p * stride];
+                    const std::size_t top = g + p;
+                    const std::size_t bot = top + half;
+                    const int32_t br = re[bot];
+                    const int32_t bi = im[bot];
+                    const int32_t tReal = ((c * br) >> 15) - ((s * bi) >> 15);
+                    const int32_t tImag = ((c * bi) >> 15) + ((s * br) >> 15);
+                    const int32_t tr = re[top];
+                    const int32_t ti = im[top];
+                    re[top] = clamp16((tr + tReal) >> 1);
+                    im[top] = clamp16((ti + tImag) >> 1);
+                    re[bot] = clamp16((tr - tReal) >> 1);
+                    im[bot] = clamp16((ti - tImag) >> 1);
+                }
+            }
+        }
+    }
+
+    // Unit-circle and full-range random twiddles, and inputs from small to
+    // the rails, so butterflies both inside and past int16 occur.
+    template<std::size_t N>
+    void check(unsigned seed)
+    {
+        std::mt19937 rng(seed);
+        std::uniform_int_distribution<int> full(-32768, 32767);
+        std::uniform_int_distribution<int> small(-300, 300);
+        int16_t cosT[N / 2];
+        int16_t sinT[N / 2];
+        int16_t re[N];
+        int16_t im[N];
+        int16_t refRe[N];
+        int16_t refIm[N];
+        tinymind::QFFT1D<N> fft;
+        fft.twiddle_cos = cosT;
+        fft.twiddle_sin = sinT;
+        std::size_t mismatches = 0;
+        for (int trial = 0; trial < 24; ++trial)
+        {
+            if ((trial % 2) == 0)
+            {
+                buildQFFTTwiddles(N, cosT, sinT);
+            }
+            else
+            {
+                for (std::size_t k = 0; k < N / 2; ++k)
+                {
+                    cosT[k] = static_cast<int16_t>(full(rng));
+                    sinT[k] = static_cast<int16_t>(full(rng));
+                }
+            }
+            for (std::size_t i = 0; i < N; ++i)
+            {
+                switch ((trial / 2) % 3)
+                {
+                case 0:
+                    re[i] = static_cast<int16_t>(full(rng));
+                    im[i] = static_cast<int16_t>(full(rng));
+                    break;
+                case 1:
+                    re[i] = static_cast<int16_t>(small(rng));
+                    im[i] = static_cast<int16_t>(small(rng));
+                    break;
+                default:
+                    re[i] = static_cast<int16_t>(((rng() & 1u) != 0u) ? 32767 : -32768);
+                    im[i] = static_cast<int16_t>(((rng() & 1u) != 0u) ? 32767 : -32768);
+                    break;
+                }
+                refRe[i] = re[i];
+                refIm[i] = im[i];
+            }
+            fft.forward(re, im);
+            referenceForward<N>(refRe, refIm, cosT, sinT);
+            for (std::size_t i = 0; i < N; ++i)
+            {
+                mismatches += ((re[i] != refRe[i]) || (im[i] != refIm[i])) ? 1u : 0u;
+            }
+        }
+        BOOST_TEST(mismatches == 0u, "N " << N << ": " << mismatches << " bins differ");
+    }
+}
+
+BOOST_AUTO_TEST_CASE(qfft_forward_is_exact_against_a_saturating_reference)
+{
+    qfft_exact_test::check<2>(1u);
+    qfft_exact_test::check<4>(2u);
+    qfft_exact_test::check<8>(3u);
+    qfft_exact_test::check<16>(4u);
+    qfft_exact_test::check<32>(5u);
+    qfft_exact_test::check<64>(6u);
+    qfft_exact_test::check<128>(7u);
+    qfft_exact_test::check<256>(8u);
+    qfft_exact_test::check<512>(9u);
+    qfft_exact_test::check<1024>(10u);
+}
+
 BOOST_AUTO_TEST_CASE(qrfft_two_point_is_sum_and_difference)
 {
     // N = 2 has no inner stage: X[0] = (x0 + x1) / 2, X[1] = (x0 - x1) / 2,

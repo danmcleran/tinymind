@@ -144,7 +144,7 @@ On the NUCLEO-L031K6 at 32 MHz
 k-means score takes 23,570 cycles (0.74 ms), a learning step 25,550
 (0.80 ms), a 4-component Gaussian score 12,435 (0.39 ms) and the
 full-covariance Gaussian score 12,153 (0.38 ms). With the
-185,172-cycle log-mel frame, scoring one frame takes 6.5 ms of the 80 ms
+174,213-cycle log-mel frame, scoring one frame takes 6.2 ms of the 80 ms
 the frame lasts at 3.2 kHz: 8% of the CPU.
 
 ## Build and run

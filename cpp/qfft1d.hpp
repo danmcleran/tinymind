@@ -189,6 +189,27 @@ namespace tinymind {
                     const int32_t topReal = static_cast<int32_t>(*re);
                     const int32_t topImag = static_cast<int32_t>(*im);
 
+#if !TINYMIND_ARM_SAT
+                    // Without SSAT each clamp is two compares and branches,
+                    // and a scaled butterfly whose t fits int16 cannot
+                    // saturate: top + t lies in [-65536, 65534] and top - t
+                    // in [-65535, 65535], so both halve into int16. The test
+                    // (t >> 15) + 1 <= 1, unsigned, holds exactly for t in
+                    // [-32768, 32767]. Same results; on the Cortex-M0+ at -O3
+                    // QFFT1D<256> took 124,247 cycles before and 92,668 with
+                    // it (#384). Cores with SSAT keep their code: there the
+                    // clamp is one instruction and the branch would cost.
+                    if (Scale &&
+                        (static_cast<uint32_t>((tReal >> 15) + 1) <= 1u) &&
+                        (static_cast<uint32_t>((tImag >> 15) + 1) <= 1u))
+                    {
+                        *re = static_cast<int16_t>((topReal + tReal) >> 1);
+                        *im = static_cast<int16_t>((topImag + tImag) >> 1);
+                        re[halfSize] = static_cast<int16_t>((topReal - tReal) >> 1);
+                        im[halfSize] = static_cast<int16_t>((topImag - tImag) >> 1);
+                        continue;
+                    }
+#endif
                     *re = saturateInt16((topReal + tReal) >> shift);
                     *im = saturateInt16((topImag + tImag) >> shift);
                     re[halfSize] = saturateInt16((topReal - tReal) >> shift);

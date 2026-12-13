@@ -38,8 +38,9 @@ described in [`docs/architectures/fft.md`](../../docs/architectures/fft.md).
 
 ## Results
 
-tinymind at #285 (`FFT1D`) and #284 (`QFFT1D`, `QRFFT1D`) on the F411 and the L031, and at #376 on the H753
-(the FFT code has not changed since #285). Cycles per forward transform.
+tinymind at #285 (`FFT1D`) and #284 (`QFFT1D`, `QRFFT1D`) on the F411, at #376 on the H753, and with the fix for
+#384 on the L031 (`FFT1D` there at #285). The F411's and the H753's FFT code has not changed since #285: the
+fix changes only cores without `SSAT`. Cycles per forward transform.
 
 ### NUCLEO-F411RE (Cortex-M4F, 100 MHz)
 
@@ -57,12 +58,12 @@ At 100 MHz and `-O3`, `QRFFT1D<256>` takes 0.24 ms and `QFFT1D<256>` 0.50 ms.
 
 | N | `QFFT1D` -O3 | `QRFFT1D` -O3 | Speedup -O3 | `QFFT1D` -O2 | `QRFFT1D` -O2 | Speedup -O2 |
 |---:|---:|---:|---:|---:|---:|---:|
-| 64 | 24,575 | 11,657 | 2.11× | 23,709 | 11,253 | 2.11× |
-| 128 | 55,290 | 27,013 | 2.05× | 53,534 | 25,496 | 2.10× |
-| 256 | 124,247 | 60,255 | 2.06× | 120,048 | 56,916 | 2.11× |
-| 512 | 269,153 | 133,729 | 2.01× | 266,241 | 126,876 | 2.10× |
+| 64 | 18,808 | 9,837 | 1.91× | 20,850 | 10,256 | 2.03× |
+| 128 | 41,874 | 22,275 | 1.88× | 46,648 | 22,920 | 2.04× |
+| 256 | 92,668 | 48,943 | 1.89× | 103,951 | 50,601 | 2.05× |
+| 512 | 202,597 | 106,603 | 1.90× | 229,413 | 111,926 | 2.05× |
 
-At 32 MHz and `-O3`, `QRFFT1D<256>` takes 1.9 ms and `QFFT1D<256>` 3.9 ms.
+At 32 MHz and `-O3`, `QRFFT1D<256>` takes 1.5 ms and `QFFT1D<256>` 2.9 ms.
 
 ### NUCLEO-H753ZI (Cortex-M7, 400 MHz)
 
@@ -81,13 +82,13 @@ fewer cycles than the F411 for the same transform.
 
 | N | F411 `QFFT1D` | F411 `QRFFT1D` | Speedup | L031 `QFFT1D` | L031 `QRFFT1D` | Speedup |
 |---:|---:|---:|---:|---:|---:|---:|
-| 64 | 9,790 | 4,388 | 2.23× | 24,248 | 11,433 | 2.12× |
-| 128 | 21,593 | 10,086 | 2.14× | 54,514 | 26,532 | 2.05× |
-| 256 | 47,000 | 22,276 | 2.11× | 120,654 | 59,165 | 2.04× |
-| 512 | 104,300 | 48,659 | 2.14× | 265,047 | 129,374 | 2.05× |
+| 64 | 9,790 | 4,388 | 2.23× | 18,328 | 9,536 | 1.92× |
+| 128 | 21,593 | 10,086 | 2.14× | 40,722 | 21,638 | 1.88× |
+| 256 | 47,000 | 22,276 | 2.11× | 89,980 | 47,474 | 1.90× |
+| 512 | 104,300 | 48,659 | 2.14× | 196,453 | 103,151 | 1.90× |
 | 1024 | 212,324 | 107,238 | 1.98× | | | |
 
-RAM tables save 3 to 9% on the F411 and 1 to 3% on the L031. On the H753, whose flash is read through the
+RAM tables save 3 to 9% on the F411 and 3% on the L031. On the H753, whose flash is read through the
 data cache, they make no real difference: `QFFT1D` is 1.1 to 1.4% faster with them up to N = 512 and 1.2%
 slower at 1,024, and `QRFFT1D` within 0.7% either way (-O3: 5,637, 12,228, 26,736, 58,051 and 125,921 cycles
 for `QFFT1D`; 2,646, 5,935, 12,972, 28,176 and 61,588 for `QRFFT1D`).
@@ -105,10 +106,11 @@ every board.
 
 ## What the numbers say
 
-* `QRFFT1D` is 1.98 to 2.16 times faster than `QFFT1D` on the Cortex-M4F at `-O3`, and 2.01 to 2.11 times on
-  the Cortex-M0+. Across both levels and both table placements the range is 1.98 to 2.23.
+* `QRFFT1D` is 1.98 to 2.16 times faster than `QFFT1D` on the Cortex-M4F at `-O3`, and 1.88 to 1.91 times on
+  the Cortex-M0+, where the fix for #384 sped up the butterfly stages, most of `QFFT1D`'s time, more than `QRFFT1D`'s
+  split step. Across both levels and both table placements the range is 1.88 to 2.23.
 * The cost per radix-2 butterfly is smooth in N: on the F411 at `-O3`, 46 to 53 cycles for `QFFT1D`; on the
-  L031, 117 to 128.
+  L031, 88 to 98.
 * `FFT1D<Q8.8>` costs 72 to 78 cycles per butterfly on the F411 at `-O3` and 198 to 205 on the L031, also
   smooth in N since #285 (below).
 * On the Cortex-M7 at `-O3` a `QFFT1D` butterfly costs 24 to 30 cycles and an `FFT1D<Q8.8>` one 59 to 62, and
@@ -139,6 +141,25 @@ code. Against the earlier results (the tables in this file's history):
   times faster at `-O3` and 1.10 to 1.15 times at `-O2`. Two L031 figures are slower: `QRFFT1D<128>` at `-O3`
   by 0.1% (27,013 against 26,987 cycles), and `QFFT1D<512>` with the tables in RAM by 5% (265,047 against
   252,922).
+
+## What changed for #384
+
+On a core without `SSAT` (the Cortex-M0+) the clamp to int16 is two compares and branches per value, four per
+butterfly, and #284's out-of-line stage gained nothing from `SSAT` there. A scaled butterfly whose rotated
+value t = w * bottom fits int16 cannot saturate (top + t lies in [-65536, 65534] and top - t in [-65535, 65535],
+so both halve into int16), and the fix stores those four outputs without the clamps. The test is two compares,
+`(t >> 15) + 1 <= 1` unsigned for the real and imaginary parts. The outputs are the same: a new unit test
+checks `QFFT1D` against a plainly written saturating transform for N = 2 to 1,024, with unit-circle and
+random full-range twiddles and inputs from small to the rails, and fails on a skip test that admits one value
+too many or shifts by 16. Cores with `SSAT` keep their code, where the clamp is one instruction (tinymind-rs
+measured the skip costing the F411 15 to 34%).
+
+On the L031 against #284's figures, `QFFT1D` is 1.31 to 1.34 times faster at `-O3`, 1.14 to 1.16 times at `-O2`
+and 1.32 to 1.35 times with the tables in RAM; `QRFFT1D` 1.19 to 1.25, 1.10 to 1.13 and 1.20 to 1.25 times.
+Issue #384 came from an application whose `QFFT1D<256>` (with a short windowing step) took 109,627 cycles
+at tinymind v18.4 and 131,659 from v18.5, when #284 moved the stage out of line. This bench never showed that
+step (its v18.4 build, with the loop inlined into a different caller, took 165,570 cycles at `-O3`), which is
+the register-allocation sensitivity #284 describes; with the fix the same transform takes 92,668 here.
 
 ## What changed in #285
 
