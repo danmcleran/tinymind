@@ -52,14 +52,14 @@ image=tm_kws
 # begin bench
 name=tinymind_int8/kws
 setup_rc=0
-setup_cycles=42
-infer_min=182534
-infer_med=182537
-infer_max=182575
+setup_cycles=31
+infer_min=142350
+infer_med=142359
+infer_max=142388
 n_test=8
 hash=0x6B1854D3
 hash_match=1
-stack_bytes=600
+stack_bytes=596
 static_ram=4976
 arena_used=0
 # end bench
@@ -101,10 +101,10 @@ image=tflm_ref_mlp_int8
 # begin bench
 name=tflm_int8+ref/mlp
 setup_rc=0
-setup_cycles=37516
-infer_min=16004
-infer_med=16126
-infer_max=16280
+setup_cycles=37506
+infer_min=15994
+infer_med=16114
+infer_max=16257
 n_test=360
 correct=346
 hash=0x85BDD037
@@ -118,9 +118,9 @@ image=tflm_cmsis_mlp_f32
 # begin bench
 name=tflm_f32+cmsis/mlp
 setup_rc=0
-setup_cycles=22140
+setup_cycles=22198
 infer_min=19771
-infer_med=19858
+infer_med=19853
 infer_max=19972
 n_test=360
 correct=346
@@ -135,9 +135,9 @@ image=tflm_cmsis_kws_int8
 name=tflm_int8+cmsis/kws
 setup_rc=0
 setup_cycles=66912
-infer_min=363487
-infer_med=363719
-infer_max=364038
+infer_min=363517
+infer_med=363757
+infer_max=364116
 n_test=8
 hash=0x6B1854D3
 hash_match=1
@@ -229,7 +229,7 @@ stack_bytes=436
 static_ram=304
 arena_used=0
 layer.0.fc0=3547
-layer.1.fc1=1277
+layer.1.fc1=1299
 layer.2.fc2=632
 # end bench
 level=O3
@@ -237,22 +237,22 @@ image=tm_kws_prof
 # begin bench
 name=tinymind_int8/kws
 setup_rc=0
-setup_cycles=41
-infer_min=180543
-infer_med=180543
-infer_max=180551
+setup_cycles=37
+infer_min=148343
+infer_med=148353
+infer_max=148362
 n_test=8
 hash=0x6B1854D3
 hash_match=1
 stack_bytes=700
 static_ram=9408
 arena_used=0
-layer.0.conv3x3=115647
-layer.1.maxpool=6503
-layer.2.dwconv3x3=14301
-layer.3.pwconv=29039
-layer.4.avgpool=1202
-layer.5.fc=886
+layer.0.conv3x3=102565
+layer.1.maxpool=6505
+layer.2.dwconv3x3=14314
+layer.3.pwconv=29043
+layer.4.avgpool=1189
+layer.5.fc=864
 # end bench
 level=O3
 image=tm_kws_dsp_prof
@@ -281,10 +281,10 @@ image=tflm_cmsis_mlp_int8_prof
 # begin bench
 name=tflm_int8+cmsis/mlp
 setup_rc=0
-setup_cycles=40019
-infer_min=7911
-infer_med=7937
-infer_max=7968
+setup_cycles=40519
+infer_min=7944
+infer_med=7973
+infer_max=7973
 n_test=360
 correct=346
 hash=0x85BDD037
@@ -292,9 +292,9 @@ hash_match=1
 stack_bytes=1104
 static_ram=2500
 arena_used=1348
-layer.0.FULLY_CONNECTED=4725
-layer.1.FULLY_CONNECTED=1943
-layer.2.FULLY_CONNECTED=1196
+layer.0.FULLY_CONNECTED=4770
+layer.1.FULLY_CONNECTED=1982
+layer.2.FULLY_CONNECTED=1200
 # end bench
 level=O3
 image=tflm_cmsis_kws_int8_prof
@@ -321,7 +321,7 @@ layer.5.FULLY_CONNECTED=1457
 size image=baseline flash=2812 ram=132
 size image=tm_mlp flash=32100 ram=256
 size image=tm_mlp_dsp flash=34252 ram=256
-size image=tm_kws flash=12848 ram=4976
+size image=tm_kws flash=12804 ram=4976
 size image=tm_kws_dsp flash=12296 ram=4976
 size image=tflm_cmsis_mlp_int8 flash=64408 ram=2004
 size image=tflm_ref_mlp_int8 flash=53304 ram=1908

@@ -56,27 +56,28 @@ Cycles per call, measured on three Cortex-M boards, for what #295 to #300 added:
 
 ## Results
 
-The digits model's figures (int8, int4 and 16x8) were re-measured after the four-row SMLAD kernel for dense
-layers, which the int8 model's fc layer now uses; the 16x8 figures did not move, except by 22 cycles on the
-L031 at -O2. The log-mel and anomaly figures were re-measured when the full-covariance Gaussian was added; the
-others moved by at most 16 cycles (code placement).
+The figures were re-measured at #386, which gave builds without a SIMD backend (`TINYMIND_SIMD_SCALAR_ONLY`)
+portable blocked kernels and made `QLogMel` form its pre-emphasized sample in 32 bits. The model images built
+with `DSP=1` are byte-identical to the earlier ones, so their figures stand. Some training `backward()`
+figures moved by up to 7%; the code before #386 measures the same today, so the earlier figures were stale.
+Rows that name a pull request hold the figures at that revision.
 Cycles per call; milliseconds at the board's clock in brackets.
 
 ### Digits model (`examples/onnx_digits_int8`)
 
 | | F411 -O3 scalar | F411 -O3 DSP | F411 -O2 scalar | F411 -O2 DSP | L031 -O3 | L031 -O2 |
 |---|---:|---:|---:|---:|---:|---:|
-| int8 | 477,010 (4.77) | 166,055 (1.66) | 490,431 | 189,958 | 755,739 (23.6) | 788,671 (24.6) |
-| int4 | 454,288 (4.54) | 172,028 (1.72) | 466,757 | 193,590 | 778,803 (24.3) | 809,169 (25.3) |
+| int8 | 250,088 (2.50) | 166,055 (1.66) | 291,163 | 189,958 | 752,065 (23.5) | 782,763 (24.5) |
+| int4 | 252,900 (2.53) | 172,028 (1.72) | 294,762 | 193,590 | 778,395 (24.3) | 801,519 (25.0) |
 | int4 dense layer only, #306 | 484,344 | 170,377 | 501,290 | 192,477 | 780,075 | 818,340 |
-| palettized, 3-bit | 482,218 (4.82) | 183,503 (1.84) | 485,446 | 220,218 | 823,192 (25.7) | 823,837 (25.7) |
-| 16x8 | 452,807 (4.53) | 202,690 (2.03) | 541,952 | 243,774 | 853,668 (26.7) | 1,021,008 (31.9) |
+| palettized, 3-bit | 264,404 (2.64) | 183,503 (1.84) | 312,655 | 220,218 | 820,553 (25.6) | 817,993 (25.6) |
+| 16x8 | 246,343 (2.46) | 202,690 (2.03) | 317,034 | 243,774 | 673,564 (21.0) | 833,051 (26.0) |
 | 16x8 at #304 | 470,563 | 220,380 | 559,546 | 261,051 | 906,538 | 1,079,017 |
 | 16x8 at #303 | 552,158 | 314,476 | 630,391 | 333,536 | 1,106,337 | 1,269,623 |
 | 16x8 at #300 | 561,802 | 561,802 | 660,141 | 660,141 | 1,202,720 | 1,407,416 |
-| int4 / int8 | 0.95 | 1.04 | 0.95 | 1.02 | 1.03 | 1.03 |
-| palettized / int8 | 1.01 | 1.11 | 0.99 | 1.16 | 1.09 | 1.04 |
-| 16x8 / int8 | 0.95 | 1.22 | 1.11 | 1.28 | 1.13 | 1.29 |
+| int4 / int8 | 1.01 | 1.04 | 1.01 | 1.02 | 1.04 | 1.02 |
+| palettized / int8 | 1.06 | 1.11 | 1.07 | 1.16 | 1.09 | 1.05 |
+| 16x8 / int8 | 0.99 | 1.22 | 1.09 | 1.28 | 0.90 | 1.06 |
 
 ### MobileNetV3 (`examples/tflite_mobilenet_v3_int8`, `IMG=mnv3`)
 
@@ -87,8 +88,8 @@ per-layer timing (`LAYERS=0`).
 
 | | F411 -O3 scalar | F411 -O3 DSP |
 |---|---:|---:|
-| Cycles | 1,415,032 (14.2 ms) | 910,571 (9.1 ms) |
-| Stack above the harness | 444 B | 528 B |
+| Cycles | 1,273,872 (12.7 ms) | 910,571 (9.1 ms) |
+| Stack above the harness | 632 B | 528 B |
 
 The model is 21,738 weight bytes and 39,580 bytes of code and read-only data at `-Os` on the Cortex-M0+, so
 the L031K6's 32 KB of flash cannot hold it.
@@ -96,30 +97,30 @@ the L031K6's 32 KB of flash cannot hold it.
 ### Weight blob (`model_blob.hpp`)
 
 The blob image builds without per-layer timing (`LAYERS=0`; its layers are built from `ModelParams` inside
-`forward()`), so its int8 comparison is an int8 image built the same way, whose F411 figures differ by a
-few hundred cycles from the `LAYERS=1` ones above. The blob is the int8 model's, so its outputs hash as the
-int8 image's, and they matched.
+`forward()`), so its int8 comparison is an int8 image built the same way, whose F411 figures differ from the
+`LAYERS=1` ones above by under 1% at -O3 and by 3 to 4% at -O2. The blob is the int8 model's, so its outputs
+hash as the int8 image's, and they matched.
 
 | | F411 -O3 scalar | F411 -O3 DSP | F411 -O2 scalar | F411 -O2 DSP | L031 -O3 | L031 -O2 |
 |---|---:|---:|---:|---:|---:|---:|
-| int8, `LAYERS=0` | 476,031 | 165,476 | 482,216 | 182,216 | 755,739 | 788,671 |
-| bound to its blob | 478,564 | 176,577 | 494,606 | 193,573 | 818,154 | 851,486 |
-| blob / int8 | 1.005 | 1.067 | 1.026 | 1.062 | 1.083 | 1.080 |
-| bind (CRCs and decode, 4,316 bytes) | 72,502 | 72,502 | 68,586 | 68,574 | 109,247 | 118,001 |
+| int8, `LAYERS=0` | 248,831 | 165,476 | 283,011 | 182,216 | 752,065 | 782,763 |
+| bound to its blob | 266,052 | 176,577 | 296,081 | 193,573 | 817,860 | 845,578 |
+| blob / int8 | 1.069 | 1.067 | 1.046 | 1.062 | 1.087 | 1.080 |
+| bind (CRCs and decode, 4,316 bytes) | 72,506 | 72,502 | 68,571 | 68,574 | 109,247 | 118,001 |
 
-`ModelParams` is 892 bytes of RAM. The L031 -O3 image is 28,860 bytes of flash, 3.8 KB under the part's 32 KB.
+`ModelParams` is 892 bytes of RAM. The L031 -O3 image is 28,900 bytes of flash, 3.8 KB under the part's 32 KB.
 
 ### Per layer, F411 -O3
 
 | Layer (MACs) | int8 scalar | int8 DSP | int4 DSP | palette scalar | palette DSP | 16x8 scalar | 16x8 DSP | 16x8 DSP at #303 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| c1_conv 3x3, 1 -> 8 (4,608) | 40,011 | 30,020 | 30,085 | 43,293 | 31,040 | 35,141 | 32,511 | 60,980 |
-| c2_conv 3x3, 8 -> 8 (36,864) | 381,281 | 96,736 | 96,043 | 368,447 | 96,168 | 345,821 | 115,427 | 159,332 |
-| add (512 elements) | 12,349 | 12,349 | 12,349 | 12,353 | 12,353 | 17,331 | 17,315 | 35,036 |
-| maxpool 2x2 | 2,075 | 2,067 | 2,070 | 2,067 | 2,066 | 2,113 | 2,112 | 2,112 |
-| dw_conv 3x3 (1,152) | 9,054 | 9,050 | 9,983 | 10,756 | 10,763 | 10,495 | 10,484 | 17,762 |
-| pw_conv 1x1, 8 -> 16 (2,048) | 15,750 | 10,201 | 15,607 | 17,137 | 10,836 | 17,781 | 13,784 | 28,736 |
-| fc 256 -> 10 (2,560) | 17,395 | 6,925 | 7,598 | 29,507 | 21,548 | 23,616 | 11,533 | 11,530 |
+| c1_conv 3x3, 1 -> 8 (4,608) | 36,394 | 30,020 | 30,085 | 37,817 | 31,040 | 35,172 | 32,511 | 60,980 |
+| c2_conv 3x3, 8 -> 8 (36,864) | 157,948 | 96,736 | 96,043 | 156,120 | 96,168 | 139,465 | 115,427 | 159,332 |
+| add (512 elements) | 12,353 | 12,349 | 12,349 | 12,350 | 12,353 | 17,322 | 17,315 | 35,036 |
+| maxpool 2x2 | 2,065 | 2,067 | 2,070 | 2,070 | 2,066 | 2,113 | 2,112 | 2,112 |
+| dw_conv 3x3 (1,152) | 9,023 | 9,050 | 9,983 | 10,768 | 10,763 | 9,897 | 10,484 | 17,762 |
+| pw_conv 1x1, 8 -> 16 (2,048) | 15,757 | 10,201 | 15,607 | 17,110 | 10,836 | 18,299 | 13,784 | 28,736 |
+| fc 256 -> 10 (2,560) | 17,402 | 6,925 | 7,598 | 29,505 | 21,548 | 23,616 | 11,533 | 11,530 |
 
 At #300, before any 16x8 DSP path, the model's 16x8 layers took 62,423, 378,204, 43,750, 2,113, 17,997, 30,523
 and 24,844 cycles, with and without `DSP=1` alike.
@@ -128,23 +129,32 @@ and 24,844 cycles, with and without `DSP=1` alike.
 
 | | F411 -O3 | F411 -O2 | L031 -O3 | L031 -O2 |
 |---|---:|---:|---:|---:|
-| Log-mel frame, 256 samples, 32 bands | 46,947 (0.47) | 47,594 | 174,213 (5.44) | 181,409 |
-| MFCC, 32 bands -> 13 | 2,742 | 2,774 | 33,567 (1.05) | 33,561 |
-| k-means score, 32 features x 8 clusters | 3,577 | 3,902 | 23,570 (0.74) | 23,684 |
-| Gaussian score, 32 features x 4 components | 1,964 | 2,479 | 12,435 (0.39) | 13,330 |
-| Full-covariance Gaussian score, 32 features x 1 component | 5,686 (0.06) | 6,368 | 12,153 (0.38) | 11,170 |
+| Log-mel frame, 256 samples, 32 bands | 39,086 (0.39) | 40,140 | 131,239 (4.10) | 139,262 |
+| MFCC, 32 bands -> 13 | 2,742 | 2,771 | 33,567 (1.05) | 33,561 |
+| k-means score, 32 features x 8 clusters | 3,559 | 3,773 | 23,570 (0.74) | 23,684 |
+| Gaussian score, 32 features x 4 components | 1,964 | 2,476 | 12,435 (0.39) | 13,330 |
+| Full-covariance Gaussian score, 32 features x 1 component | 5,686 (0.06) | 6,367 | 12,153 (0.38) | 11,170 |
 | k-means learning step, 32 x 8 | 2,930 | 3,033 | 25,550 (0.80) | 25,823 |
 
 These use no int8 x int8 dot product, so `DSP=1` leaves them unchanged (the DSP figures are identical).
 
-The MFCC and the k-means learning step were rewritten after a comparison with clang, which ran them in about half of GCC's cycles. The learning step squared each 64-bit centroid distance, and GCC emitted a full 64 x 64 multiply per feature where clang proved the difference fits 32 bits; computing it in 32 bits gives one `smlal` with either compiler, and the step went from 5,461 to 2,930 cycles on the F411, 4,129 to 2,058 on the H753 and 30,702 to 25,550 on the L031. GCC does not unroll the MFCC's one-row dot product at -O3, so `QMfcc` now computes two coefficients per pass, sharing each log-mel load: 4,112 to 2,742 cycles on the F411 and 1,854 to 1,187 on the H753. Four rows per pass took GCC's F411 figure to 2,251 but clang's from 2,233 to 3,245, and on the L031 any pairing was slower (two 64-bit accumulators per row spill Thumb-1's eight low registers), so the Cortex-M0+ keeps one row and its code is unchanged. Every output still matches the host bit for bit.
+Since #386 `QLogMel` forms each pre-emphasized sample in 32 bits, so the window multiply is one 32 x 32 -> 64
+multiply; the log-mel frame took 46,947 cycles on the F411, 185,172 on the L031 and 27,082 on the H753 before
+(`-O3`). The L031 pair, 185,172 to 142,198, was measured before #385; with both changes the frame takes
+131,239.
+
+The MFCC and the k-means learning step were rewritten after a comparison with clang, which ran them in about half of GCC's cycles. The learning step squared each 64-bit centroid distance, and GCC emitted a full 64 x 64 multiply per feature where clang proved the difference fits 32 bits; computing it in 32 bits gives one `smlal` with either compiler, and the step went from 5,461 to 2,930 cycles on the F411, 4,129 to 2,058 on the H753 and 30,702 to 25,550 on the L031. GCC does not unroll the MFCC's one-row dot product at -O3, so `QMfcc` now computes two coefficients per pass, sharing each log-mel load: 4,112 to 2,742 cycles on the F411 and 1,854 to 1,184 on the H753. Four rows per pass took GCC's F411 figure to 2,251 but clang's from 2,233 to 3,245, and on the L031 any pairing was slower (two 64-bit accumulators per row spill Thumb-1's eight low registers), so the Cortex-M0+ keeps one row and its code is unchanged. Every output still matches the host bit for bit.
 
 ### micro_speech (`IMG=speech`, F411)
 
 | | -O3 | -O3 DSP | -O2 | -O2 DSP |
 |---|---:|---:|---:|---:|
 | Front end, one 30 ms frame (480 samples, 512-point FFT, 40 channels) | 130,756 (1.31 ms) | 130,757 | 132,724 | 132,520 |
-| Keyword model, 49 x 40 features -> 4 scores | 1,543,644 (15.4 ms) | 977,175 (9.8 ms) | 1,535,270 | 999,116 |
+| Keyword model, 49 x 40 features -> 4 scores | 1,543,644 (15.4 ms) | 977,175 (9.8 ms) | 1,607,181 | 999,116 |
+
+The scalar keyword model at `-O2` took 1,535,270 cycles before #386: the fused 2x2 dot-product loop of the
+blocked scalar kernels makes it 4.7% slower there, while `-O3` is unchanged. The trade was taken because the
+same loop has the scalar digits models take 36 to 42% fewer cycles at `-O2`.
 
 The input is micro_speech's "yes" recording. Its 49 frames go through a fresh front end first, and those
 features and the model's four scores must equal the ones TFLM's interpreter gave on the host (the
@@ -194,12 +204,12 @@ and adds the host does not. The F411 runs every method in one image; the L031 on
 
 | Method | F411 -O3 forward | F411 -O3 backward | F411 -O2 backward | L031 -O2 forward | L031 -O2 backward |
 |---|---:|---:|---:|---:|---:|
-| `head` | 436,604 | 125,708 (1.3) | 121,462 | 786,719 | 2,553,297 (79.8) |
-| `bias` | 440,548 | 69,851 (0.7) | 78,490 | 789,093 | 1,654,986 (51.7) |
-| `bias_head` | 437,359 | 194,452 (1.9) | 206,501 | 786,216 | 4,210,514 (131.6) |
-| `sparse` | 435,673 | 200,352 (2.0) | 213,597 | 788,810 | 4,370,444 (136.6) |
-| `last_two` | 435,776 | 192,889 (1.9) | 202,160 | 788,947 | 4,105,902 (128.3) |
-| `all_bias_head` | 436,728 | 304,138 (3.0) | 344,258 | | |
+| `head` | 253,370 | 122,029 (1.2) | 124,555 | 780,811 | 2,559,558 (80.0) |
+| `bias` | 257,309 | 69,787 (0.7) | 78,373 | 783,187 | 1,654,986 (51.7) |
+| `bias_head` | 254,120 | 194,314 (1.9) | 208,118 | 780,308 | 4,222,554 (132.0) |
+| `sparse` | 252,452 | 199,659 (2.0) | 213,602 | 782,904 | 4,364,823 (136.4) |
+| `last_two` | 252,464 | 192,909 (1.9) | 202,638 | 783,044 | 4,088,069 (127.8) |
+| `all_bias_head` | 256,115 | 300,769 (3.0) | 348,803 | | |
 
 `all_bias_head` trains through the residual `Add` (every bias and the dense weights): its 1,536 float
 deltas and 2,048-byte arena do not fit the L031, so it runs on the F411 only.
@@ -209,17 +219,17 @@ point), and the L031 images fit at -O3 too. `backward()`, float against q12.20:
 
 | Method | F411 -O3 | F411 -O2 | L031 -O3 | L031 -O2 |
 |---|---:|---:|---:|---:|
-| `head` | 125,708 / 99,135 | 121,462 / 102,559 | / 758,098 | 2,553,297 / 757,503 |
-| `bias` | 69,851 / 53,526 | 78,490 / 61,255 | / 372,237 | 1,654,986 / 400,755 |
-| `bias_head` | 194,452 / 163,581 | 206,501 / 163,926 | / 1,140,826 | 4,210,514 / 1,171,650 |
-| `sparse` | 200,352 / 159,534 | 213,597 / 170,086 | / 1,177,852 | 4,370,444 / 1,215,168 |
-| `last_two` | 192,889 / 145,939 | 202,160 / 169,514 | / 1,140,928 | 4,105,902 / 1,167,620 |
-| `all_bias_head` | 304,138 / 245,418 | 344,258 / 303,203 |  |  |
+| `head` | 122,029 / 99,092 | 124,555 / 106,780 | / 765,889 | 2,559,558 / 781,808 |
+| `bias` | 69,787 / 53,531 | 78,373 / 61,276 | / 372,237 | 1,654,986 / 400,755 |
+| `bias_head` | 194,314 / 158,268 | 208,118 / 166,489 | / 1,139,800 | 4,222,554 / 1,177,622 |
+| `sparse` | 199,659 / 164,647 | 213,602 / 181,400 | / 1,179,800 | 4,364,823 / 1,214,238 |
+| `last_two` | 192,909 / 140,906 | 202,638 / 163,269 | / 1,145,843 | 4,088,069 / 1,176,916 |
+| `all_bias_head` | 300,769 / 246,180 | 348,803 / 305,961 |  |  |
 
-On the F411 at -O3 `forward()` takes 435,673 to 450,757 cycles, against 477,010 for the inference-only
-digits model in its own image: the parameters in RAM do not slow it, and images that hold different code
-time differently. The L031 has no FPU: its float deltas run in software, and a step costs 3.1 to 6.5 inferences
-against 1.16 to 1.46 on the F411; with q12.20 deltas, 1.5 to 2.5 on the L031. The first version of the float rounding converted every weight step
+On the F411 at -O3 `forward()` takes 252,452 to 269,051 cycles, against 250,088 for the inference-only
+digits model in its own image, 1% to 8% more; images that hold different code time differently. The L031
+has no FPU: its float deltas run in software, and a step costs 3.1 to 6.6 inferences
+against 1.27 to 1.79 on the F411; with q12.20 deltas, 1.5 to 2.6 on the L031. The first version of the float rounding converted every weight step
 through `int64_t`, a library call per weight on the Cortex-M4: head-only `backward()` took 626,760
 cycles at -O3 before it converted through `int32_t` (clamped at 2^30).
 
@@ -235,11 +245,11 @@ The L031's flash holds `forwardAdapted()` alone, so its image takes the host's t
 
 | | F411 -O3 scalar | F411 -O3 DSP | F411 -O2 scalar | F411 -O2 DSP | L031 -O2 |
 |---|---:|---:|---:|---:|---:|
-| `forward()` | 440,221 | 165,651 | 492,540 | 190,049 | 788,671 |
-| `forwardAdapted()`, observing the frame | 560,572 | 287,965 | 686,738 | 381,738 | 1,163,952 |
-| `forwardAdapted()`, not observing | 438,990 | 164,494 | 494,097 | 189,181 | 790,783 |
-| `calibrate()` | 538,222 | 266,603 | 654,008 | 349,267 | |
-| observing / `forward()` | 1.27 | 1.74 | 1.39 | 2.01 | 1.48 |
+| `forward()` | 248,396 | 165,651 | 293,562 | 190,049 | 782,763 |
+| `forwardAdapted()`, observing the frame | 370,512 | 287,965 | 487,549 | 381,738 | 1,158,047 |
+| `forwardAdapted()`, not observing | 247,193 | 164,494 | 295,159 | 189,181 | 784,861 |
+| `calibrate()` | 346,531 | 266,603 | 455,193 | 349,267 | |
+| observing / `forward()` | 1.49 | 1.74 | 1.66 | 2.01 | 1.48 |
 
 Observing a frame costs a fixed amount of work, with or without the DSP backend: a scalar pass that
 recomputes the four layers' accumulators at the sampled pixels, then the per-channel update. The pixel step
@@ -249,52 +259,55 @@ sets its size (F411 -O3, observing minus not observing):
 |---:|---:|---:|
 | 1 | 386,081 | 387,008 |
 | 2 | 214,433 | 214,535 |
-| 4 | 121,582 | 123,471 |
+| 4 | 123,319 | 123,471 |
+
+Steps 1 and 2 were measured once, before #386; step 4's scalar figure is the current one (121,582 before
+#386). The `DSP=1` images did not change.
 
 A frame that is not observed runs on the adapted parameters at `forward()`'s cost, so a device that
 observes one frame in N pays 1/N of that pass per frame. The adaptation holds 1,344 bytes of RAM (per
 adapted channel a requantizer, a bias and two 64-bit statistics, over 40 channels) and its targets 640
-bytes; the calibration's 672 bytes are needed only while calibrating. The L031 -O2 image is 29,396 bytes
+bytes; the calibration's 672 bytes are needed only while calibrating. The L031 -O2 image is 29,420 bytes
 of flash.
 
 ### NUCLEO-H753ZI (Cortex-M7, 400 MHz)
 
-The same images, measured at #376 with the same compiler; every output hash matched. Cycles per call,
+The same images, re-measured at #386 with the same compiler; every output hash matched. Cycles per call,
 milliseconds at 400 MHz in brackets. Each layer's own time is in the `results/raw_*_h753_*_layers.txt`
 files.
 
 | Digits model | -O3 scalar | -O3 DSP | -O2 scalar | -O2 DSP |
 |---|---:|---:|---:|---:|
-| int8 | 244,187 (0.61) | 101,201 (0.25) | 257,549 | 115,434 |
-| int4 | 216,030 (0.54) | 105,748 (0.26) | 242,301 | 120,003 |
-| palettized, 3-bit | 237,409 (0.59) | 116,480 (0.29) | 260,243 | 140,647 |
-| 16x8 | 216,105 (0.54) | 108,384 (0.27) | 265,686 | 130,645 |
-| int4 / int8 | 0.88 | 1.04 | 0.94 | 1.04 |
-| palettized / int8 | 0.97 | 1.15 | 1.01 | 1.22 |
-| 16x8 / int8 | 0.88 | 1.07 | 1.03 | 1.13 |
-| int8, `LAYERS=0` | 242,472 | 98,871 | 255,467 | 112,324 |
-| bound to its blob (`LAYERS=0`) | 224,284 | 106,888 | 264,115 | 119,694 |
-| blob / int8 | 0.925 | 1.081 | 1.034 | 1.066 |
-| bind (CRCs and decode) | 57,428 | 57,417 | 57,483 | 57,485 |
-| MobileNetV3 (`IMG=mnv3`) | 899,490 (2.25) | 586,351 (1.47) | 971,336 | 666,464 |
+| int8 | 141,918 (0.35) | 101,201 (0.25) | 157,468 | 115,434 |
+| int4 | 150,080 (0.38) | 105,748 (0.26) | 167,165 | 120,003 |
+| palettized, 3-bit | 162,055 (0.41) | 116,480 (0.29) | 184,958 | 140,647 |
+| 16x8 | 147,345 (0.37) | 108,384 (0.27) | 178,869 | 130,645 |
+| int4 / int8 | 1.06 | 1.04 | 1.06 | 1.04 |
+| palettized / int8 | 1.14 | 1.15 | 1.17 | 1.22 |
+| 16x8 / int8 | 1.04 | 1.07 | 1.14 | 1.13 |
+| int8, `LAYERS=0` | 143,920 | 98,871 | 155,115 | 112,324 |
+| bound to its blob (`LAYERS=0`) | 151,701 | 106,888 | 164,032 | 119,694 |
+| blob / int8 | 1.054 | 1.081 | 1.057 | 1.066 |
+| bind (CRCs and decode) | 57,430 | 57,417 | 57,483 | 57,485 |
+| MobileNetV3 (`IMG=mnv3`) | 820,124 (2.05) | 586,351 (1.47) | 891,498 | 666,464 |
 
 | Other workloads | -O3 | -O2 |
 |---|---:|---:|
-| Log-mel frame, 256 samples, 32 bands | 27,082 (0.07) | 28,392 |
-| MFCC, 32 bands -> 13 | 1,187 | 1,421 |
+| Log-mel frame, 256 samples, 32 bands | 22,968 (0.06) | 23,147 |
+| MFCC, 32 bands -> 13 | 1,184 | 1,421 |
 | k-means score, 32 features x 8 clusters | 2,026 | 1,768 |
-| Gaussian score, 32 features x 4 components | 1,022 | 1,424 |
+| Gaussian score, 32 features x 4 components | 1,022 | 1,421 |
 | Full-covariance Gaussian score, 32 features x 1 component | 2,463 | 3,045 |
 | k-means learning step, 32 x 8 | 2,058 | 2,114 |
-| micro_speech front end, one 30 ms frame | 83,821 (0.21) | 88,559 |
-| micro_speech keyword model, scalar | 706,549 (1.77) | 741,411 |
+| micro_speech front end, one 30 ms frame | 84,080 (0.21) | 88,601 |
+| micro_speech keyword model, scalar | 707,954 (1.77) | 742,765 |
 | micro_speech keyword model, DSP | 539,145 (1.35) | 538,026 |
 | Detection, 192 anchors x 3 classes, fast | 48,447 (0.12) | 51,123 |
 | Detection, 192 anchors x 3 classes, regular | 52,723 (0.13) | 54,778 |
 | Detection, 1,917 anchors x 90 classes, fast | 2,399,863 (6.00) | 2,537,348 |
 
 The log-mel, anomaly and detection workloads use no int8 x int8 dot product, and their `DSP=1` figures are
-identical; the micro_speech front end's differ by at most 185 cycles.
+identical; the micro_speech front end's differ by at most 126 cycles.
 
 The -O3 k-means and Gaussian scores rose from 1,771 and 894 cycles when the MFCC and learning-step changes moved
 them to new addresses: their code is identical, instruction for instruction, to the earlier build's, which still
@@ -305,43 +318,44 @@ with float deltas, and float against q12.20:
 
 | Method | -O3 forward | -O3 backward | -O2 backward | -O3 float / q12.20 | -O2 float / q12.20 |
 |---|---:|---:|---:|---:|---:|
-| `head` | 219,473 | 144,163 (0.36) | 144,140 | 144,163 / 75,688 | 144,140 / 78,490 |
-| `bias` | 219,551 | 60,571 (0.15) | 65,311 | 60,571 / 30,604 | 65,311 / 33,492 |
-| `bias_head` | 219,826 | 204,415 (0.51) | 208,310 | 204,415 / 102,230 | 208,310 / 110,876 |
-| `sparse` | 219,270 | 210,660 (0.53) | 217,514 | 210,660 / 105,046 | 217,514 / 116,005 |
-| `last_two` | 218,966 | 188,108 (0.47) | 207,991 | 188,108 / 99,737 | 207,991 / 108,611 |
-| `all_bias_head` | 229,598 | 282,245 (0.71) | 313,542 | 282,245 / 149,654 | 313,542 / 186,789 |
+| `head` | 141,498 | 144,374 (0.36) | 144,152 | 144,374 / 75,688 | 144,152 / 78,480 |
+| `bias` | 141,397 | 60,615 (0.15) | 65,291 | 60,615 / 30,556 | 65,291 / 33,489 |
+| `bias_head` | 141,331 | 204,117 (0.51) | 208,326 | 204,117 / 102,234 | 208,326 / 110,874 |
+| `sparse` | 141,077 | 210,801 (0.53) | 217,529 | 210,801 / 105,117 | 217,529 / 116,037 |
+| `last_two` | 141,093 | 187,884 (0.47) | 207,991 | 187,884 / 99,320 | 207,991 / 108,558 |
+| `all_bias_head` | 144,218 | 282,373 (0.71) | 313,585 | 282,373 / 149,929 | 313,585 / 186,786 |
 
 Test-time adaptation (`IMG=tta`, `adapt_pixel_step=4`):
 
 | | -O3 scalar | -O3 DSP | -O2 scalar | -O2 DSP |
 |---|---:|---:|---:|---:|
-| `forward()` | 243,029 | 99,512 | 259,374 | 117,441 |
-| `forwardAdapted()`, observing the frame | 294,985 | 171,661 | 370,896 | 229,252 |
-| `forwardAdapted()`, not observing | 223,924 | 101,223 | 259,375 | 117,486 |
-| `calibrate()` | 305,735 | 163,704 | 349,751 | 208,002 |
-| observing / `forward()` | 1.21 | 1.73 | 1.43 | 1.95 |
+| `forward()` | 140,723 | 99,512 | 159,110 | 117,441 |
+| `forwardAdapted()`, observing the frame | 212,729 | 171,661 | 270,629 | 229,252 |
+| `forwardAdapted()`, not observing | 141,395 | 101,223 | 159,169 | 117,486 |
+| `calibrate()` | 203,616 | 163,704 | 249,687 | 208,002 |
+| observing / `forward()` | 1.51 | 1.73 | 1.70 | 1.95 |
 
 What the Cortex-M7 changes:
 
-* **Inference takes 1.5 to 2.4 times fewer cycles than on the F411, and SMLAD gains less.** The
-  scalar int8 digits model takes 1.95 times fewer cycles than on the F411 at -O3 and the SMLAD one 1.64
-  times fewer, so the DSP backend cuts the model's cycles 2.41 times on the M7 against 2.87 times on the M4:
+* **Inference takes 1.5 to 2.3 times fewer cycles than on the F411, and SMLAD gains less.** The
+  scalar int8 digits model takes 1.76 times fewer cycles than on the F411 at -O3 and the SMLAD one 1.64
+  times fewer, so the DSP backend cuts the model's cycles 1.40 times on the M7 against 1.51 times on the M4:
   the M7 issues two instructions per cycle, which helps the scalar kernels more than the SMLAD ones.
-  MobileNetV3 and detection take 1.5 to 1.7 times fewer cycles, the log-mel frame 1.73 times, the anomaly
-  scores 2.0 to 2.4 times; the k-means learning step only 1.3 times.
+  MobileNetV3 and detection take 1.5 to 1.7 times fewer cycles, the log-mel frame 1.70 times, the anomaly
+  scores 1.8 to 2.3 times; the k-means learning step only 1.4 times.
 * **16x8 costs far less over int8 than on the F411.** With the DSP backend 16x8 costs 7%
   more than int8 with the DSP backend (22% on the F411), int4 4% (also 4%), palettized weights 15% (11%).
-  Without the DSP backend at -O3 int4 and 16x8 are both 12% faster than int8.
-* **Some figures move with code placement.** At -O3 with scalar kernels the blob model is 7.5% faster than
-  the int8 model it is built from, and `forwardAdapted()` without observing is 8% faster than
-  `forward()` in the same image, although each does the same arithmetic as the other or more; at -O2 and
-  with SMLAD the order is as expected. Compare H753 images that hold the same code, or read the per-layer
-  files.
-* **Float training gains nothing from the M7.** Float `backward()` takes 0.87 to 1.15 times its F411 cycles
-  while the forward pass takes half, so a step costs 1.28 to 1.96 inferences (1.16 to 1.46 on the F411) for
-  the five methods that also run on the L031. q12.20 deltas halve `backward()` (0.50 to 0.53 of the float
-  figure at -O3).
+  Without the DSP backend at -O3 int4 costs 6% more than int8 and 16x8 4% more.
+* **Some figures move with code placement.** Before #386, at -O3 with scalar kernels, the blob model was
+  7.5% faster than the int8 model it is built from, and `forwardAdapted()` without observing was 8% faster
+  than `forward()` in the same image, although each does the same arithmetic as the other or more. With the
+  blocked scalar kernels the order is as expected: the blob model is 5.4% slower than int8, and
+  `forwardAdapted()` without observing 0.5% slower than `forward()`. Compare H753 images that hold the same
+  code, or read the per-layer files.
+* **Float training gains nothing from the M7.** Float `backward()` takes 0.87 to 1.18 times its F411 cycles
+  while the forward pass takes 0.56 times, so a step costs 1.43 to 2.49 inferences (1.27 to 1.79 on the
+  F411) for the five methods that also run on the L031. q12.20 deltas halve `backward()` (0.50 to 0.53 of
+  the float figure at -O3).
 * **micro_speech can score every frame.** The front end takes 1% of each 20 ms frame and the keyword model
   1.35 ms with SMLAD, so scoring every frame takes 7.8% of the CPU.
 
@@ -354,9 +368,9 @@ The deepest stack each workload adds, above what the harness itself uses at the 
 | digits int8 | 636 B | 1,420 B | 636 B |
 | digits int4 | 1,340 B | 2,092 B | 1,372 B |
 | digits palettized | 1,164 B | 1,964 B | 1,164 B |
-| digits 16x8 | 936 B | 1,460 B | 936 B |
+| digits 16x8 | 936 B | 1,492 B | 936 B |
 | digits, `forwardAdapted()` | 740 B | 1,444 B (-O2) | 728 B |
-| log-mel frame | 88 B | 148 B | 96 B |
+| log-mel frame | 88 B | 120 B | 96 B |
 | micro_speech front end frame | 332 B | | 328 B |
 | micro_speech keyword model | 756 B | | 760 B |
 | MFCC, k-means, both Gaussians, learning | 0 to 36 B | 0 to 36 B | 0 B |
@@ -371,9 +385,10 @@ The deepest stack each workload adds, above what the harness itself uses at the 
   with the DSP backend since #306 (7.6k cycles, 23.8k with the scalar kernel before): two masks spread a
   word of eight packed weights into four halfword pairs, and two rows share one widening of the input. The
   int8 fc layer now takes 6.9k cycles (8.4k before the four-row kernel), so with the DSP backend the int4
-  model is 3.6% slower than int8; it is 3.1% slower on the Cortex-M0+ and 4.8% faster than int8 on the F411
-  without the DSP backend (its c2_conv runs the same int8 kernel over the unpacked weights on the stack in
-  346k cycles, against 381k over the int8 weights in flash). The price is the unpacked weights on the
+  model is 3.6% slower than int8; it is 3.5% slower on the Cortex-M0+ and 1.1% slower on the F411 without
+  the DSP backend, where its c2_conv, running the same int8 kernel over the unpacked weights on the stack,
+  takes 151k cycles against 158k over the int8 weights in flash, but its dense layer takes 23.8k against
+  int8's 17.4k. The price is the unpacked weights on the
   stack, 576 bytes for c2_conv: the deepest stack grows by 704 bytes on the F411 and 672 on the L031. A first version that
   computed every convolution from the packed nibbles directly was 38% slower than int8 with the DSP backend
   and 43% slower on the Cortex-M0+.
@@ -381,23 +396,26 @@ The deepest stack each workload adds, above what the harness itself uses at the 
   indices into per-channel tables take the weights to 1,678 bytes (int4: 1,704) and keep 97.3% accuracy
   without fine-tuning. Each layer decodes its weights onto the stack and runs the int8 kernels, so the
   convolutions take the int8 time plus one pass over their weights (c2_conv, 576 weights decoded whole, is
-  even faster than int8 without the DSP backend: 368k against 381k, as int4's is). The dense layer's 2,560
+  even faster than int8 without the DSP backend: 156k against 158k, as int4's is). The dense layer's 2,560
   weights are decoded a row at a time on every call, eight indices from three bytes per step, about 5.7
-  cycles a weight on the M4: 21.5k cycles against int8's 6.9k with SMLAD. The model is 1.1% slower than int8
-  on the F411 with scalar kernels, 10.5% with the DSP backend and 8.9% on the Cortex-M0+ (`-O3`); at `-O2`
-  1.0% faster, 15.9% slower and 4.5% slower. With a bit-at-a-time index reader the dense layer took 40.2k
+  cycles a weight on the M4: 21.5k cycles against int8's 6.9k with SMLAD. The model is 5.7% slower than int8
+  on the F411 with scalar kernels, 10.5% with the DSP backend and 9.1% on the Cortex-M0+ (`-O3`); at `-O2`
+  7.4%, 15.9% and 4.5% slower. With a bit-at-a-time index reader the dense layer took 40.2k
   cycles with SMLAD. The decoded convolution weights add 528 bytes of stack on the F411 and 544 on the L031.
 * **A weight blob costs a bind once and a few percent per call.** Binding checks the header and payload
   CRCs (a 16-entry table, four bits per step) and decodes 51 requantizers and every bias into RAM: 0.7 ms on
   the F411 and 3.4 ms on the L031, once per update. The bound model then reads its parameters at run time
-  instead of folding them: 0.5% slower than int8 with scalar kernels on the F411, 6.7% with SMLAD and 8.3% on
+  instead of folding them: 6.9% slower than int8 with scalar kernels on the F411, 6.7% with SMLAD and 8.7% on
   the Cortex-M0+. Inlined at every field, the decoders made the L031's `bindWeights` 2.3 KB and the -O3
-  image overflowed the 32 KB flash by 688 bytes; out of line, the image is 28,860 bytes. `QAdd` keeps its
+  image overflowed the 32 KB flash by 688 bytes; out of line, the image is 28,900 bytes. `QAdd` keeps its
   out-of-line reference loop in the blob image (1.5 KB on the Cortex-M0+), which the int8 image's constants
   let the compiler drop.
-* **16x8 costs 22% on the F411 with the DSP backend, 13% on the Cortex-M0+, and nothing on the F411 without
-  it** (5% less than scalar int8: the 16x8 c2_conv, 346k cycles, beats the scalar int8 one, 381k). At #300
-  these were 3.28 times, 58% and 17%. #303 added an SMLAD kernel for the int16 x int8 dot product (zero
+* **16x8 costs 22% on the F411 with the DSP backend and nothing on the F411 without it, and is 10% faster
+  than int8 on the Cortex-M0+ at `-O3`** (on the F411 1.5% less than scalar int8: the 16x8 c2_conv, 139k
+  cycles, beats the scalar int8 one, 158k). Thumb-1 builds keep the 16x8 convolutions' 2x2-blocked scalar
+  kernel but leave out int8's four-accumulator loop, which made the run-time-weight and palettized models 11
+  to 13% slower there; at `-O2` 16x8 costs 6% more than int8 on the Cortex-M0+. At #300 16x8 cost 3.28 times
+  int8 on the F411 with the DSP backend, 17% more without it and 58% more on the Cortex-M0+. #303 added an SMLAD kernel for the int16 x int8 dot product (zero
   point 0, as TFLite's 16x8 scheme has; c2_conv 378k -> 159k cycles, fc 25k -> 12k), a one-rounding form of
   `QAdd`'s int16 input rescale (43.8k -> 35.0k) and 32-bit depthwise windows. #304 requantizes every 16x8
   convolution output with one 32 x 32 -> 64 multiply-accumulate (`detail::FastRequantizer64`, SMLAL on the
@@ -413,18 +431,18 @@ The deepest stack each workload adds, above what the harness itself uses at the 
   16x8 c2_conv is 1.19 times the int8 one with SMLAD, which reads four int8 activations per load to the
   16x8 kernel's two.
 * **The audio front end fits a Cortex-M0+ in real time.** At 3.2 kHz a 256-sample frame lasts 80 ms; the
-  log-mel frame and a k-means score take 6.2 ms of it at 32 MHz (8% of the CPU), and learning one frame
-  takes 1 ms more. On the F411 the same work takes 0.5 ms.
+  log-mel frame and a k-means score take 4.8 ms of it at 32 MHz (6% of the CPU), and learning one frame
+  takes 1 ms more. On the F411 the same work takes 0.4 ms.
 * **micro_speech runs in real time on the F411 with room to spare.** A new frame arrives every 20 ms; the
   front end takes 1.3 ms of it (6.5% of the CPU). Scoring the last second takes 15.4 ms with scalar kernels
   and 9.8 ms with SMLAD, so with the DSP backend the model can score every other frame, every 40 ms as the
   example's stream does, at about 30% of the CPU with the front end included.
 
 * **Test-time adaptation costs a fixed pass per observed frame, so the DSP backend makes it relatively
-  dearer.** At pixel step 4 observing a frame adds 122k cycles on the F411 (-O3), 27% of the scalar model
+  dearer.** At pixel step 4 observing a frame adds 123k cycles on the F411 (-O3), 50% of the scalar model
   and 74% of the DSP one, because the observing pass recomputes accumulators in scalar code whichever
   backend the layers use; a frame that is not observed costs what `forward()` does. Observing every
-  fourth frame brings it to 7% and 19%.
+  fourth frame brings it to 12% and 19%.
 
 ## Reproduce it
 

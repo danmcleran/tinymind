@@ -48,6 +48,6 @@ For a Cortex-M0+ at `-Os`, with N = 256 and 32 bands:
 - the workspace is 1,028 bytes;
 - the host-built tables are 1,644 bytes of flash, plus 832 for a 13-coefficient DCT.
 
-Measured on the boards at `-O3` ([`benchmarks/tier1_onboard`](https://github.com/danmcleran/tinymind/tree/master/benchmarks/tier1_onboard)), a log-mel frame takes 174,213 cycles on the Cortex-M0+ of a NUCLEO-L031K6 (5.4 ms at 32 MHz), 46,947 on the Cortex-M4 of a NUCLEO-F411RE (0.47 ms) and 27,082 on the Cortex-M7 of a NUCLEO-H753ZI (0.07 ms at 400 MHz); the 13 MFCCs add 33,567, 2,742 and 1,187.
+Measured on the boards at `-O3` ([`benchmarks/tier1_onboard`](https://github.com/danmcleran/tinymind/tree/master/benchmarks/tier1_onboard)), a log-mel frame takes 131,239 cycles on the Cortex-M0+ of a NUCLEO-L031K6 (4.1 ms at 32 MHz), 39,086 on the Cortex-M4 of a NUCLEO-F411RE (0.39 ms) and 22,968 on the Cortex-M7 of a NUCLEO-H753ZI (0.06 ms at 400 MHz); the 13 MFCCs add 33,567, 2,742 and 1,184.
 
 [Source on GitHub](https://github.com/danmcleran/tinymind/tree/master/examples/logmel_vibration)

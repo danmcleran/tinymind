@@ -1,4 +1,4 @@
-img=detect board=l031 level=O3 dsp=0 compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
+img=detect board=l031 level=O3 dsp=0 toolchain=gcc compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
 size   31452	      4	   7096	  38552	   9698	build/l031/O3/detect.elf
 # begin bench
 work=detect_fast_192x3 med=616184 min=438234 max=703680 stack=384 match=1 

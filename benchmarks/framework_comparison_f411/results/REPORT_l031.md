@@ -20,7 +20,7 @@
 
 | Framework | O2 cycles | O3 cycles | O3 us @32MHz | flash O2 / O3 (B) | RAM (B) | int8 bit-exact |
 |---|---:|---:|---:|---:|---:|---|
-| tinymind int8 (scalar) | 821,251 | 740,279 | 23,134 | 7,656 / 8,220 | 5,596 | yes |
+| tinymind int8 (scalar) | 790,767 | 720,295 | 22,509 | 7,660 / 8,248 | 5,588 | yes |
 | TFLM int8 (CMSIS-NN) | does not fit | does not fit | - | 83,000 / 90,468 | 5,136+ | - |
 | TFLM int8 (reference) | does not fit | does not fit | - | 51,072 / 57,052 | 5,072+ | - |
 | TFLM float32 | does not fit | does not fit | - | 82,852 / 90,304 | 14,448+ | - |
@@ -29,7 +29,7 @@
 
 | Layer | tinymind scalar O2 | tinymind scalar O3 |
 |---|---:|---:|
-| conv3x3 | 577,462 | 510,808 |
+| conv3x3 | 548,848 | 480,397 |
 | maxpool | 24,921 | 24,921 |
 | dwconv3x3 | 74,079 | 72,544 |
 | pwconv | 137,066 | 135,798 |

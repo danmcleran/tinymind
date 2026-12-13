@@ -1,4 +1,4 @@
-img=detect board=f411 level=O3 dsp=0 compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
+img=detect board=f411 level=O3 dsp=0 toolchain=gcc compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
 size  422264	      4	  57148	 479416	  750b8	build/f411/O3/detect.elf
 # begin bench
 work=detect_fast_192x3 med=75411 min=51308 max=78376 stack=304 match=1 

@@ -270,18 +270,42 @@ namespace tinymind {
             // the weights can stay in registers across the outputs.
             WeightType w[WindowLength_];
 
+            // Without a SIMD backend the zero point is folded into the bias,
+            // once per filter: sum w * (x - zp) = sum w * x - zp * sum w, so
+            // each tap is a load pair and a multiply-accumulate, without the
+            // subtraction. The sums are the same integers. It took the
+            // KWS-shaped model's 3x3 stem from 115,647 cycles to 102,565 on
+            // the Cortex-M7 and from 183,748 to 151,112 on the Cortex-M4.
+            // Only windows of up to 16 taps, which the scalar dot product's
+            // unroll pragma unrolls completely: on the longer windows of the
+            // MLPerf Tiny stems (27 and 40 taps) the fold made the layer
+            // slower, 3,186,799 cycles to 4,547,417 and 2,062,974 to
+            // 2,788,603 on the Cortex-M4. The SIMD backends subtract the
+            // zero point for free (SXTAB16) or per vector, and keep their
+            // code.
+#if defined(TINYMIND_SIMD_SCALAR_ONLY)
+            constexpr bool foldZeroPoint = (WindowLength_ <= 16);
+#else
+            constexpr bool foldZeroPoint = false;
+#endif
             typename FastRequantizerFor<AccumType, OutputType>::type fast;
             if (fast.template initWindow<WeightType>(rq, bias, WindowLength_, zeroPoint))
             {
+                AccumType sumW = 0;
                 for (std::size_t i = 0; i < WindowLength_; ++i)
                 {
                     w[i] = filterWeights[i];
+                    sumW += static_cast<AccumType>(filterWeights[i]);
                 }
+                const AccumType sweepBias = foldZeroPoint
+                    ? static_cast<AccumType>(bias - static_cast<AccumType>(zeroPoint) * sumW)
+                    : bias;
+                const InputType sweepZeroPoint = foldZeroPoint ? static_cast<InputType>(0) : zeroPoint;
                 for (std::size_t t = 0; t < count; ++t)
                 {
-                    const AccumType acc = bias +
+                    const AccumType acc = sweepBias +
                         simd::dotProductWithZeroPoint<InputType, WeightType, AccumType>(
-                            patches + t * Slot_, w, WindowLength_, zeroPoint);
+                            patches + t * Slot_, w, WindowLength_, sweepZeroPoint);
                     out[t * NumFilters_] = fast.apply(acc);
                 }
             }
