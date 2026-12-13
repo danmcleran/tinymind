@@ -141,8 +141,8 @@ whitening matrix, an offset per feature, a shift and a bias), with at most
 
 On the NUCLEO-L031K6 at 32 MHz
 ([`benchmarks/tier1_onboard`](../../benchmarks/tier1_onboard), `-O3`), a
-k-means score takes 23,570 cycles (0.74 ms), a learning step 30,702
-(0.96 ms), a 4-component Gaussian score 12,435 (0.39 ms) and the
+k-means score takes 23,570 cycles (0.74 ms), a learning step 25,550
+(0.80 ms), a 4-component Gaussian score 12,435 (0.39 ms) and the
 full-covariance Gaussian score 12,153 (0.38 ms). With the
 185,172-cycle log-mel frame, scoring one frame takes 6.5 ms of the 80 ms
 the frame lasts at 3.2 kHz: 8% of the CPU.

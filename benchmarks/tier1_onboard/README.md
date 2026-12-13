@@ -128,14 +128,16 @@ and 24,844 cycles, with and without `DSP=1` alike.
 
 | | F411 -O3 | F411 -O2 | L031 -O3 | L031 -O2 |
 |---|---:|---:|---:|---:|
-| Log-mel frame, 256 samples, 32 bands | 46,862 (0.47) | 47,548 | 185,172 (5.79) | 187,724 |
-| MFCC, 32 bands -> 13 | 4,112 | 4,103 | 33,567 (1.05) | 33,561 |
-| k-means score, 32 features x 8 clusters | 3,568 | 3,906 | 23,570 (0.74) | 23,684 |
-| Gaussian score, 32 features x 4 components | 1,966 | 2,476 | 12,435 (0.39) | 13,330 |
-| Full-covariance Gaussian score, 32 features x 1 component | 5,683 (0.06) | 6,364 | 12,153 (0.38) | 11,170 |
-| k-means learning step, 32 x 8 | 5,461 | 5,621 | 30,702 (0.96) | 31,093 |
+| Log-mel frame, 256 samples, 32 bands | 46,947 (0.47) | 47,594 | 185,172 (5.79) | 187,724 |
+| MFCC, 32 bands -> 13 | 2,742 | 2,774 | 33,567 (1.05) | 33,561 |
+| k-means score, 32 features x 8 clusters | 3,577 | 3,902 | 23,570 (0.74) | 23,684 |
+| Gaussian score, 32 features x 4 components | 1,964 | 2,479 | 12,435 (0.39) | 13,330 |
+| Full-covariance Gaussian score, 32 features x 1 component | 5,686 (0.06) | 6,368 | 12,153 (0.38) | 11,170 |
+| k-means learning step, 32 x 8 | 2,930 | 3,033 | 25,550 (0.80) | 25,823 |
 
 These use no int8 x int8 dot product, so `DSP=1` leaves them unchanged (the DSP figures are identical).
+
+The MFCC and the k-means learning step were rewritten after a comparison with clang, which ran them in about half of GCC's cycles. The learning step squared each 64-bit centroid distance, and GCC emitted a full 64 x 64 multiply per feature where clang proved the difference fits 32 bits; computing it in 32 bits gives one `smlal` with either compiler, and the step went from 5,461 to 2,930 cycles on the F411, 4,129 to 2,058 on the H753 and 30,702 to 25,550 on the L031. GCC does not unroll the MFCC's one-row dot product at -O3, so `QMfcc` now computes two coefficients per pass, sharing each log-mel load: 4,112 to 2,742 cycles on the F411 and 1,854 to 1,187 on the H753. Four rows per pass took GCC's F411 figure to 2,251 but clang's from 2,233 to 3,245, and on the L031 any pairing was slower (two 64-bit accumulators per row spill Thumb-1's eight low registers), so the Cortex-M0+ keeps one row and its code is unchanged. Every output still matches the host bit for bit.
 
 ### micro_speech (`IMG=speech`, F411)
 
@@ -278,12 +280,12 @@ files.
 
 | Other workloads | -O3 | -O2 |
 |---|---:|---:|
-| Log-mel frame, 256 samples, 32 bands | 27,028 (0.07) | 28,392 |
-| MFCC, 32 bands -> 13 | 1,854 | 1,860 |
-| k-means score, 32 features x 8 clusters | 1,771 | 1,768 |
-| Gaussian score, 32 features x 4 components | 894 | 1,424 |
-| Full-covariance Gaussian score, 32 features x 1 component | 2,417 | 3,045 |
-| k-means learning step, 32 x 8 | 4,129 | 4,176 |
+| Log-mel frame, 256 samples, 32 bands | 27,082 (0.07) | 28,392 |
+| MFCC, 32 bands -> 13 | 1,187 | 1,421 |
+| k-means score, 32 features x 8 clusters | 2,026 | 1,768 |
+| Gaussian score, 32 features x 4 components | 1,022 | 1,424 |
+| Full-covariance Gaussian score, 32 features x 1 component | 2,463 | 3,045 |
+| k-means learning step, 32 x 8 | 2,058 | 2,114 |
 | micro_speech front end, one 30 ms frame | 83,821 (0.21) | 88,559 |
 | micro_speech keyword model, scalar | 706,549 (1.77) | 741,411 |
 | micro_speech keyword model, DSP | 539,145 (1.35) | 538,026 |
@@ -293,6 +295,10 @@ files.
 
 The log-mel, anomaly and detection workloads use no int8 x int8 dot product, and their `DSP=1` figures are
 identical; the micro_speech front end's differ by at most 185 cycles.
+
+The -O3 k-means and Gaussian scores rose from 1,771 and 894 cycles when the MFCC and learning-step changes moved
+them to new addresses: their code is identical, instruction for instruction, to the earlier build's, which still
+gives 1,771 and 894 when run again. The -O2 figures did not move.
 
 On-device training (`IMG=train`, scalar build; one image holds every method, as on the F411). `backward()`
 with float deltas, and float against q12.20:
@@ -431,7 +437,10 @@ make BOARD=l031 IMG=features run    # one image
 make BOARD=l031 LEVEL=O2 IMG=train TRAIN=sparse run   # one training method on the L031
 make BOARD=l031 IMG=train VALUE=q TRAIN=sparse run    # the same with q12.20 deltas
 make BOARD=h753 all-run             # Cortex-M7 (also DSP=1, LEVEL=O2)
+make TOOLCHAIN=clang IMG=features run   # the same image built by clang++
 ```
 
-`make run` writes `results/raw_<img>_<board>_<level>[_dsp][_layers][_q][_<method>].txt`. The probe serials come from
+`make run` writes `results/raw_<img>_<board>_<level>[_dsp][_layers][_q][_<method>][_clang].txt`. `TOOLCHAIN=clang`
+compiles with clang++ through `../framework_comparison_f411/clang-arm-cxx` (`-munaligned-access` where the core has
+it, `-fshort-enums`, GCC's libstdc++ headers, the GCC driver to link), into its own build directory. The probe serials come from
 `../framework_comparison_f411/local.mk` (`STLINK_f411`, `STLINK_l031`, `STLINK_h753`) or `STLINK=<serial>`.

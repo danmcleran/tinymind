@@ -87,7 +87,11 @@ namespace
 {
 
 uint32_t gT[REPS];
+#if defined(WORK_FEATURES)
+// Only the anomaly scores return a value to keep; clang reports the variable
+// as unused in every other image (gcc does not).
 volatile int32_t gSink;
+#endif
 
 void sort(uint32_t* a, int n)
 {

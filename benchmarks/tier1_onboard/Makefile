@@ -13,6 +13,7 @@
 #   make BOARD=l031 LEVEL=O2 IMG=features run
 #   make BOARD=h753 DSP=1 all-run   Cortex-M7 NUCLEO-H753ZI, every image
 #   make all-run                 every image on the selected board and level
+#   make TOOLCHAIN=clang IMG=int8 run   the same image built by clang++ (see below)
 #
 # `run` fails unless every workload reproduces the host's output hashes.
 
@@ -135,6 +136,24 @@ endif
 RAW := results/raw_$(IMG)_$(BOARD)_$(LEVEL)$(SUFFIX)$(TRAIN_SUFFIX).txt
 B   := build/$(BOARD)/$(LEVEL)$(SUFFIX)$(TRAIN_SUFFIX)
 
+# TOOLCHAIN=clang builds the image with clang++ through
+# ../framework_comparison_f411/clang-arm-cxx (-munaligned-access where the core
+# has it, -fshort-enums, GCC's libstdc++ headers, linked by the GCC driver), so
+# only the compiler differs from the GCC image. Its own build directory and
+# results file (<B>-clang, raw_*_clang.txt) keep the two apart.
+TOOLCHAIN ?= gcc
+ifeq ($(TOOLCHAIN),clang)
+  B   := $(B)-clang
+  RAW := $(basename $(RAW))_clang.txt
+  TM_CXX       = $(FC)/clang-arm-cxx
+  COMPILER_ID  = $(or $(CLANGXX),clang++)
+else ifeq ($(TOOLCHAIN),gcc)
+  TM_CXX       = $(CXX)
+  COMPILER_ID  = $(CXX)
+else
+  $(error TOOLCHAIN must be gcc or clang)
+endif
+
 # Probe serials (STLINK_f411 / STLINK_l031 / STLINK_h753) live in the untracked local.mk
 # next door; STLINK=<serial> on the command line overrides it.
 -include $(FC)/local.mk
@@ -174,7 +193,7 @@ build/speech_audio.h: $(TM)/examples/tflite_micro_speech_int8/testdata/yes_1000m
 
 $(B)/$(IMG).elf: tier1_bench.cpp tier1_common.hpp build/tables.h $(SPEECH_AUDIO) $(BOARD_SRC) $(TM_HDRS) Makefile
 	@mkdir -p $(@D)
-	$(CXX) $(CXXFLAGS) $(DSP_DEFS) -D$(WORK) -I. -Ibuild -I$(FC)/board $(TM_INC) -o $@ $< $(BOARD_SRC) $(LD)
+	$(TM_CXX) $(CXXFLAGS) $(DSP_DEFS) -D$(WORK) -I. -Ibuild -I$(FC)/board $(TM_INC) -o $@ $< $(BOARD_SRC) $(LD)
 	@$(SIZE) $@ | tail -1
 
 OPENOCD = openocd -f interface/stlink.cfg -c "adapter serial $(STLINK)" -f $(OCD_TARGET)
@@ -190,7 +209,7 @@ run: $(B)/$(IMG).elf
 	  $(OPENOCD) -c "init; reset run; shutdown" >/dev/null 2>&1 ; \
 	  n=0; until tr -d '\r' < $(B)/$(IMG).raw | grep -q '^# end bench' || [ $$n -ge $$((2 * $(CAPTURE_MAX))) ]; do sleep 0.5; n=$$((n + 1)); done; \
 	  fuser -k $(PORT) >/dev/null 2>&1; true
-	@{ echo "img=$(IMG) board=$(BOARD) level=$(LEVEL) dsp=$(DSP) compiler=$$($(CXX) --version | head -1)"; \
+	@{ echo "img=$(IMG) board=$(BOARD) level=$(LEVEL) dsp=$(DSP) toolchain=$(TOOLCHAIN) compiler=$$($(COMPILER_ID) --version | head -1)"; \
 	   echo "size $$($(SIZE) $< | tail -1)"; \
 	   tr -d '\r' < $(B)/$(IMG).raw | sed -n '/^# begin bench/,/^# end bench/p'; } > $(B)/$(IMG).txt
 	@grep -q '^# end bench' $(B)/$(IMG).txt || { echo "capture failed"; exit 1; }

@@ -272,8 +272,12 @@ namespace tinymind {
                 uint64_t d2 = 0;
                 for (std::size_t f = 0; f < NumFeatures; ++f)
                 {
-                    const int64_t d = static_cast<int64_t>(x[f]) * 256 - mCentroidQ8[k][f];
-                    d2 += static_cast<uint64_t>(d * d);
+                    // |d| <= 65,535 fits 32 bits, so the square is one 32x32 -> 64
+                    // multiply-accumulate (smlal). A 64-bit d made GCC emit a full
+                    // 64x64 multiply per feature: twice the cycles of the step on
+                    // the Cortex-M4.
+                    const int32_t d = static_cast<int32_t>(x[f]) * 256 - mCentroidQ8[k][f];
+                    d2 += static_cast<uint64_t>(static_cast<int64_t>(d) * d);
                 }
                 if (d2 < best)
                 {
