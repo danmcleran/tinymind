@@ -4,9 +4,9 @@ image=tm_mlperf_kws
 name=tinymind_int8/mlperf_kws
 setup_rc=0
 setup_cycles=22
-infer_min=13488282
-infer_med=13488947
-infer_max=13490846
+infer_min=13487050
+infer_med=13487715
+infer_max=13489614
 n_test=8
 hash=0xF623A166
 hash_match=1
@@ -36,9 +36,9 @@ image=tm_mlperf_ic
 name=tinymind_int8/mlperf_ic
 setup_rc=0
 setup_cycles=22
-infer_min=61021705
-infer_med=61022529
-infer_max=61022628
+infer_min=61070361
+infer_med=61071184
+infer_max=61071284
 n_test=8
 hash=0x8897F6ED
 hash_match=1
@@ -67,14 +67,14 @@ image=tm_mlperf_sww
 # begin bench
 name=tinymind_int8/mlperf_sww
 setup_rc=0
-setup_cycles=19
-infer_min=3618658
-infer_med=3618697
-infer_max=3618716
+setup_cycles=22
+infer_min=3618581
+infer_med=3618618
+infer_max=3618639
 n_test=8
 hash=0x9D79D229
 hash_match=1
-stack_bytes=292
+stack_bytes=304
 static_ram=7992
 arena_used=0
 # end bench
@@ -100,13 +100,13 @@ image=tm_mlperf_sww_stream
 name=tinymind_int8/mlperf_sww_stream
 setup_rc=0
 setup_cycles=20
-infer_min=381398
-infer_med=382205
-infer_max=382241
+infer_min=319972
+infer_med=320010
+infer_max=320037
 n_test=8
 hash=0x9D79D229
 hash_match=1
-stack_bytes=184
+stack_bytes=280
 static_ram=4260
 arena_used=0
 # end bench
@@ -132,9 +132,9 @@ image=tm_mlperf_kws_prof
 name=tinymind_int8/mlperf_kws
 setup_rc=0
 setup_cycles=22
-infer_min=13686938
-infer_med=13687608
-infer_max=13689512
+infer_min=13685754
+infer_med=13686424
+infer_max=13688328
 n_test=8
 hash=0xF623A166
 hash_match=1
@@ -151,7 +151,7 @@ layer.6.pw6=2203200
 layer.7.dw7=625330
 layer.8.pw8=2203200
 layer.9.avgpool9=26371
-layer.10.fc10=5952
+layer.10.fc10=4768
 layer.11.softmax11=2983
 # end bench
 level=O3
@@ -187,31 +187,31 @@ image=tm_mlperf_ic_prof
 # begin bench
 name=tinymind_int8/mlperf_ic
 setup_rc=0
-setup_cycles=20
-infer_min=61067160
-infer_med=61067983
-infer_max=61068081
+setup_cycles=22
+infer_min=61071810
+infer_med=61072643
+infer_max=61072733
 n_test=8
 hash=0x8897F6ED
 hash_match=1
 stack_bytes=4296
 static_ram=52368
 arena_used=0
-layer.0.conv0=3381612
-layer.1.conv1=11139164
-layer.2.conv2=11139121
-layer.3.add3=1040612
-layer.4.conv4=5640179
-layer.5.conv5=10584160
-layer.6.pw6=780977
+layer.0.conv0=3381613
+layer.1.conv1=11140060
+layer.2.conv2=11140013
+layer.3.add3=1040613
+layer.4.conv4=5641070
+layer.5.conv5=10585060
+layer.6.pw6=780983
 layer.7.add7=520412
-layer.8.conv8=5330718
-layer.9.conv9=10294468
+layer.8.conv8=5331618
+layer.9.conv9=10295365
 layer.10.pw10=936028
-layer.11.add11=260315
-layer.12.avgpool12=11759
-layer.13.fc13=4989
-layer.14.softmax14=2996
+layer.11.add11=260316
+layer.12.avgpool12=11756
+layer.13.fc13=4258
+layer.14.softmax14=2988
 # end bench
 level=O3
 image=tm_mlperf_ic_dsp_prof
@@ -296,11 +296,11 @@ layer.7.conv7=14185
 layer.8.fc9=578
 layer.9.softmax10=1300
 # end bench
-size image=tm_mlperf_kws flash=50520 ram=16636
+size image=tm_mlperf_kws flash=52056 ram=16636
 size image=tm_mlperf_kws_dsp flash=52892 ram=16636
-size image=tm_mlperf_ic flash=137888 ram=52368
+size image=tm_mlperf_ic flash=140652 ram=52368
 size image=tm_mlperf_ic_dsp flash=142032 ram=52368
-size image=tm_mlperf_sww flash=84292 ram=7992
+size image=tm_mlperf_sww flash=85868 ram=7992
 size image=tm_mlperf_sww_dsp flash=87008 ram=7992
-size image=tm_mlperf_sww_stream flash=71464 ram=4260
+size image=tm_mlperf_sww_stream flash=75640 ram=4260
 size image=tm_mlperf_sww_stream_dsp flash=78816 ram=4260

@@ -1,10 +1,10 @@
 img=tta board=f411 level=O3 dsp=0 toolchain=gcc compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
-size   53348	      0	   4848	  58196	   e354	build/f411/O3/tta.elf
+size   55988	      0	   4848	  60836	   eda4	build/f411/O3/tta.elf
 # begin bench
-work=digits_int8 med=248396 min=248396 max=248397 stack=852 match=1 
-work=digits_calibrate med=346531 min=346046 max=347021 stack=860 match=1 
-work=digits_adapted med=370512 min=369973 max=370921 stack=840 match=1 
-work=digits_adapted_unobserved med=247193 min=247193 max=247195 stack=724 match=1 
+work=digits_int8 med=241549 min=241549 max=241549 stack=852 match=1 
+work=digits_calibrate med=341646 min=341363 max=341962 stack=868 match=1 
+work=digits_adapted med=363699 min=363352 max=364027 stack=840 match=1 
+work=digits_adapted_unobserved med=240548 min=240548 max=240548 stack=820 match=1 
 adapt_ram=1344 targets_ram=640 calib_ram=672 
 stack_baseline=248 static_ram=4848 
 # end bench

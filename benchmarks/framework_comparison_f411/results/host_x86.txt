@@ -1,12 +1,12 @@
 cpu=11th Gen Intel(R) Core(TM) i7-11850H @ 2.50GHz
 compiler=g++ (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0
-level=O2 backend=scalar mlp_ns=366 kws_ns=14590 conv_ns=9878 maxpool_ns=374 depthwise_ns=1380 pointwise_ns=2955 avgpool_ns=41 fc_ns=58 hash_ok=1
-level=O2 backend=avx2 mlp_ns=345 kws_ns=14498 conv_ns=10267 maxpool_ns=41 depthwise_ns=1342 pointwise_ns=2750 avgpool_ns=28 fc_ns=43 hash_ok=1
+level=O2 backend=scalar mlp_ns=401 kws_ns=14645 conv_ns=10145 maxpool_ns=372 depthwise_ns=1380 pointwise_ns=2623 avgpool_ns=36 fc_ns=47 hash_ok=1
+level=O2 backend=avx2 mlp_ns=345 kws_ns=14539 conv_ns=10252 maxpool_ns=41 depthwise_ns=1323 pointwise_ns=2759 avgpool_ns=29 fc_ns=44 hash_ok=1
 level=O2 backend=avx_vnni skipped=no:avx_vnni
-level=O2 backend=avx512f mlp_ns=313 kws_ns=14819 conv_ns=10550 maxpool_ns=42 depthwise_ns=1353 pointwise_ns=2875 avgpool_ns=28 fc_ns=47 hash_ok=1
-level=O2 backend=avx512_vnni mlp_ns=191 kws_ns=14765 conv_ns=10488 maxpool_ns=41 depthwise_ns=1353 pointwise_ns=2876 avgpool_ns=28 fc_ns=27 hash_ok=1
-level=O3 backend=scalar mlp_ns=371 kws_ns=13894 conv_ns=10593 maxpool_ns=78 depthwise_ns=1389 pointwise_ns=1775 avgpool_ns=40 fc_ns=58 hash_ok=1
-level=O3 backend=avx2 mlp_ns=308 kws_ns=13556 conv_ns=10684 maxpool_ns=31 depthwise_ns=1297 pointwise_ns=1359 avgpool_ns=28 fc_ns=44 hash_ok=1
+level=O2 backend=avx512f mlp_ns=313 kws_ns=15051 conv_ns=10606 maxpool_ns=40 depthwise_ns=1355 pointwise_ns=2897 avgpool_ns=27 fc_ns=47 hash_ok=1
+level=O2 backend=avx512_vnni mlp_ns=191 kws_ns=14877 conv_ns=10698 maxpool_ns=41 depthwise_ns=1370 pointwise_ns=2877 avgpool_ns=27 fc_ns=27 hash_ok=1
+level=O3 backend=scalar mlp_ns=353 kws_ns=13951 conv_ns=10595 maxpool_ns=78 depthwise_ns=1389 pointwise_ns=1924 avgpool_ns=37 fc_ns=41 hash_ok=1
+level=O3 backend=avx2 mlp_ns=309 kws_ns=13704 conv_ns=10642 maxpool_ns=32 depthwise_ns=1291 pointwise_ns=1365 avgpool_ns=28 fc_ns=43 hash_ok=1
 level=O3 backend=avx_vnni skipped=no:avx_vnni
-level=O3 backend=avx512f mlp_ns=331 kws_ns=14591 conv_ns=10958 maxpool_ns=18 depthwise_ns=1445 pointwise_ns=1293 avgpool_ns=28 fc_ns=78 hash_ok=1
-level=O3 backend=avx512_vnni mlp_ns=228 kws_ns=14560 conv_ns=11382 maxpool_ns=18 depthwise_ns=1434 pointwise_ns=1284 avgpool_ns=28 fc_ns=69 hash_ok=1
+level=O3 backend=avx512f mlp_ns=332 kws_ns=14663 conv_ns=10977 maxpool_ns=19 depthwise_ns=1441 pointwise_ns=1313 avgpool_ns=28 fc_ns=77 hash_ok=1
+level=O3 backend=avx512_vnni mlp_ns=229 kws_ns=14631 conv_ns=11328 maxpool_ns=18 depthwise_ns=1442 pointwise_ns=1348 avgpool_ns=28 fc_ns=69 hash_ok=1

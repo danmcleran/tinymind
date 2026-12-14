@@ -490,6 +490,136 @@ namespace tinymind { namespace simd {
     // low registers for four accumulators and four pointers, keeps the
     // one-filter loop; it is not measured there.
     constexpr bool kBlockedConvRows2x2 = true;
+
+    /**
+     * Rows of at least this many inputs make a pointwise layer's 2x2 block
+     * (one kernel row) an out-of-line call under GCC; shorter ones stay
+     * inline (see ConvRows2x2 below). Clang keeps every block inline: it
+     * spills the out-of-line loop's four sums to the stack, and the
+     * streaming wake word model took 35% longer on the Cortex-M4.
+     */
+#if defined(__clang__)
+    constexpr std::size_t kConvRows2x2OutOfLineMin = static_cast<std::size_t>(-1);
+#else
+    constexpr std::size_t kConvRows2x2OutOfLineMin = 128;
+#endif
+
+    /**
+     * The pointwise form of the 2x2 block, for builds with no SIMD backend:
+     * one kernel row of RowLength inputs, two pixels PixelStep apart against
+     * two filters WindowLength apart, summed by int8Dot2x2WithZeroPoint as
+     * the generic ConvRows2x2 does. From kConvRows2x2OutOfLineMin inputs it
+     * runs out of line. Inlined into the pointwise pixel loop, whose two
+     * prepared requantizers hold registers across it, GCC kept the loop's
+     * pointers on the stack and reloaded them for every pair of products;
+     * out of line, the loop is four loads, two subtractions and four
+     * multiply-accumulates per four products, and on the Cortex-M7 the
+     * person detection model's 128- and 256-channel pointwise layers took
+     * 1.92 to 2.07 cycles per product before and 1.62 to 1.74 after.
+     * Shorter rows pay more for the call than they save (the MLPerf Tiny
+     * DS-CNN's 64-channel pointwise layers took 6% longer), and convolution
+     * windows (KH > 1) keep the generic form, which the 2x2 loop of #386 was
+     * measured in: out of line, ResNet-8 took 5.6% longer on the Cortex-M4.
+     */
+    template<std::size_t KH, std::size_t RowLength, std::size_t PixelStep, std::size_t WindowLength>
+    struct ConvRows2x2<int8_t, int8_t, int32_t, KH, RowLength, PixelStep, WindowLength>
+    {
+        static void apply(const int8_t* const* rows, std::size_t offset, const int8_t* w0, int8_t zp,
+                          int32_t* acc)
+        {
+            if ((KH == 1) && (RowLength >= kConvRows2x2OutOfLineMin))
+            {
+                applyOutOfLine(rows[0] + offset, w0, zp, acc);
+                return;
+            }
+            for (std::size_t kh = 0; kh < KH; ++kh)
+            {
+                const int8_t* const x = rows[kh] + offset;
+                const int8_t* const w = w0 + kh * RowLength;
+                int8Dot2x2WithZeroPoint(x, x + PixelStep, w, w + WindowLength, RowLength, zp, acc);
+            }
+        }
+
+    private:
+        __attribute__((noinline)) static void applyOutOfLine(const int8_t* x, const int8_t* w, int8_t zp,
+                                                             int32_t* acc)
+        {
+            const int32_t z = static_cast<int32_t>(zp);
+            int32_t a0 = acc[0];
+            int32_t a1 = acc[1];
+            int32_t a2 = acc[2];
+            int32_t a3 = acc[3];
+#if !defined(__OPTIMIZE_SIZE__)
+#pragma GCC unroll 8
+#endif
+            for (std::size_t i = 0; i < RowLength; ++i)
+            {
+                const int32_t xa = static_cast<int32_t>(x[i]) - z;
+                const int32_t xb = static_cast<int32_t>(x[i + PixelStep]) - z;
+                const int32_t wa = static_cast<int32_t>(w[i]);
+                const int32_t wb = static_cast<int32_t>(w[i + WindowLength]);
+                a0 += wa * xa;
+                a1 += wb * xa;
+                a2 += wa * xb;
+                a3 += wb * xb;
+            }
+            acc[0] = a0;
+            acc[1] = a1;
+            acc[2] = a2;
+            acc[3] = a3;
+        }
+    };
+
+    /**
+     * The one-input, four-row form of the dense dot product (see the Arm DSP
+     * DotRows4 above) for builds with no SIMD backend, from 16 inputs: each
+     * input is read and has the zero point subtracted once for four weight
+     * rows. A dense layer (or a single-pixel pointwise layer) then reads
+     * five bytes per four products instead of eight, and takes one
+     * subtraction instead of four: the framework comparison's MLP went from
+     * 10,700 cycles to 7,483 on the Cortex-M7 and from 21,002 to 13,464 on
+     * the Cortex-M4. Unrolled two times instead of eight, the MLP took 11%
+     * fewer cycles on the Cortex-M7 but 11% more on the Cortex-M4. Thumb-1
+     * keeps the one-row loop.
+     */
+#define TINYMIND_SIMD_INT8_DOT_ROWS4 1
+    template<typename Input, typename Weight, typename Accum, std::size_t N, std::size_t RowStride>
+    struct DotRows4
+    {
+        static constexpr bool kBlocked = false;
+    };
+
+    template<std::size_t N, std::size_t RowStride>
+    struct DotRows4<int8_t, int8_t, int32_t, N, RowStride>
+    {
+        // Measured on the Cortex-M7 from 16 and from 32 inputs: 7,487 and
+        // 7,568 cycles for the MLP, whose last layer has 16.
+        static constexpr bool kBlocked = N >= 16;
+
+        static void apply(const int8_t* x, const int8_t* w, int8_t zp, int32_t* acc)
+        {
+            const int32_t z = static_cast<int32_t>(zp);
+            int32_t a0 = acc[0];
+            int32_t a1 = acc[1];
+            int32_t a2 = acc[2];
+            int32_t a3 = acc[3];
+#if !defined(__OPTIMIZE_SIZE__)
+#pragma GCC unroll 8
+#endif
+            for (std::size_t i = 0; i < N; ++i)
+            {
+                const int32_t xi = static_cast<int32_t>(x[i]) - z;
+                a0 += static_cast<int32_t>(w[i]) * xi;
+                a1 += static_cast<int32_t>(w[RowStride + i]) * xi;
+                a2 += static_cast<int32_t>(w[2 * RowStride + i]) * xi;
+                a3 += static_cast<int32_t>(w[3 * RowStride + i]) * xi;
+            }
+            acc[0] = a0;
+            acc[1] = a1;
+            acc[2] = a2;
+            acc[3] = a3;
+        }
+    };
 #else
     constexpr bool kBlockedConvRows2x2 = false;
 #endif

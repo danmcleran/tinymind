@@ -76,6 +76,29 @@ namespace tinymind {
                                          const Requantizer<AccumType, OutputType>& rq,
                                          OutputType* out)
         {
+#if defined(TINYMIND_SIMD_SCALAR_ONLY)
+            // Without a SIMD backend the dot product is the inlined scalar
+            // loop, so the zero point is folded into the bias once per
+            // filter, as QDepthwiseConv2D does:
+            //   sum(w * (x - zp)) == sum(w * x) - zp * sum(w),
+            // and the loop over the pixel is a plain multiply-accumulate. The
+            // person detection model's 8- and 16-channel pointwise layers took
+            // 5.5% and 2.4% fewer cycles on the Cortex-M7. The vector kernels
+            // subtract the zero point in their widening step at no cost. Up
+            // to 16 channels, the length the scalar dot product unrolls in
+            // full, as for convolution windows (see convTileFilterSweep in
+            // qconv2d.hpp, where longer folded windows ran slower).
+            if (InChannels_ <= 16)
+            {
+                AccumType weightSum = static_cast<AccumType>(0);
+                for (std::size_t i = 0; i < InChannels_; ++i)
+                {
+                    weightSum += static_cast<AccumType>(filterWeights[i]);
+                }
+                bias -= static_cast<AccumType>(zeroPoint) * weightSum;
+                zeroPoint = static_cast<InputType>(0);
+            }
+#endif
             typename FastRequantizerFor<AccumType, OutputType>::type fast;
             if (fast.template initWindow<WeightType>(rq, bias, InChannels_, zeroPoint))
             {

@@ -1,6 +1,6 @@
 img=int8 board=h753 level=O3 dsp=0 toolchain=gcc compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
-size   19676	      0	   1680	  21356	   536c	build/h753/O3/int8.elf
+size   21624	      0	   1680	  23304	   5b08	build/h753/O3/int8.elf
 # begin bench
-work=digits_int8 med=143920 min=143920 max=143921 stack=940 match=1 
+work=digits_int8 med=139783 min=139781 max=139783 stack=940 match=1 
 stack_baseline=208 static_ram=1680 
 # end bench

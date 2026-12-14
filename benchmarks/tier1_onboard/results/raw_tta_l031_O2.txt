@@ -1,8 +1,8 @@
 img=tta board=l031 level=O2 dsp=0 toolchain=gcc compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
 size   29420	      0	   4180	  33600	   8340	build/l031/O2/tta.elf
 # begin bench
-work=digits_adapted med=1158047 min=1156632 max=1158987 stack=1580 match=1 
-work=digits_adapted_unobserved med=784861 min=784776 max=784939 stack=1580 match=1 
+work=digits_adapted med=1157707 min=1156293 max=1158648 stack=1580 match=1 
+work=digits_adapted_unobserved med=784522 min=784435 max=784602 stack=1580 match=1 
 adapt_ram=1344 targets_ram=640 
 stack_baseline=136 static_ram=4180 
 # end bench

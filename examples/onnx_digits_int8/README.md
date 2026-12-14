@@ -137,11 +137,11 @@ costs little time:
 
 | | int8 | int4 |
 |---|---:|---:|
-| Cortex-M0+ (NUCLEO-L031K6, 32 MHz) | 752,065 cycles (23.5 ms) | 778,395 cycles (24.3 ms) |
-| Cortex-M4, scalar kernels (NUCLEO-F411RE, 100 MHz) | 250,088 (2.5 ms) | 252,900 (2.5 ms) |
+| Cortex-M0+ (NUCLEO-L031K6, 32 MHz) | 745,360 cycles (23.3 ms) | 778,395 cycles (24.3 ms) |
+| Cortex-M4, scalar kernels (NUCLEO-F411RE, 100 MHz) | 243,584 (2.4 ms) | 252,900 (2.5 ms) |
 | Cortex-M4, Arm DSP backend | 166,055 (1.7 ms) | 172,028 (1.7 ms) |
-| Cortex-M7, scalar kernels (NUCLEO-H753ZI, 400 MHz) | 141,918 (0.35 ms) | 150,080 (0.38 ms) |
-| Cortex-M7, Arm DSP backend | 101,201 (0.25 ms) | 105,748 (0.26 ms) |
+| Cortex-M7, scalar kernels (NUCLEO-H753ZI, 400 MHz) | 138,522 (0.35 ms) | 151,365 (0.38 ms) |
+| Cortex-M7, Arm DSP backend | 101,201 (0.25 ms) | 107,148 (0.27 ms) |
 
 The dense layer computes from its packed weights, on SMLAD with the Arm DSP
 backend. Each convolution unpacks its weights (at most 576 bytes here) onto
@@ -218,17 +218,17 @@ On the boards ([`benchmarks/tier1_onboard`](../../benchmarks/tier1_onboard),
 
 | | int8 | palettized, 3-bit |
 |---|---:|---:|
-| Cortex-M0+ (NUCLEO-L031K6, 32 MHz) | 752,065 cycles (23.5 ms) | 820,553 cycles (25.6 ms) |
-| Cortex-M4, scalar kernels (NUCLEO-F411RE, 100 MHz) | 250,088 (2.5 ms) | 264,404 (2.6 ms) |
+| Cortex-M0+ (NUCLEO-L031K6, 32 MHz) | 745,360 cycles (23.3 ms) | 817,039 cycles (25.5 ms) |
+| Cortex-M4, scalar kernels (NUCLEO-F411RE, 100 MHz) | 243,584 (2.4 ms) | 258,010 (2.6 ms) |
 | Cortex-M4, Arm DSP backend | 166,055 (1.7 ms) | 183,503 (1.8 ms) |
-| Cortex-M7, scalar kernels (NUCLEO-H753ZI, 400 MHz) | 141,918 (0.35 ms) | 162,055 (0.41 ms) |
+| Cortex-M7, scalar kernels (NUCLEO-H753ZI, 400 MHz) | 138,522 (0.35 ms) | 156,422 (0.39 ms) |
 | Cortex-M7, Arm DSP backend | 101,201 (0.25 ms) | 116,480 (0.29 ms) |
 
 The convolutions run at the int8 layers' speed plus one pass over their
 weights. Nearly all of the difference is the dense layer, whose 2,560
 weights are decoded on every call (21.5k cycles against 6.9k with the DSP
-backend, about 5.7 cycles per weight): it costs 5.7% with scalar kernels,
-10.5% with the DSP backend and 9.1% on the Cortex-M0+. The decoded
+backend, about 5.7 cycles per weight): it costs 5.9% with scalar kernels,
+10.5% with the DSP backend and 9.6% on the Cortex-M0+. The decoded
 convolution weights cost stack, as int4's unpacked ones do: the deepest
 stack grows from 636 to 1,164 bytes on the Cortex-M4 and from 1,420 to
 1,964 on the Cortex-M0+.
@@ -263,10 +263,10 @@ an int8 image built the same way):
 
 | | int8 | bound to its blob | bind |
 |---|---:|---:|---:|
-| Cortex-M0+ (NUCLEO-L031K6, 32 MHz) | 752,065 cycles | 817,860 (+8.7%) | 109,247 (3.4 ms) |
-| Cortex-M4, scalar kernels (NUCLEO-F411RE, 100 MHz) | 248,831 | 266,052 (+6.9%) | 72,506 (0.7 ms) |
+| Cortex-M0+ (NUCLEO-L031K6, 32 MHz) | 745,360 cycles | 814,970 (+9.3%) | 109,247 (3.4 ms) |
+| Cortex-M4, scalar kernels (NUCLEO-F411RE, 100 MHz) | 242,319 | 258,922 (+6.9%) | 72,506 (0.7 ms) |
 | Cortex-M4, Arm DSP backend | 165,476 | 176,577 (+6.7%) | 72,502 |
-| Cortex-M7, scalar kernels (NUCLEO-H753ZI, 400 MHz) | 143,920 | 151,701 (+5.4%) | 57,430 (0.14 ms) |
+| Cortex-M7, scalar kernels (NUCLEO-H753ZI, 400 MHz) | 139,783 | 146,429 (+4.8%) | 57,428 (0.14 ms) |
 | Cortex-M7, Arm DSP backend | 98,871 | 106,888 (+8.1%) | 57,417 |
 
 The bound model is slower on every core, because the parameters are no
@@ -314,10 +314,10 @@ summing blocks of 256 terms before widening. On the boards
 
 | | int8 | 16x8 |
 |---|---:|---:|
-| Cortex-M0+ (NUCLEO-L031K6, 32 MHz) | 752,065 cycles (23.5 ms) | 673,564 cycles (21.0 ms) |
-| Cortex-M4, scalar kernels (NUCLEO-F411RE, 100 MHz) | 250,088 (2.5 ms) | 246,343 (2.5 ms) |
+| Cortex-M0+ (NUCLEO-L031K6, 32 MHz) | 745,360 cycles (23.3 ms) | 673,564 cycles (21.0 ms) |
+| Cortex-M4, scalar kernels (NUCLEO-F411RE, 100 MHz) | 243,584 (2.4 ms) | 246,343 (2.5 ms) |
 | Cortex-M4, Arm DSP backend | 166,055 (1.7 ms) | 202,690 (2.0 ms) |
-| Cortex-M7, scalar kernels (NUCLEO-H753ZI, 400 MHz) | 141,918 (0.35 ms) | 147,345 (0.37 ms) |
+| Cortex-M7, scalar kernels (NUCLEO-H753ZI, 400 MHz) | 138,522 (0.35 ms) | 147,345 (0.37 ms) |
 | Cortex-M7, Arm DSP backend | 101,201 (0.25 ms) | 108,384 (0.27 ms) |
 
 With the Arm DSP backend the 16x8 convolutions and dense layer use SMLAD on
@@ -325,8 +325,8 @@ int16 activation pairs, and each convolution output is requantized with one
 32 x 32 -> 64 multiply-accumulate while its accumulator provably fits int32.
 The int16 add rescales one input with a shift and the other with one SMLAL.
 Each 16x8 load still carries two activations to int8's four: the 16x8 model
-is 22% slower than int8 there, but 10% faster on the Cortex-M0+ and 1.5%
-faster without the DSP backend. The per-layer split is in the bench README.
+is 22% slower than int8 there and 1.1% slower without the DSP backend, but
+10% faster on the Cortex-M0+. The per-layer split is in the bench README.
 
 ### Test-time adaptation under sensor drift
 
@@ -363,8 +363,8 @@ scores 92.1% overall and 74.7% on the last 300 digits; the adapted model
 scores 96.7% and 95.7%.
 
 On the NUCLEO-F411RE observing a frame costs 123k cycles on top of
-`forward()`'s 248k (scalar kernels, `-O3`) or 166k (Arm DSP backend), and on the
-NUCLEO-H753ZI (Cortex-M7) 71k on top of 141k or 100k; see
+`forward()`'s 242k (scalar kernels, `-O3`) or 166k (Arm DSP backend), and on the
+NUCLEO-H753ZI (Cortex-M7) 72k on top of 137k, or 71k on top of 100k; see
 [`benchmarks/tier1_onboard`](../../benchmarks/tier1_onboard). The drift here
 is simulated on the 8 x 8 digits, which are themselves counts of set pixels
 in 4 x 4 blocks rather than a sensor's raw readings, so it shows what the

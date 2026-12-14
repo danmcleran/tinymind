@@ -1,7 +1,7 @@
 img=train board=l031 level=O2 dsp=0 toolchain=gcc compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
-size   23240	      0	   5728	  28968	   7128	build/l031/O2_q_sparse/train.elf
+size   23192	      0	   5728	  28920	   70f8	build/l031/O2_q_sparse/train.elf
 # begin bench
-work=train_sparse_q_forward med=782904 min=782817 max=782984 stack=1644 match=1 
+work=train_sparse_q_forward med=783209 min=783102 max=783290 stack=1644 match=1 
 work=train_sparse_q_backward med=1214238 min=1147272 max=1234975 stack=1644 match=1 
 trainable=2824 deltas=1536 arena=1024 
 stack_baseline=336 static_ram=5728 
