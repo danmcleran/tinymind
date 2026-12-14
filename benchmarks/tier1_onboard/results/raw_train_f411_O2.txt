@@ -1,23 +1,23 @@
 img=train board=f411 level=O2 dsp=0 toolchain=gcc compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
-size   40236	      0	  22340	  62576	   f470	build/f411/O2/train.elf
+size   41404	      0	  22340	  63744	   f900	build/f411/O2/train.elf
 # begin bench
-work=train_head_forward med=290085 min=290085 max=290085 stack=740 match=1 
-work=train_head_backward med=124555 min=124548 max=124556 stack=740 match=1 
+work=train_head_forward med=284270 min=284267 max=284270 stack=740 match=1 
+work=train_head_backward med=120880 min=120462 max=121655 stack=740 match=1 
 trainable=2600 deltas=40 arena=2048 
-work=train_bias_forward med=293217 min=293217 max=293217 stack=756 match=1 
-work=train_bias_backward med=78373 min=76882 max=79988 stack=756 match=1 
+work=train_bias_forward med=285690 min=285687 max=285690 stack=756 match=1 
+work=train_bias_backward med=78309 min=76814 max=79925 stack=756 match=1 
 trainable=136 deltas=1536 arena=2048 
-work=train_bias_head_forward med=290070 min=290070 max=290070 stack=756 match=1 
-work=train_bias_head_backward med=208118 min=197161 max=210919 stack=756 match=1 
+work=train_bias_head_forward med=284285 min=284282 max=284285 stack=756 match=1 
+work=train_bias_head_backward med=208427 min=197467 max=211228 stack=756 match=1 
 trainable=2696 deltas=1536 arena=2048 
-work=train_sparse_forward med=290096 min=290094 max=290096 stack=756 match=1 
-work=train_sparse_backward med=213602 min=202764 max=217082 stack=756 match=1 
+work=train_sparse_forward med=284312 min=284307 max=284312 stack=756 match=1 
+work=train_sparse_backward med=217301 min=206959 max=219907 stack=756 match=1 
 trainable=2824 deltas=1536 arena=2048 
-work=train_last_two_forward med=290017 min=290017 max=290017 stack=756 match=1 
-work=train_last_two_backward med=202638 min=180579 max=211313 stack=756 match=1 
+work=train_last_two_forward med=284232 min=284229 max=284232 stack=756 match=1 
+work=train_last_two_backward med=206278 min=185062 max=214699 stack=756 match=1 
 trainable=2792 deltas=1064 arena=2048 
-work=train_all_bias_head_forward med=290052 min=290050 max=290052 stack=756 match=1 
-work=train_all_bias_head_backward med=348803 min=337706 max=358092 stack=756 match=1 
+work=train_all_bias_head_forward med=284268 min=284263 max=284268 stack=756 match=1 
+work=train_all_bias_head_backward med=348806 min=337709 max=358095 stack=756 match=1 
 trainable=2760 deltas=6144 arena=2048 
 stack_baseline=296 static_ram=22340 
 # end bench

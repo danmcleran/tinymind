@@ -1,6 +1,6 @@
 img=palette board=l031 level=O2 dsp=0 toolchain=gcc compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
-size   18704	      0	   1684	  20388	   4fa4	build/l031/O2/palette.elf
+size   18720	      0	   1684	  20404	   4fb4	build/l031/O2/palette.elf
 # begin bench
-work=digits_palette med=817993 min=817883 max=818059 stack=2180 match=1 
+work=digits_palette med=818102 min=818010 max=818184 stack=2180 match=1 
 stack_baseline=208 static_ram=1684 
 # end bench

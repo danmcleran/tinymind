@@ -1,6 +1,6 @@
 img=int8 board=f411 level=O3 dsp=0 toolchain=gcc compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
-size   19392	      0	   1680	  21072	   5250	build/f411/O3/int8.elf
+size   21460	      0	   1680	  23140	   5a64	build/f411/O3/int8.elf
 # begin bench
-work=digits_int8 med=248831 min=248831 max=248833 stack=944 match=1 
+work=digits_int8 med=242319 min=242319 max=242320 stack=944 match=1 
 stack_baseline=232 static_ram=1680 
 # end bench

@@ -1,8 +1,8 @@
 img=speech board=h753 level=O3 dsp=0 toolchain=gcc compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
-size   67344	      4	  11028	  78376	  13228	build/h753/O3/speech.elf
+size   67708	      4	  11028	  78740	  13394	build/h753/O3/speech.elf
 # begin bench
-work=speech_frontend_frame med=84080 min=83105 max=85273 stack=552 match=1 
-work=speech_keyword_model med=707954 min=706476 max=712003 stack=960 match=1 
+work=speech_frontend_frame med=83894 min=82972 max=85106 stack=552 match=1 
+work=speech_keyword_model med=692445 min=692381 max=698224 stack=952 match=1 
 frontend_ram=4912 features_ram=1960 arena_ram=4004 
 stack_baseline=224 static_ram=11028 
 # end bench

@@ -4649,6 +4649,122 @@ BOOST_AUTO_TEST_CASE(qdepthwise_folded_padding_matches_qpad2d)
     checkPaddedDepthwise<8, 9, 6, 3, 3, 2, 2, 0, 1, 0, 1>();
     checkPaddedDepthwise<6, 7, 5, 5, 3, 1, 2, 2, 2, 0, 2>();
     checkPaddedDepthwise<11, 7, 4, 2, 2, 3, 2, 1, 1, 1, 0>();  // stride above the kernel height
+    // Strided layers read the input directly, with every window that
+    // reaches into the padding summed tap by tap.
+    checkPaddedDepthwise<7, 6, 8, 5, 5, 2, 2, 2, 2, 2, 2>();   // pad on every side, 5x5
+    checkPaddedDepthwise<2, 2, 3, 3, 3, 2, 2, 1, 1, 1, 1>();   // one output, all of it border
+    checkPaddedDepthwise<1, 3, 2, 3, 3, 2, 2, 1, 1, 1, 1>();   // one input row: no interior row
+    checkPaddedDepthwise<4, 5, 2, 3, 3, 2, 2, 3, 3, 3, 3>();   // pad wider than the kernel reach
+    checkPaddedDepthwise<9, 10, 4, 2, 2, 3, 3, 1, 1, 1, 1>();  // stride above the kernel
+    checkPaddedDepthwise<12, 12, 16, 3, 3, 2, 2, 0, 1, 0, 1>(); // TFLite SAME at stride 2
+}
+
+namespace
+{
+    template<std::size_t H, std::size_t W, std::size_t C, std::size_t F>
+    void checkPointwiseAgainstReference(const int8_t zp)
+    {
+        typedef tinymind::QPointwiseConv2DPerChannel<int8_t, int8_t, int32_t, int8_t, H, W, C, F> PerChannel;
+        std::vector<int8_t> input(H * W * C);
+        std::vector<int8_t> weights(F * C);
+        std::vector<int32_t> biases(F);
+        tinymind::Requantizer<int32_t, int8_t> rqs[F];
+        for (int8_t& v : input) { v = padTestByte(); }
+        for (int8_t& v : weights) { v = padTestByte(); }
+        for (std::size_t f = 0; f < F; ++f) { biases[f] = 300 - static_cast<int32_t>(f) * 211; }
+        padTestRequantizers<F>(rqs);
+        for (tinymind::Requantizer<int32_t, int8_t>& rq : rqs)
+        {
+            rq.shift += 3; // C up to 256 products: keep the outputs off the clamps
+        }
+
+        std::vector<int8_t> got(H * W * F);
+        const PerChannel layer = {weights.data(), biases.data(), zp, rqs};
+        layer.forward(input.data(), got.data());
+        for (std::size_t p = 0; p < H * W; ++p)
+        {
+            for (std::size_t f = 0; f < F; ++f)
+            {
+                int32_t acc = biases[f];
+                for (std::size_t c = 0; c < C; ++c)
+                {
+                    acc += static_cast<int32_t>(weights[f * C + c]) *
+                           (static_cast<int32_t>(input[p * C + c]) - static_cast<int32_t>(zp));
+                }
+                BOOST_TEST(static_cast<int>(got[p * F + f]) == static_cast<int>(rqs[f].apply(acc)));
+            }
+        }
+    }
+
+    template<std::size_t N, std::size_t F>
+    void checkDenseAgainstReference(const int8_t zp)
+    {
+        typedef tinymind::QDense<int8_t, int8_t, int32_t, int8_t, N, F> Dense;
+        typedef tinymind::QPointwiseConv2DPerChannel<int8_t, int8_t, int32_t, int8_t, 1, 1, N, F> OnePixel;
+        std::vector<int8_t> input(N);
+        std::vector<int8_t> weights(F * N);
+        std::vector<int32_t> biases(F);
+        tinymind::Requantizer<int32_t, int8_t> rqs[F];
+        for (int8_t& v : input) { v = padTestByte(); }
+        for (int8_t& v : weights) { v = padTestByte(); }
+        for (std::size_t f = 0; f < F; ++f) { biases[f] = static_cast<int32_t>(f) * 173 - 400; }
+        padTestRequantizers<F>(rqs);
+
+        // QDense takes one requantizer; a one-pixel per-channel pointwise
+        // layer runs the same four-row loop with one per output.
+        std::vector<int8_t> got(F);
+        std::vector<int8_t> gotPerChannel(F);
+        Dense dense;
+        dense.weights = weights.data();
+        dense.biases = biases.data();
+        dense.input_zero_point = zp;
+        dense.requantizer = rqs[1];
+        dense.forward(input.data(), got.data());
+        const OnePixel onePixel = {weights.data(), biases.data(), zp, rqs};
+        onePixel.forward(input.data(), gotPerChannel.data());
+        for (std::size_t f = 0; f < F; ++f)
+        {
+            int32_t acc = biases[f];
+            for (std::size_t i = 0; i < N; ++i)
+            {
+                acc += static_cast<int32_t>(weights[f * N + i]) *
+                       (static_cast<int32_t>(input[i]) - static_cast<int32_t>(zp));
+            }
+            BOOST_TEST(static_cast<int>(got[f]) == static_cast<int>(rqs[1].apply(acc)));
+            BOOST_TEST(static_cast<int>(gotPerChannel[f]) == static_cast<int>(rqs[f].apply(acc)));
+        }
+    }
+} // namespace
+
+BOOST_AUTO_TEST_CASE(qpointwise_short_and_long_rows_match_reference)
+{
+    // Up to 16 channels, builds with no SIMD backend fold the zero point
+    // into the bias; from 128 they sum each 2x2 block out of line. Odd
+    // pixel and filter counts take the single-output edges of both.
+    static const int8_t kZeroPoints[] = {-128, -7, 0, 127};
+    for (const int8_t zp : kZeroPoints)
+    {
+        checkPointwiseAgainstReference<3, 3, 8, 5>(zp);
+        checkPointwiseAgainstReference<2, 3, 16, 3>(zp);
+        checkPointwiseAgainstReference<3, 3, 128, 5>(zp);
+        checkPointwiseAgainstReference<1, 3, 136, 4>(zp);
+        checkPointwiseAgainstReference<2, 2, 256, 3>(zp);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(qdense_four_row_blocks_match_reference)
+{
+    // From 16 inputs and 4 outputs the dense loop sums four rows per input
+    // read (the portable DotRows4 in builds with no SIMD backend); a count
+    // of outputs that is not a multiple of four leaves single rows after.
+    static const int8_t kZeroPoints[] = {-128, -7, 0, 127};
+    for (const int8_t zp : kZeroPoints)
+    {
+        checkDenseAgainstReference<16, 4>(zp);
+        checkDenseAgainstReference<17, 7>(zp);
+        checkDenseAgainstReference<40, 9>(zp);
+        checkDenseAgainstReference<15, 8>(zp); // below the blocked length
+    }
 }
 
 BOOST_AUTO_TEST_CASE(qpointwise_wide_blocked_matches_reference)

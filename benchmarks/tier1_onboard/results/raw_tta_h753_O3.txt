@@ -1,10 +1,10 @@
 img=tta board=h753 level=O3 dsp=0 toolchain=gcc compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
-size   52660	      0	   4848	  57508	   e0a4	build/h753/O3/tta.elf
+size   55628	      0	   4848	  60476	   ec3c	build/h753/O3/tta.elf
 # begin bench
-work=digits_int8 med=140723 min=140723 max=140896 stack=816 match=1 
-work=digits_calibrate med=203616 min=203154 max=206284 stack=832 match=1 
-work=digits_adapted med=212729 min=211969 max=215738 stack=808 match=1 
-work=digits_adapted_unobserved med=141395 min=141395 max=141685 stack=692 match=1 
+work=digits_int8 med=137123 min=137123 max=137796 stack=824 match=1 
+work=digits_calibrate med=200638 min=200055 max=203142 stack=840 match=1 
+work=digits_adapted med=210923 min=210269 max=213806 stack=808 match=1 
+work=digits_adapted_unobserved med=139215 min=139215 max=139672 stack=796 match=1 
 adapt_ram=1344 targets_ram=640 calib_ram=672 
 stack_baseline=208 static_ram=4848 
 # end bench

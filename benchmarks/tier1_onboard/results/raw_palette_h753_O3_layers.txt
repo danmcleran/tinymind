@@ -1,14 +1,14 @@
 img=palette board=h753 level=O3 dsp=0 toolchain=gcc compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
-size   27576	      0	   3128	  30704	   77f0	build/h753/O3_layers/palette.elf
+size   27792	      0	   3128	  30920	   78c8	build/h753/O3_layers/palette.elf
 # begin bench
-work=digits_palette med=162055 min=161921 max=162209 stack=1452 match=1 
-layer=c1_conv med=24951 
-layer=c2_conv med=90288 
-layer=add med=6737 
-layer=maxpool med=1362 
-layer=dw_conv med=6610 
-layer=pw_conv med=10848 
-layer=fc med=19821 
+work=digits_palette med=156422 min=156310 max=156572 stack=1588 match=1 
+layer=c1_conv med=25687 
+layer=c2_conv med=89568 
+layer=add med=6706 
+layer=maxpool med=1380 
+layer=dw_conv med=6583 
+layer=pw_conv med=9400 
+layer=fc med=16504 
 layers_match=1 
 stack_baseline=200 static_ram=3128 
 # end bench

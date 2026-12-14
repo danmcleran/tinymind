@@ -74,6 +74,11 @@ namespace tinymind {
         {
         };
 
+        template<bool Strided>
+        struct DepthwiseStridedTag
+        {
+        };
+
         /*
          * Stack budget for the band of padded rows a padded depthwise layer
          * keeps for one channel (KH rows of W + PadLeft + PadRight elements).
@@ -123,7 +128,7 @@ namespace tinymind {
             static constexpr bool value = false;
         };
 
-#if defined(TINYMIND_SIMD_INT8_DOT_ROWS4)
+#if defined(TINYMIND_SIMD_INT8_DOT_ROWS4) && !defined(TINYMIND_SIMD_SCALAR_ONLY)
         template<>
         struct DepthwiseColumns4<int8_t, int8_t, int32_t, int8_t>
         {
@@ -213,10 +218,11 @@ namespace tinymind {
         }
 
     private:
-        // Padded: each channel keeps a ring of KH padded rows of its own
-        // plane, built once per row with the zero point in the border (whose
-        // contribution w * (x - zp) is zero, as TFLite pads), and the same
-        // tap loop runs over it. The zero point is folded into the bias, as
+        // Padded, at stride 1: each channel keeps a ring of KH padded rows of
+        // its own plane, built once per row with the zero point in the border
+        // (whose contribution w * (x - zp) is zero, as TFLite pads), and the
+        // same tap loop runs over it. Strided layers read the input directly
+        // (see forwardPadded). The zero point is folded into the bias, as
         // below, which the padding values satisfy: a border tap adds
         // w * zp, which the folded bias cancels exactly as for an interior x.
         static constexpr bool Padded = (PadTop_ | PadBottom_ | PadLeft_ | PadRight_) != 0;
@@ -227,6 +233,115 @@ namespace tinymind {
 
         void forwardImpl(const InputType* input, OutputType* output, detail::DepthwisePadTag<true>,
                          detail::DepthwiseOneOutputTag<false>) const
+        {
+            forwardPadded(input, output, detail::DepthwiseStridedTag<(StrideH_ * StrideW_ > 1)>());
+        }
+
+        // Strided: read each window from the input itself, with the zero
+        // point in place of the taps that fall in the padding (whose
+        // contribution w * (x - zp) is zero, as TFLite pads). The row band
+        // below copies every input row once per channel, which at stride 1 is
+        // about one copy per output but at stride 2 about four: on the
+        // Cortex-M7 the person detection model's four stride-2 depthwise
+        // layers took 469,493, 262,054, 146,952 and 81,484 cycles through the
+        // band and 341,914, 195,643, 106,702 and 66,759 this way. At stride 1
+        // the band stays faster: most windows of a small plane touch its
+        // border, and those go tap by tap here.
+        void forwardPadded(const InputType* input, OutputType* output, detail::DepthwiseStridedTag<true>) const
+        {
+            const typename WeightAccess::pointer layerWeights = weights;
+            const AccumulatorType* const layerBiases = biases;
+            const InputType inputZeroPoint = input_zero_point;
+            const Requantizer<AccumulatorType, OutputType>* const rqs = requantizers;
+
+            // The output rows [RowLo, RowHi) and columns [ColLo, ColHi) whose
+            // windows lie wholly inside the input.
+            constexpr std::size_t RowHiAll = (PadTop_ + H_ >= KH_) ? (PadTop_ + H_ - KH_) / StrideH_ + 1 : 0;
+            constexpr std::size_t RowHi = (RowHiAll < OutputHeight) ? RowHiAll : OutputHeight;
+            constexpr std::size_t RowLoAll = (PadTop_ + StrideH_ - 1) / StrideH_;
+            constexpr std::size_t RowLo = (RowLoAll < RowHi) ? RowLoAll : RowHi;
+            constexpr std::size_t ColHiAll = (PadLeft_ + W_ >= KW_) ? (PadLeft_ + W_ - KW_) / StrideW_ + 1 : 0;
+            constexpr std::size_t ColHi = (ColHiAll < OutputWidth) ? ColHiAll : OutputWidth;
+            constexpr std::size_t ColLoAll = (PadLeft_ + StrideW_ - 1) / StrideW_;
+            constexpr std::size_t ColLo = (ColLoAll < ColHi) ? ColLoAll : ColHi;
+
+            for (std::size_t c = 0; c < Channels_; ++c)
+            {
+                WindowType taps[WeightsPerChannel];
+                AccumulatorType weightSum = static_cast<AccumulatorType>(0);
+                for (std::size_t k = 0; k < WeightsPerChannel; ++k)
+                {
+                    taps[k] = static_cast<WindowType>(WeightAccess::at(layerWeights, c * WeightsPerChannel + k));
+                    weightSum += static_cast<AccumulatorType>(taps[k]);
+                }
+                const AccumulatorType bias = ((layerBiases != nullptr)
+                    ? layerBiases[c]
+                    : static_cast<AccumulatorType>(0)) -
+                    static_cast<AccumulatorType>(inputZeroPoint) * weightSum;
+                const Requantizer<AccumulatorType, OutputType> rq = rqs[c];
+                typename detail::FastRequantizerFor<AccumulatorType, OutputType>::type fast;
+                const bool useFast = fast.template initWindow<WeightType>(
+                    rq, bias, WeightsPerChannel, static_cast<InputType>(0));
+
+                for (std::size_t oh = 0; oh < OutputHeight; ++oh)
+                {
+                    OutputType* const rowOut = output + oh * OutputWidth * Channels_ + c;
+                    const bool rowInside = (oh >= RowLo) && (oh < RowHi);
+                    for (std::size_t ow = 0; ow < OutputWidth; ++ow)
+                    {
+                        WindowType acc = Window::start(bias);
+                        if (rowInside && (ow >= ColLo) && (ow < ColHi))
+                        {
+                            const InputType* const window = input +
+                                ((oh * StrideH_ - PadTop_) * W_ + (ow * StrideW_ - PadLeft_)) * Channels_ + c;
+#if !defined(__OPTIMIZE_SIZE__)
+#pragma GCC unroll 8
+#endif
+                            for (std::size_t kh = 0; kh < KH_; ++kh)
+                            {
+#if !defined(__OPTIMIZE_SIZE__)
+#pragma GCC unroll 8
+#endif
+                                for (std::size_t kw = 0; kw < KW_; ++kw)
+                                {
+                                    acc += taps[kh * KW_ + kw] *
+                                           static_cast<WindowType>(window[(kh * W_ + kw) * Channels_]);
+                                }
+                            }
+                        }
+                        else
+                        {
+                            acc = borderWindow(input, c, oh, ow, taps, acc, inputZeroPoint);
+                        }
+                        const AccumulatorType sum = Window::finish(bias, acc);
+                        rowOut[ow * Channels_] = useFast ? fast.apply(sum) : rq.apply(sum);
+                    }
+                }
+            }
+        }
+
+        // A window that reaches into the padding, tap by tap.
+        WindowType borderWindow(const InputType* input, std::size_t c, std::size_t oh, std::size_t ow,
+                                const WindowType* taps, WindowType acc, InputType zeroPoint) const
+        {
+            for (std::size_t kh = 0; kh < KH_; ++kh)
+            {
+                const std::size_t ih = oh * StrideH_ + kh;
+                const bool rowInside = (ih >= PadTop_) && (ih < PadTop_ + H_);
+                for (std::size_t kw = 0; kw < KW_; ++kw)
+                {
+                    const std::size_t iw = ow * StrideW_ + kw;
+                    const bool inside = rowInside && (iw >= PadLeft_) && (iw < PadLeft_ + W_);
+                    const InputType x = inside
+                        ? input[((ih - PadTop_) * W_ + (iw - PadLeft_)) * Channels_ + c]
+                        : zeroPoint;
+                    acc += taps[kh * KW_ + kw] * static_cast<WindowType>(x);
+                }
+            }
+            return acc;
+        }
+
+        void forwardPadded(const InputType* input, OutputType* output, detail::DepthwiseStridedTag<false>) const
         {
             constexpr std::size_t PaddedWidth = W_ + PadLeft_ + PadRight_;
             static_assert(KH_ * PaddedWidth * sizeof(InputType) <= TINYMIND_CONV_PAD_BAND_MAX_BYTES,
@@ -436,7 +551,7 @@ namespace tinymind {
             return 0;
         }
 
-#if defined(TINYMIND_SIMD_INT8_DOT_ROWS4)
+#if defined(TINYMIND_SIMD_INT8_DOT_ROWS4) && !defined(TINYMIND_SIMD_SCALAR_ONLY)
         // Four channels at a time on the Arm DSP extension: one word load
         // brings a tap's input for all four, SXTAB16 widens it with the zero
         // point subtracted (channels c, c+2 and c+1, c+3), and SMLABB/SMLATB
