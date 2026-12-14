@@ -1,6 +1,6 @@
 img=mnv3 board=f411 level=O3 dsp=1 toolchain=gcc compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
-size   60384	      0	   3348	  63732	   f8f4	build/f411/O3_dsp/mnv3.elf
+size   61488	      0	   3348	  64836	   fd44	build/f411/O3_dsp/mnv3.elf
 # begin bench
-work=mobilenet_v3 med=913010 min=911703 max=913731 stack=696 match=1 
+work=mobilenet_v3 med=896682 min=895375 max=897394 stack=852 match=1 
 stack_baseline=168 static_ram=3348 
 # end bench

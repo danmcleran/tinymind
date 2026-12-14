@@ -1,14 +1,14 @@
-img=int8 board=f411 level=O2 dsp=1 compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
-size   18612	      0	   3128	  21740	   54ec	build/f411/O2_dsp_layers/int8.elf
+img=int8 board=f411 level=O2 dsp=1 toolchain=gcc compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
+size   20660	      0	   3128	  23788	   5cec	build/f411/O2_dsp_layers/int8.elf
 # begin bench
-work=digits_int8 med=189958 min=189958 max=189958 stack=804 match=1 
-layer=c1_conv med=31102 
+work=digits_int8 med=187934 min=187934 max=187934 stack=804 match=1 
+layer=c1_conv med=29082 
 layer=c2_conv med=100186 
-layer=add med=23254 
+layer=add med=23257 
 layer=maxpool med=2072 
 layer=dw_conv med=14932 
-layer=pw_conv med=11188 
-layer=fc med=7014 
+layer=pw_conv med=11168 
+layer=fc med=7009 
 layers_match=1 
 stack_baseline=200 static_ram=3128 
 # end bench

@@ -4632,6 +4632,105 @@ namespace
     }
 } // namespace
 
+// Convolutions with one input channel, which run filter by filter over blocks
+// of four outputs (convForwardSingleChannel), against a reference computed
+// tap by tap: bias + sum w * (x - zp), padding contributing nothing, then
+// Requantizer::apply. Shapes cover output widths that leave no, one, two and
+// three outputs after the last block, stride 2 and 3, padding on every side,
+// kernel rows that lie wholly in the padding, the MLPerf KWS stem's 10x4
+// kernel, a 1x1 kernel, and an unpadded stride-2 layer; zero points span the int8 range, and the
+// per-filter requantizers alternate between the fast and the full form.
+namespace
+{
+    template<std::size_t H, std::size_t W, std::size_t KH, std::size_t KW,
+             std::size_t SH, std::size_t SW, std::size_t F,
+             std::size_t PT, std::size_t PB, std::size_t PL, std::size_t PR>
+    void checkSingleChannelConv(int8_t zp)
+    {
+        typedef tinymind::QConv2DPerChannel<int8_t, int8_t, int32_t, int8_t, H, W, 1, KH, KW, SH, SW, F,
+                                            PT, PB, PL, PR> PerChannel;
+        typedef tinymind::QConv2D<int8_t, int8_t, int32_t, int8_t, H, W, 1, KH, KW, SH, SW, F,
+                                  PT, PB, PL, PR> PerTensor;
+        constexpr std::size_t OH = PerChannel::OutputHeight;
+        constexpr std::size_t OW = PerChannel::OutputWidth;
+
+        std::vector<int8_t> input(H * W);
+        std::vector<int8_t> weights(F * KH * KW);
+        std::vector<int32_t> biases(F);
+        tinymind::Requantizer<int32_t, int8_t> rqs[F];
+        for (int8_t& v : input) { v = padTestByte(); }
+        for (int8_t& v : weights) { v = padTestByte(); }
+        for (std::size_t f = 0; f < F; ++f) { biases[f] = static_cast<int32_t>(f) * 1201 - 2900; }
+        padTestRequantizers<F>(rqs);
+
+        for (int perTensor = 0; perTensor < 2; ++perTensor)
+        {
+            std::vector<int8_t> want(OH * OW * F);
+            for (std::size_t oh = 0; oh < OH; ++oh)
+            {
+                for (std::size_t ow = 0; ow < OW; ++ow)
+                {
+                    for (std::size_t f = 0; f < F; ++f)
+                    {
+                        int32_t acc = biases[f];
+                        for (std::size_t kh = 0; kh < KH; ++kh)
+                        {
+                            for (std::size_t kw = 0; kw < KW; ++kw)
+                            {
+                                const std::size_t r = oh * SH + kh;
+                                const std::size_t c = ow * SW + kw;
+                                if ((r < PT) || (r >= PT + H) || (c < PL) || (c >= PL + W))
+                                {
+                                    continue;
+                                }
+                                const int32_t x = input[(r - PT) * W + (c - PL)];
+                                acc += static_cast<int32_t>(weights[(f * KH + kh) * KW + kw]) * (x - zp);
+                            }
+                        }
+                        want[(oh * OW + ow) * F + f] = rqs[perTensor ? 0 : f].apply(acc);
+                    }
+                }
+            }
+            std::vector<int8_t> got(OH * OW * F);
+            if (perTensor)
+            {
+                const PerTensor layer = {weights.data(), biases.data(), zp, rqs[0]};
+                layer.forward(input.data(), got.data());
+            }
+            else
+            {
+                const PerChannel layer = {weights.data(), biases.data(), zp, rqs};
+                layer.forward(input.data(), got.data());
+            }
+            BOOST_TEST(got == want, boost::test_tools::per_element());
+        }
+    }
+
+    template<std::size_t H, std::size_t W, std::size_t KH, std::size_t KW,
+             std::size_t SH, std::size_t SW, std::size_t F,
+             std::size_t PT, std::size_t PB, std::size_t PL, std::size_t PR>
+    void checkSingleChannelConvZeroPoints()
+    {
+        const int8_t zeroPoints[] = {-128, -9, 0, 127};
+        for (int8_t zp : zeroPoints)
+        {
+            checkSingleChannelConv<H, W, KH, KW, SH, SW, F, PT, PB, PL, PR>(zp);
+        }
+    }
+} // namespace
+
+BOOST_AUTO_TEST_CASE(qconv2d_single_channel_matches_reference)
+{
+    checkSingleChannelConvZeroPoints<20, 20, 3, 3, 1, 1, 8, 0, 0, 0, 0>();   // the KWS-shaped stem: 18 wide
+    checkSingleChannelConvZeroPoints<9, 11, 3, 3, 2, 2, 5, 0, 1, 0, 1>();    // person_detect's stem shape: 6 wide
+    checkSingleChannelConvZeroPoints<12, 10, 10, 4, 2, 2, 7, 4, 5, 1, 1>();  // the MLPerf KWS stem: 5 wide
+    checkSingleChannelConvZeroPoints<7, 9, 5, 2, 2, 1, 6, 2, 2, 1, 0>();     // 9 wide, uneven padding
+    checkSingleChannelConvZeroPoints<5, 5, 3, 3, 1, 1, 3, 3, 3, 3, 3>();     // kernel rows wholly in the padding
+    checkSingleChannelConvZeroPoints<6, 8, 2, 3, 3, 3, 1, 1, 1, 1, 1>();     // 3 wide, stride 3: no whole block
+    checkSingleChannelConvZeroPoints<3, 8, 1, 1, 1, 1, 4, 0, 0, 0, 0>();     // 1x1 kernel, 8 wide
+    checkSingleChannelConvZeroPoints<11, 13, 3, 3, 2, 2, 5, 0, 0, 0, 0>();   // unpadded, stride 2: 6 wide
+}
+
 BOOST_AUTO_TEST_CASE(qconv2d_folded_padding_matches_qpad2d)
 {
     checkPaddedConv<7, 7, 16, 3, 3, 1, 1, 5, 1, 1, 1, 1>();   // row path, SAME

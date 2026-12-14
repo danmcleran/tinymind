@@ -73,8 +73,8 @@ the first run). The tinymind figures were re-measured 2026-12-13 at #386 and 202
 
 | Framework | O2 cycles | O3 cycles | O3 us @100MHz | flash O2 / O3 (B) | RAM (B) | int8 bit-exact |
 |---|---:|---:|---:|---:|---:|---|
-| tinymind int8 (scalar) | 251,951 | 232,250 | 2,322 | 6,420 / 8,196 | 5,300 | yes |
-| tinymind int8 (+SMLAD) | 195,841 | 181,853 | 1,819 | 5,408 / 6,252 | 5,372 | yes |
+| tinymind int8 (scalar) | 203,532 | 178,691 | 1,787 | 9,120 / 10,808 | 5,224 | yes |
+| tinymind int8 (+SMLAD) | 191,119 | 166,194 | 1,662 | 8,248 / 9,080 | 5,224 | yes |
 | TFLM int8 (CMSIS-NN) | 573,396 | 576,368 | 5,764 | 84,488 / 91,640 | 6,288 | yes |
 | TFLM int8 (reference) | 2,459,339 | 2,435,580 | 24,356 | 41,088 / 46,192 | 5,668 | yes |
 | TFLM float32 | 2,136,067 | 2,159,717 | 21,597 | 84,324 / 91,604 | 15,128 | n/a (float) |
@@ -83,12 +83,12 @@ the first run). The tinymind figures were re-measured 2026-12-13 at #386 and 202
 
 | Layer | tinymind scalar O2 | tinymind scalar O3 | tinymind +SMLAD O2 | tinymind +SMLAD O3 | TFLM CMSIS-NN O2 | TFLM CMSIS-NN O3 |
 |---|---:|---:|---:|---:|---:|---:|
-| conv3x3 | 166,698 | 151,107 | 134,793 | 126,262 | 434,553 | 435,387 |
-| maxpool | 10,162 | 10,157 | 10,161 | 10,156 | 35,807 | 36,383 |
-| dwconv3x3 | 20,667 | 20,666 | 20,670 | 20,660 | 39,208 | 40,909 |
-| pwconv | 38,858 | 35,712 | 29,877 | 27,485 | 53,212 | 53,863 |
-| avgpool | 2,269 | 2,282 | 2,269 | 2,281 | 8,875 | 7,921 |
-| fc | 1,511 | 1,045 | 954 | 952 | 2,097 | 2,031 |
+| conv3x3 | 129,708 | 109,339 | 129,768 | 109,321 | 434,553 | 435,387 |
+| maxpool | 10,162 | 10,157 | 10,157 | 10,156 | 35,807 | 36,383 |
+| dwconv3x3 | 20,666 | 20,668 | 20,666 | 20,660 | 39,208 | 40,909 |
+| pwconv | 40,744 | 35,710 | 29,879 | 27,485 | 53,212 | 53,863 |
+| avgpool | 2,267 | 2,281 | 2,269 | 2,281 | 8,875 | 7,921 |
+| fc | 1,511 | 1,057 | 958 | 953 | 2,097 | 2,031 |
 
 
 TFLM setup (`AllocateTensors`) costs 133k–163k cycles (1.3–1.6 ms) once at boot. tinymind has no setup step.
@@ -100,12 +100,12 @@ TFLM setup (`AllocateTensors`) costs 133k–163k cycles (1.3–1.6 ms) once at b
    35/3600 MLP outputs: its fully-connected kernel uses single rounding, while TFLM, CMSIS-NN and tinymind
    use double rounding.
 2. **tinymind+SMLAD is faster than TFLM+CMSIS-NN on every layer, at both levels:** MLP 9.7k vs 14.0k cycles
-   at `-O3` (−31%); KWS 182k vs 576k at `-O3` (−68%) and 196k vs 573k at `-O2` (−66%). The portable scalar
-   build still takes 60% fewer cycles than CMSIS-NN on KWS (232k), and on the MLP it (13.5k) takes 4% fewer
-   too (#388). The MLP is within 4% across `-O2`/`-O3` with SMLAD and 7% without; the KWS model is 8%
+   at `-O3` (−31%); KWS 166k vs 576k at `-O3` (−71%) and 191k vs 573k at `-O2` (−67%). The portable scalar
+   build still takes 69% fewer cycles than CMSIS-NN on KWS (179k), and on the MLP it (13.5k) takes 4% fewer
+   too (#388). The MLP is within 4% across `-O2`/`-O3` with SMLAD and 7% without; the KWS model is 14–15%
    slower at `-O2`, with and without SMLAD. Use `-O3`.
 3. **What changed since the first run** (all bit-exact, hashes unchanged): MLP+SMLAD `-O2` 24,591 → 10,037,
-   MLP scalar `-O3` 33,154 → 13,464, KWS+SMLAD `-O2` 831,570 → 195,841, KWS+SMLAD `-O3` 422,449 → 181,853.
+   MLP scalar `-O3` 33,154 → 13,464, KWS+SMLAD `-O2` 831,570 → 191,119, KWS+SMLAD `-O3` 422,449 → 166,194.
    - #192: the SMLAD inner loop stayed rolled at `-O2` inside each layer's output loop and spilled to the
      stack (2 SMLADs per iteration; the MLP measured 14.5k–24.6k cycles across builds with identical
      kernels). Now pragma-unrolled, with the zero point folded into `SXTAB16`.
@@ -142,10 +142,22 @@ TFLM setup (`AllocateTensors`) costs 133k–163k cycles (1.3–1.6 ms) once at b
      per input read, and pointwise layers of up to 16 channels fold the zero point into the bias. Scalar
      MLP 21.0k → 13.5k at `-O3` (20.6k → 14.3k at `-O2`), for 3.5 KB more code at `-O3` (1.1 KB at
      `-O2`); scalar pointwise 41.8k → 35.7k. The SMLAD images' code is unchanged.
+   - #389: single-channel convolutions of up to 16 taps no longer gather windows. Each filter's weights
+     go in a local array with the zero point folded into the bias, and the kernel computes four adjacent
+     outputs per pass straight from the input rows, the taps fully unrolled; a padded layer first copies
+     the band of rows it reads, with the zero point in the border. It runs in scalar builds and with the
+     Arm DSP backend (SMLAD gains nothing on a 9-tap dot product), but not on Thumb-1, where it made the
+     L031's stem 8% slower. Stem 151k → 109k scalar and 126k → 109k with SMLAD at `-O3` (167k → 130k and
+     135k → 130k at `-O2`); KWS 232k → 179k scalar and 182k → 166k with SMLAD. The kernel takes about
+     2.8 KB more code. The MLPerf models' 27- and 40-tap stems keep the gather path, on which they are
+     faster. The person detection stem (padded, stride 2) gains 13 to 29% at `-O3` but nothing at `-O2`,
+     where GCC keeps the row function out of line: 1,050,930 cycles against 989,069 on the F411 and
+     609,158 against 602,779 on the H753, 0.3% of the model. Forcing it inline took those to 803,783 and
+     448,166 but made the KWS stem 9% slower at `-O2` and 31% slower under Clang, so it stays as it is.
 4. **Per layer (KWS):** tinymind wins every layer. The Cin=1 3×3 stem is still about two thirds of the
-   model's time (126k at `-O3`, 29% of CMSIS-NN's 435k).
-5. **Code + weights: 4–17× smaller than TFLM with CMSIS-NN.** tinymind is 5.8–9.4 KB (MLP; the four-row SMLAD
-   kernel for its two larger dense layers takes 1.8 KB of it at `-O3`) and 5.4–8.2 KB (KWS) including weights; the scalar builds are the larger ones since #388. TFLM is
+   model's time (109k at `-O3`, 25% of CMSIS-NN's 435k).
+5. **Code + weights: 4–10× smaller than TFLM with CMSIS-NN.** tinymind is 5.8–9.4 KB (MLP; the four-row SMLAD
+   kernel for its two larger dense layers takes 1.8 KB of it at `-O3`) and 8.2–10.8 KB (KWS; about 2.8 KB of it the single-channel stem kernel of #389) including weights; the scalar builds are the larger ones since #388. TFLM is
    26–41 KB (MLP) and 41–92 KB (KWS): the interpreter, the flatbuffer parser and every CMSIS-NN type
    variant that the kernel dispatch references (s4/s16 conv, ...) all get linked. emlearn is 14 KB, almost
    all of it float weights.
@@ -175,19 +187,19 @@ as `tflm-libs` builds the Cortex-M libraries. It builds the libraries on first u
 compiled for baseline x86-64 like tinymind's scalar build. TFLM must reproduce tinymind's output hashes or
 `make` fails: the two are bit-exact on x86 too.
 
-Committed run: i7-11850H, g++ 13.3, tinymind at #388 (TFLM rows from the earlier run at `a3d03bb`), ns per inference:
+Committed run: i7-11850H, g++ 13.3, tinymind at #389 (TFLM rows from the earlier run at `a3d03bb`), ns per inference:
 
 | Build | MLP -O2 | MLP -O3 | KWS -O2 | KWS -O3 |
 |---|---:|---:|---:|---:|
-| tinymind scalar | 401 | 353 | 14,645 | 13,951 |
-| tinymind AVX2 | 345 | 309 | 14,539 | **13,704** |
-| tinymind AVX-512F | 313 | 332 | 15,051 | 14,663 |
-| tinymind AVX-512 VNNI | **191** | 229 | 14,877 | 14,631 |
+| tinymind scalar | 392 | 347 | 14,434 | **12,553** |
+| tinymind AVX2 | 338 | 307 | 14,352 | 13,479 |
+| tinymind AVX-512F | 311 | 328 | 14,663 | 14,447 |
+| tinymind AVX-512 VNNI | **191** | 227 | 14,638 | 14,405 |
 | TFLM CMSIS-NN (portable C) | 996 | 870 | 31,792 | 30,285 |
 | TFLM reference | 1,498 | 1,094 | 93,563 | 89,990 |
 
-* **tinymind's scalar build takes 2.2 times fewer ns than TFLM with CMSIS-NN on the KWS CNN at -O3,** and
-  6.5 times fewer than TFLM's reference kernels; AVX2 takes 1.8% fewer ns than scalar. On the MLP the
+* **tinymind's scalar build takes 2.4 times fewer ns than TFLM with CMSIS-NN on the KWS CNN at -O3,** and
+  7.2 times fewer than TFLM's reference kernels; AVX2 takes 7.4% more ns than scalar there. On the MLP the
   scalar build is 2.5 times faster than CMSIS-NN at -O3 and AVX-512 VNNI 5.2 times at -O2. The MLP is under
   0.4 µs of work for tinymind, so TFLM's fixed cost per `Invoke()` may be a large part of its time there;
   this harness does not separate it.
@@ -196,13 +208,16 @@ Committed run: i7-11850H, g++ 13.3, tinymind at #388 (TFLM rows from the earlier
   AVX-512 VNNI is 2.1× scalar at -O2. Since #388 the scalar MLP sums four weight rows per input read, as on
   the Cortex-M boards; on this host that made it about 5% faster at -O3 and 5% slower at -O2 (repeated runs). KWS is about 70% stem conv, whose dot products are 9 elements long
   (one 3×3 window, one input channel). Below 16 elements every x86 backend routes to the scalar code, so
-  KWS speed is set by scalar code and every backend is within 10% of scalar.
+  KWS speed is set by scalar code and every backend is within 15% of scalar. At -O3 the scalar build is
+  the fastest, because the single-channel stem kernel of #389 (stem 10.6k → 9.0k ns at -O3, about the
+  same at -O2) runs only in builds with no SIMD backend or with the Arm DSP backend alone; the x86 vector
+  builds keep the window gather for the stem.
 * **AVX-512 needs `-mavx512vl`.** Without it GCC cannot use EVEX-encoded 256- and 128-bit instructions
   for loop tails, and the VNNI MLP is about 16% slower. The Makefile passes it.
 * **Expect about ±5% from code layout.** Repeat runs of one binary agree within 1%, but the same library
   code built into a different harness binary moved KWS by about 5%. Treat differences smaller than that as
   noise.
-* **Scalar max-pool at -O2 is 4.8× slower than at -O3** (372 vs 78 ns): GCC does not vectorize it at -O2
+* **Scalar max-pool at -O2 is 4.8× slower than at -O3** (373 vs 78 ns): GCC does not vectorize it at -O2
   with baseline x86-64 flags, but does once `-mavx2` is on. It is about 2% of KWS.
 
 ## Cortex-M0+: NUCLEO-L031K6
@@ -294,10 +309,10 @@ Findings:
    at `-O3` (1.0 ms) and emlearn's float MLP in 707k (22 ms): 22x. That is not an int8-vs-int8 comparison, since
    emlearn has no int8 MLP; it is what each library offers for this network on this part. Both get 31/32 of
    the subset right.
-4. **M0+ vs M4F, cycles at `-O3`.** MLP 32,644 vs 13,464 (2.4x); KWS 711,057 vs 232,250
-   (3.1x), against tinymind's scalar build on the F411. At 32 MHz the KWS CNN takes 22.2 ms. Since #388
-   the code is no longer the same: the F411's dense layers sum four rows per input read, which the
-   Cortex-M0+ leaves out.
+4. **M0+ vs M4F, cycles at `-O3`.** MLP 32,644 vs 13,464 (2.4x); KWS 711,057 vs 178,691
+   (4.0x), against tinymind's scalar build on the F411. At 32 MHz the KWS CNN takes 22.2 ms. Since #388
+   the code is no longer the same: the F411's dense layers sum four rows per input read, and since #389
+   its single-channel stem computes four outputs per pass; the Cortex-M0+ leaves out both.
    Requantization's 64-bit multiply is a libgcc call (`__aeabi_lmul`) on ARMv6-M, and the KWS stem is
    67% of the network; both are where M0+ tuning would start. Folding the zero point into the stem's
    bias (#386) took the stem from 510,808 to 480,397 cycles. The four-accumulator scalar dot product
@@ -466,10 +481,10 @@ TFLM keeps in its arena. Full tables, O2 and per layer, are in
 
 | Framework | Cycles | ms | Flash | RAM | Bit-exact |
 |---|---:|---:|---:|---:|---|
-| tinymind +SMLAD, default plan | **22,484,824** | **224.8** | 287,776 | 65,672 | yes |
-| tinymind +SMLAD, overlap=all | 22,171,547 | 221.7 | 289,892 | 56,456 | yes |
-| tinymind +SMLAD, row-streamed | 25,177,207 | 251.8 | 309,112 | **28,008** | yes |
-| tinymind scalar, row-streamed | 33,684,166 | 336.8 | 312,040 | 28,088 | yes |
+| tinymind +SMLAD, default plan | **22,175,144** | **224.8** | 287,776 | 65,672 | yes |
+| tinymind +SMLAD, overlap=all | 22,023,156 | 221.7 | 289,892 | 56,456 | yes |
+| tinymind +SMLAD, row-streamed | 24,969,016 | 251.8 | 309,112 | **28,008** | yes |
+| tinymind scalar, row-streamed | 33,370,255 | 336.8 | 312,040 | 28,088 | yes |
 | TFLM CMSIS-NN | 29,257,710 | 292.6 | 381,416 | 83,908 | yes |
 | TFLM reference | 156,276,754 | 1,562.8 | 343,264 | 83,316 | yes |
 
@@ -503,16 +518,19 @@ order changes); full tables in [`results/REPORT_h753.md`](results/REPORT_h753.md
 | Model | tinymind +SMLAD | TFLM CMSIS-NN | tinymind fewer cycles |
 |---|---:|---:|---:|
 | MLP 64-32-16-10 | 4,850 | 7,677 | 36.8% |
-| KWS CNN (this benchmark's) | 111,410 | 363,757 | 69.4% |
+| KWS CNN (this benchmark's) | 104,839 | 363,757 | 71.2% |
 | MLPerf KWS DS-CNN | 4,567,546 | 5,506,628 | 17.1% (-O2: 0.4% more) |
 | MLPerf IC ResNet-8 | 17,140,872 | 21,285,012 | 19.5% |
 | MLPerf streaming wake word, whole window | 1,280,122 | 1,631,439 | 21.5% |
 | MLPerf streaming wake word, `step()` | 105,810 | 1,631,439 (whole window) | 15.4x |
-| person_detect, default arena plan | 13,869,474 | 16,486,785 | 15.9% |
-| person_detect, row-streamed | 15,009,238 | 16,486,785 | 9.0% |
+| person_detect, default arena plan | 13,710,880 | 16,486,785 | 16.8% |
+| person_detect, row-streamed | 14,841,214 | 16,486,785 | 10.0% |
 
 * **At -O2 the MLPerf keyword spotting model is a tie** (5,370,316 cycles against CMSIS-NN's 5,349,524);
   at -O3 tinymind takes 17.1% fewer. Everywhere else tinymind takes fewer cycles at both levels.
+* **The single-channel stem kernel (#389) costs the KWS model 3.2% at -O2 with SMLAD** (126,428
+  cycles against 122,476; the stem 84.7k against 80.8k), the one KWS build it does not speed up; at -O3
+  it takes 104,839 against 111,410, and the scalar build 114,267 against 138,378.
 * **Row streaming costs less on the M7:** person_detect row-streamed takes 8.2% more cycles than the
   default plan at -O3 and 1.5% at -O2 (12.0% and 5.2% on the F411), in 28,000 bytes of RAM against
   TFLM's 83,924.
@@ -539,11 +557,11 @@ Every Clang image is bit-exact with the GCC build. Cycles (`infer_med`), Clang 1
 |---|---|---:|---:|---:|---:|
 | F411 | tm_mlp | 14,347 | 18,739 | 13,464 | 17,920 |
 | F411 | tm_mlp_dsp | 10,037 | 12,915 | 9,664 | 11,862 |
-| F411 | tm_kws | 251,951 | 257,199 | 232,250 | 253,215 |
-| F411 | tm_kws_dsp | 195,841 | 225,947 | 181,853 | 222,334 |
+| F411 | tm_kws | 203,532 | 198,257 | 178,691 | 195,764 |
+| F411 | tm_kws_dsp | 191,119 | 186,688 | 166,194 | 184,178 |
 | F411 | tm_mlperf_kws | 12,732,372 | 14,002,728 | 11,640,086 | 13,487,715 |
 | F411 | tm_mlperf_kws_dsp | 9,002,425 | 10,403,395 | 7,970,167 | 10,300,329 |
-| F411 | tm_mlperf_ic | 53,820,992 | 61,032,342 | 49,285,640 | 61,071,184 |
+| F411 | tm_mlperf_ic | 53,819,096 | 61,032,342 | 49,285,640 | 61,071,184 |
 | F411 | tm_mlperf_ic_dsp | 27,697,964 | 40,354,619 | 26,373,751 | 38,141,984 |
 | F411 | tm_mlperf_sww | 3,292,983 | 3,631,487 | 3,266,795 | 3,618,618 |
 | F411 | tm_mlperf_sww_dsp | 2,163,792 | 2,710,890 | 2,110,104 | 2,710,324 |
@@ -558,7 +576,10 @@ Every Clang image is bit-exact with the GCC build. Cycles (`infer_med`), Clang 1
 Clang is slower on every network at `-O3`, by 8-45%, and most on the SMLAD builds; with it, tinymind loses
 to TFLM+CMSIS-NN (GCC) on both MLPerf models. Why is not yet established; Clang calls
 `Requantizer::apply` out of line where GCC inlines it. #275's Cortex-M0+ fix (finding 5) is not applied
-under Clang, which ran the MLP 7-18% slower with it. The portable kernels of #386 speed up Clang's scalar
+under Clang, which ran the MLP 7-18% slower with it. The single-channel stem kernel of #389 keeps its
+requantizer in a local copy, without which Clang reloaded its fields for every output (stem 170k cycles
+instead of 117k), and is forced inline into its row loop; at `-O2` Clang's KWS images now take fewer
+cycles than GCC's. The portable kernels of #386 speed up Clang's scalar
 builds too: at `-O3` image classification went from 88.2M to 61.0M cycles and keyword spotting from
 19.5M to 13.5M.
 

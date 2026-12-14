@@ -1,8 +1,8 @@
-img=int4 board=f411 level=O3 dsp=1 compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
-size   26128	      0	   3128	  29256	   7248	build/f411/O3_dsp_layers/int4.elf
+img=int4 board=f411 level=O3 dsp=1 toolchain=gcc compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
+size   25488	      0	   3128	  28616	   6fc8	build/f411/O3_dsp_layers/int4.elf
 # begin bench
-work=digits_int4 med=172028 min=172028 max=172029 stack=1572 match=1 
-layer=c1_conv med=30085 
+work=digits_int4 med=167748 min=167748 max=167749 stack=1572 match=1 
+layer=c1_conv med=25805 
 layer=c2_conv med=96043 
 layer=add med=12349 
 layer=maxpool med=2070 

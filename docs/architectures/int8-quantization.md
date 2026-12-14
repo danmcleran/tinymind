@@ -225,7 +225,7 @@ On [`onnx_digits_int8`]({{ site.baseurl }}/examples/onnx_digits_int8), with no r
 
 The 3-bit model compiles to 6,284 bytes of code and read-only data for a Cortex-M0+ at `-Os`.
 
-int4 needs quantization-aware training to keep that accuracy: requantized after training it averages 1.7 points below int8 over 10 seeds. The tables cost 2^N bytes per output channel, so on a layer with few weights per channel they can outweigh the saving. The decoding costs time on every call: the 3-bit model takes 5.7% longer than int8 on a Cortex-M4 with scalar kernels, 10.5% with the Arm DSP backend and 9.1% on a Cortex-M0+, nearly all of it in the dense layer, whose 2,560 weights are decoded at about 5.7 cycles each. The decoded convolution weights cost stack, 528 to 544 bytes more than int8 at the deepest point.
+int4 needs quantization-aware training to keep that accuracy: requantized after training it averages 1.7 points below int8 over 10 seeds. The tables cost 2^N bytes per output channel, so on a layer with few weights per channel they can outweigh the saving. The decoding costs time on every call: the 3-bit model takes 6.3% longer than int8 on a Cortex-M4 with scalar kernels, 10.6% with the Arm DSP backend and 9.6% on a Cortex-M0+, nearly all of it in the dense layer, whose 2,560 weights are decoded at about 5.7 cycles each. The decoded convolution weights cost stack, 528 to 544 bytes more than int8 at the deepest point.
 
 ### Models compressed by TFLite Micro
 

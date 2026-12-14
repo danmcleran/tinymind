@@ -1,13 +1,13 @@
 img=16x8 board=f411 level=O2 dsp=0 toolchain=gcc compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
 size   18680	      0	   5192	  23872	   5d40	build/f411/O2_layers/16x8.elf
 # begin bench
-work=digits_16x8 med=317034 min=317034 max=317036 stack=1052 match=1 
-layer=c1_conv med=59091 
+work=digits_16x8 med=317052 min=317052 max=317054 stack=1052 match=1 
+layer=c1_conv med=59093 
 layer=c2_conv med=163696 
-layer=add med=17915 
+layer=add med=17916 
 layer=maxpool med=2109 
-layer=dw_conv med=15917 
-layer=pw_conv med=32541 
+layer=dw_conv med=15914 
+layer=pw_conv med=32551 
 layer=fc med=26210 
 layers_match=1 
 stack_baseline=272 static_ram=5192 

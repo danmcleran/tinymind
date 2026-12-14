@@ -54,6 +54,21 @@
 #endif
 
 /*
+ * TINYMIND_ALWAYS_INLINE inlines a small helper that a kernel calls from
+ * more than one place, where a compiler would otherwise keep it out of line
+ * and pass its results through memory (see convSingleChannelBlock in
+ * qconv2d.hpp, whose four accumulators Clang otherwise returned through the
+ * stack).
+ */
+#if defined(_MSC_VER)
+#define TINYMIND_ALWAYS_INLINE __forceinline
+#elif defined(__GNUC__) || defined(__clang__)
+#define TINYMIND_ALWAYS_INLINE inline __attribute__((always_inline))
+#else
+#define TINYMIND_ALWAYS_INLINE inline
+#endif
+
+/*
  * TINYMIND_ARM_SAT is 1 when the int8 kernels may saturate with __ssat /
  * __usat from <arm_acle.h> (a core with the saturation instructions), and 0
  * when they clamp in plain C++, with the same results. GCC before 8 ships an

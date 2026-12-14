@@ -29,6 +29,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
 
 /*
  * Quantized 2D convolution (per-tensor weight scale, NHWC). VALID by
@@ -334,10 +335,10 @@ namespace tinymind {
                  std::size_t OutputHeight, std::size_t OutputWidth,
                  std::size_t PadTop_, std::size_t PadBottom_, std::size_t PadLeft_, std::size_t PadRight_,
                  bool PerChannel>
-        inline void convForwardPatchTiles(const InputType* input, OutputType* output,
-                                          const WeightType* weights, const AccumType* biases,
-                                          InputType zeroPoint,
-                                          const Requantizer<AccumType, OutputType>* rqs)
+        inline void convForwardPatchGather(const InputType* input, OutputType* output,
+                                           const WeightType* weights, const AccumType* biases,
+                                           InputType zeroPoint,
+                                           const Requantizer<AccumType, OutputType>* rqs)
         {
             constexpr std::size_t windowLength = KH_ * KW_ * InChannels_;
             constexpr std::size_t slot = (windowLength + 3u) & ~static_cast<std::size_t>(3u);
@@ -391,6 +392,317 @@ namespace tinymind {
                     }
                 }
             }
+        }
+
+        // Four neighbouring outputs of one filter, from output column ow, of
+        // a single-input-channel int8 convolution whose KH input rows are
+        // RowStride apart from rows (the zero point is already in bias; see
+        // convForwardSingleChannel). Each input byte is loaded once per
+        // kernel row and used by every output whose window covers it: at
+        // stride 1, six loads per kernel row for four 3-wide windows instead
+        // of twelve.
+        template<typename AccumType, std::size_t KH_, std::size_t KW_, std::size_t StrideW_,
+                 std::size_t RowStride>
+        TINYMIND_ALWAYS_INLINE void convSingleChannelBlock(const int8_t* rows, const int8_t* w, AccumType bias,
+                                           std::size_t ow, AccumType* acc)
+        {
+#if !defined(__OPTIMIZE_SIZE__)
+#pragma GCC unroll 4
+#endif
+            for (std::size_t p = 0; p < 4; ++p)
+            {
+                acc[p] = bias;
+            }
+#if !defined(__OPTIMIZE_SIZE__)
+#pragma GCC unroll 16
+#endif
+            for (std::size_t kh = 0; kh < KH_; ++kh)
+            {
+                const int8_t* const r = rows + kh * RowStride + ow * StrideW_;
+#if !defined(__OPTIMIZE_SIZE__)
+#pragma GCC unroll 16
+#endif
+                for (std::size_t kw = 0; kw < KW_; ++kw)
+                {
+                    const AccumType wv = static_cast<AccumType>(w[kh * KW_ + kw]);
+#if !defined(__OPTIMIZE_SIZE__)
+#pragma GCC unroll 4
+#endif
+                    for (std::size_t p = 0; p < 4; ++p)
+                    {
+                        acc[p] += wv * static_cast<AccumType>(r[p * StrideW_ + kw]);
+                    }
+                }
+            }
+        }
+
+        // One output of the same, for the outputs after the last block.
+        template<typename AccumType, std::size_t KH_, std::size_t KW_, std::size_t StrideW_,
+                 std::size_t RowStride>
+        TINYMIND_ALWAYS_INLINE AccumType convSingleChannelOne(const int8_t* rows, const int8_t* w, AccumType bias,
+                                              std::size_t ow)
+        {
+            AccumType acc = bias;
+            for (std::size_t kh = 0; kh < KH_; ++kh)
+            {
+                const int8_t* const r = rows + kh * RowStride + ow * StrideW_;
+                for (std::size_t kw = 0; kw < KW_; ++kw)
+                {
+                    acc += static_cast<AccumType>(w[kh * KW_ + kw]) * static_cast<AccumType>(r[kw]);
+                }
+            }
+            return acc;
+        }
+
+        // One output row of one filter, in blocks of four outputs. The
+        // output loop is written out twice, once with the filter's
+        // FastRequantizer form and once with the Requantizer itself, in one
+        // function so that a model whose filters all take one form leaves no
+        // instantiated function unexecuted (as convTileFilterSweep does).
+        // The requantizers are copied into locals: the int8 output stores
+        // may alias the caller's, and Clang then reloaded their fields for
+        // every output (this stem took 169,687 cycles on the Cortex-M4
+        // instead of 116,608).
+        template<typename AccumType, typename OutputType,
+                 std::size_t KH_, std::size_t KW_, std::size_t StrideW_, std::size_t NumFilters_,
+                 std::size_t OutputWidth, std::size_t RowStride>
+        inline void convSingleChannelRow(const int8_t* rows, const int8_t* w, AccumType bias,
+                                         const FastRequantizer<OutputType>& fastIn, bool useFast,
+                                         const Requantizer<AccumType, OutputType>& rqIn, OutputType* out)
+        {
+            constexpr std::size_t Blocked = OutputWidth - OutputWidth % 4;
+            if (useFast)
+            {
+                const FastRequantizer<OutputType> rq = fastIn;
+                for (std::size_t ow = 0; ow < Blocked; ow += 4)
+                {
+                    AccumType acc[4];
+                    convSingleChannelBlock<AccumType, KH_, KW_, StrideW_, RowStride>(rows, w, bias, ow, acc);
+#if !defined(__OPTIMIZE_SIZE__)
+#pragma GCC unroll 4
+#endif
+                    for (std::size_t p = 0; p < 4; ++p)
+                    {
+                        out[(ow + p) * NumFilters_] = rq.apply(acc[p]);
+                    }
+                }
+                for (std::size_t ow = Blocked; ow < OutputWidth; ++ow)
+                {
+                    out[ow * NumFilters_] =
+                        rq.apply(convSingleChannelOne<AccumType, KH_, KW_, StrideW_, RowStride>(rows, w, bias, ow));
+                }
+            }
+            else
+            {
+                const Requantizer<AccumType, OutputType> rq = rqIn;
+                for (std::size_t ow = 0; ow < Blocked; ow += 4)
+                {
+                    AccumType acc[4];
+                    convSingleChannelBlock<AccumType, KH_, KW_, StrideW_, RowStride>(rows, w, bias, ow, acc);
+#if !defined(__OPTIMIZE_SIZE__)
+#pragma GCC unroll 4
+#endif
+                    for (std::size_t p = 0; p < 4; ++p)
+                    {
+                        out[(ow + p) * NumFilters_] = rq.apply(acc[p]);
+                    }
+                }
+                for (std::size_t ow = Blocked; ow < OutputWidth; ++ow)
+                {
+                    out[ow * NumFilters_] =
+                        rq.apply(convSingleChannelOne<AccumType, KH_, KW_, StrideW_, RowStride>(rows, w, bias, ow));
+                }
+            }
+        }
+
+        // The KH input rows under output row oh, contiguous: in place for an
+        // unpadded layer, copied into band with the input zero point in the
+        // border for a padded one. A padded layer copies KH rows per output
+        // row rather than keeping a ring of them, so the kernel reaches every
+        // row from one pointer and a compile-time stride.
+        template<std::size_t H_, std::size_t W_, std::size_t KH_, std::size_t StrideH_,
+                 std::size_t PadTop_, std::size_t PadLeft_, std::size_t PadRight_, bool Padded>
+        struct SingleChannelRows
+        {
+            static constexpr std::size_t Stride = W_;
+
+            int8_t band[1];
+
+            const int8_t* rows(const int8_t* input, int8_t, std::size_t oh)
+            {
+                return input + oh * StrideH_ * W_;
+            }
+        };
+
+        template<std::size_t H_, std::size_t W_, std::size_t KH_, std::size_t StrideH_,
+                 std::size_t PadTop_, std::size_t PadLeft_, std::size_t PadRight_>
+        struct SingleChannelRows<H_, W_, KH_, StrideH_, PadTop_, PadLeft_, PadRight_, true>
+        {
+            static constexpr std::size_t Stride = W_ + PadLeft_ + PadRight_;
+
+            static_assert(KH_ * Stride <= kConvPadBandMaxBytes,
+                          "The padded-row band of this convolution exceeds TINYMIND_CONV_PAD_BAND_MAX_BYTES: "
+                          "raise the limit, or pad with QPad2D and use an unpadded layer.");
+
+            int8_t band[KH_ * Stride];
+
+            const int8_t* rows(const int8_t* input, int8_t zeroPoint, std::size_t oh)
+            {
+                for (std::size_t kh = 0; kh < KH_; ++kh)
+                {
+                    int8_t* const dst = band + kh * Stride;
+                    const std::size_t r = oh * StrideH_ + kh;
+                    if ((r < PadTop_) || (r >= PadTop_ + H_))
+                    {
+                        for (std::size_t i = 0; i < Stride; ++i)
+                        {
+                            dst[i] = zeroPoint;
+                        }
+                        continue;
+                    }
+                    const int8_t* const src = input + (r - PadTop_) * W_;
+                    for (std::size_t i = 0; i < PadLeft_; ++i)
+                    {
+                        dst[i] = zeroPoint;
+                    }
+                    for (std::size_t i = 0; i < W_; ++i)
+                    {
+                        dst[PadLeft_ + i] = src[i];
+                    }
+                    for (std::size_t i = 0; i < PadRight_; ++i)
+                    {
+                        dst[PadLeft_ + W_ + i] = zeroPoint;
+                    }
+                }
+                return band;
+            }
+        };
+
+        // A single-input-channel int8 convolution (a stem over a grey image
+        // or a spectrogram), filter by filter over each output row with the
+        // filter's weights in a local and the zero point folded into its
+        // bias: sum w * (x - zp) = sum w * x - zp * sum w, the same int32.
+        //
+        // Out of line: inlined into the KWS-shaped model's forward(), the
+        // larger function made the whole model 7.5% slower on the Cortex-M7
+        // at -O2 (149,637 cycles to 160,853) although the layer timed alone
+        // was 21% faster; out of line the model takes 132,500.
+        template<typename AccumType, typename OutputType,
+                 std::size_t H_, std::size_t W_, std::size_t KH_, std::size_t KW_,
+                 std::size_t StrideH_, std::size_t StrideW_, std::size_t NumFilters_,
+                 std::size_t OutputHeight, std::size_t OutputWidth,
+                 std::size_t PadTop_, std::size_t PadBottom_, std::size_t PadLeft_, std::size_t PadRight_,
+                 bool PerChannel>
+        TINYMIND_NOINLINE void convForwardSingleChannel(const int8_t* input, OutputType* output,
+                                             const int8_t* weights, const AccumType* biases,
+                                             int8_t zeroPoint,
+                                             const Requantizer<AccumType, OutputType>* rqs)
+        {
+            constexpr std::size_t windowLength = KH_ * KW_;
+            typedef SingleChannelRows<H_, W_, KH_, StrideH_, PadTop_, PadLeft_, PadRight_,
+                                      ((PadTop_ | PadBottom_ | PadLeft_ | PadRight_) != 0)> Rows;
+            Rows source;
+            for (std::size_t oh = 0; oh < OutputHeight; ++oh)
+            {
+                const int8_t* const rows = source.rows(input, zeroPoint, oh);
+                OutputType* const rowOut = output + oh * OutputWidth * NumFilters_;
+                for (std::size_t f = 0; f < NumFilters_; ++f)
+                {
+                    // A local copy: the int8 output stores may alias the
+                    // caller's weights, and would force a reload per block.
+                    int8_t w[windowLength];
+                    AccumType sumW = 0;
+                    for (std::size_t i = 0; i < windowLength; ++i)
+                    {
+                        w[i] = weights[f * windowLength + i];
+                        sumW += static_cast<AccumType>(w[i]);
+                    }
+                    const AccumType bias = (biases != nullptr) ? biases[f] : static_cast<AccumType>(0);
+                    const AccumType folded =
+                        static_cast<AccumType>(bias - static_cast<AccumType>(zeroPoint) * sumW);
+                    const Requantizer<AccumType, OutputType> rq = rqs[PerChannel ? f : 0];
+                    // Value-initialized: GCC's -Wmaybe-uninitialized cannot
+                    // see that the row reads it only when init() succeeded.
+                    FastRequantizer<OutputType> fast = FastRequantizer<OutputType>();
+                    const bool useFast = fast.init(rq);
+                    convSingleChannelRow<AccumType, OutputType, KH_, KW_, StrideW_, NumFilters_,
+                                         OutputWidth, Rows::Stride>(rows, w, folded, fast, useFast, rq, rowOut + f);
+                }
+            }
+        }
+
+        // Which convolutions take convForwardSingleChannel: int8 with one
+        // input channel, windows of up to 16 taps, on the backends that
+        // enable it (simd::kSingleChannelConvBlocks). On the 40-tap window
+        // of the MLPerf Tiny KWS stem it was 28% slower on the Cortex-M7 at
+        // -O2 than the patch path, and with the Arm DSP backend 58% slower
+        // at -O3: there the patch path's dot product runs on SMLAD.
+        template<typename InputType, typename WeightType, typename AccumType, typename OutputType,
+                 std::size_t InChannels_, std::size_t WindowLength_>
+        struct ConvSingleChannelPath
+        {
+            static constexpr bool value =
+                std::is_same<InputType, int8_t>::value && std::is_same<WeightType, int8_t>::value &&
+                std::is_same<AccumType, int32_t>::value && std::is_same<OutputType, int8_t>::value &&
+                (InChannels_ == 1) && (WindowLength_ <= 16) && simd::kSingleChannelConvBlocks;
+        };
+
+        template<bool SingleChannel>
+        struct ConvPathTag
+        {
+        };
+
+        template<typename InputType, typename WeightType, typename AccumType, typename OutputType,
+                 std::size_t H_, std::size_t W_, std::size_t InChannels_, std::size_t KH_, std::size_t KW_,
+                 std::size_t StrideH_, std::size_t StrideW_, std::size_t NumFilters_,
+                 std::size_t OutputHeight, std::size_t OutputWidth,
+                 std::size_t PadTop_, std::size_t PadBottom_, std::size_t PadLeft_, std::size_t PadRight_,
+                 bool PerChannel>
+        inline void convForwardPatchTiles(const InputType* input, OutputType* output,
+                                          const WeightType* weights, const AccumType* biases,
+                                          InputType zeroPoint,
+                                          const Requantizer<AccumType, OutputType>* rqs, ConvPathTag<true>)
+        {
+            convForwardSingleChannel<AccumType, OutputType, H_, W_, KH_, KW_,
+                                     StrideH_, StrideW_, NumFilters_, OutputHeight, OutputWidth,
+                                     PadTop_, PadBottom_, PadLeft_, PadRight_, PerChannel>(
+                input, output, weights, biases, zeroPoint, rqs);
+        }
+
+        template<typename InputType, typename WeightType, typename AccumType, typename OutputType,
+                 std::size_t H_, std::size_t W_, std::size_t InChannels_, std::size_t KH_, std::size_t KW_,
+                 std::size_t StrideH_, std::size_t StrideW_, std::size_t NumFilters_,
+                 std::size_t OutputHeight, std::size_t OutputWidth,
+                 std::size_t PadTop_, std::size_t PadBottom_, std::size_t PadLeft_, std::size_t PadRight_,
+                 bool PerChannel>
+        inline void convForwardPatchTiles(const InputType* input, OutputType* output,
+                                          const WeightType* weights, const AccumType* biases,
+                                          InputType zeroPoint,
+                                          const Requantizer<AccumType, OutputType>* rqs, ConvPathTag<false>)
+        {
+            convForwardPatchGather<InputType, WeightType, AccumType, OutputType, H_, W_, InChannels_, KH_, KW_,
+                                   StrideH_, StrideW_, NumFilters_, OutputHeight, OutputWidth,
+                                   PadTop_, PadBottom_, PadLeft_, PadRight_, PerChannel>(
+                input, output, weights, biases, zeroPoint, rqs);
+        }
+
+        template<typename InputType, typename WeightType, typename AccumType, typename OutputType,
+                 std::size_t H_, std::size_t W_, std::size_t InChannels_, std::size_t KH_, std::size_t KW_,
+                 std::size_t StrideH_, std::size_t StrideW_, std::size_t NumFilters_,
+                 std::size_t OutputHeight, std::size_t OutputWidth,
+                 std::size_t PadTop_, std::size_t PadBottom_, std::size_t PadLeft_, std::size_t PadRight_,
+                 bool PerChannel>
+        inline void convForwardPatchTiles(const InputType* input, OutputType* output,
+                                          const WeightType* weights, const AccumType* biases,
+                                          InputType zeroPoint,
+                                          const Requantizer<AccumType, OutputType>* rqs)
+        {
+            convForwardPatchTiles<InputType, WeightType, AccumType, OutputType, H_, W_, InChannels_, KH_, KW_,
+                                  StrideH_, StrideW_, NumFilters_, OutputHeight, OutputWidth,
+                                  PadTop_, PadBottom_, PadLeft_, PadRight_, PerChannel>(
+                input, output, weights, biases, zeroPoint, rqs,
+                ConvPathTag<ConvSingleChannelPath<InputType, WeightType, AccumType, OutputType,
+                                                  InChannels_, KH_ * KW_ * InChannels_>::value>());
         }
 
         // Row path: one dot product per kernel row, read in place. Same int32

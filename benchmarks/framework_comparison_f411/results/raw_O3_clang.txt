@@ -38,13 +38,13 @@ image=tm_kws
 name=tinymind_int8/kws
 setup_rc=0
 setup_cycles=22
-infer_min=253215
-infer_med=253215
-infer_max=253217
+infer_min=195764
+infer_med=195764
+infer_max=195766
 n_test=8
 hash=0x6B1854D3
 hash_match=1
-stack_bytes=500
+stack_bytes=284
 static_ram=4976
 arena_used=0
 # end bench
@@ -53,14 +53,14 @@ image=tm_kws_dsp
 # begin bench
 name=tinymind_int8+dsp/kws
 setup_rc=0
-setup_cycles=22
-infer_min=222334
-infer_med=222334
-infer_max=222336
+setup_cycles=19
+infer_min=184178
+infer_med=184178
+infer_max=184178
 n_test=8
 hash=0x6B1854D3
 hash_match=1
-stack_bytes=484
+stack_bytes=284
 static_ram=4976
 arena_used=0
 # end bench
@@ -110,45 +110,45 @@ image=tm_kws_prof
 name=tinymind_int8/kws
 setup_rc=0
 setup_cycles=22
-infer_min=253204
-infer_med=253204
-infer_max=253206
+infer_min=195798
+infer_med=195798
+infer_max=195800
 n_test=8
 hash=0x6B1854D3
 hash_match=1
-stack_bytes=756
+stack_bytes=540
 static_ram=9408
 arena_used=0
-layer.0.conv3x3=172818
-layer.1.maxpool=10010
-layer.2.dwconv3x3=21575
-layer.3.pwconv=44526
-layer.4.avgpool=2728
-layer.5.fc=1642
+layer.0.conv3x3=115388
+layer.1.maxpool=10007
+layer.2.dwconv3x3=21574
+layer.3.pwconv=44533
+layer.4.avgpool=2726
+layer.5.fc=1665
 # end bench
 level=O3
 image=tm_kws_dsp_prof
 # begin bench
 name=tinymind_int8+dsp/kws
 setup_rc=0
-setup_cycles=22
-infer_min=220745
-infer_med=220745
-infer_max=220747
+setup_cycles=19
+infer_min=182570
+infer_med=182570
+infer_max=182570
 n_test=8
 hash=0x6B1854D3
 hash_match=1
-stack_bytes=740
+stack_bytes=540
 static_ram=9408
 arena_used=0
-layer.0.conv3x3=153497
+layer.0.conv3x3=115321
 layer.1.maxpool=10009
-layer.2.dwconv3x3=21572
-layer.3.pwconv=31866
-layer.4.avgpool=2726
-layer.5.fc=1213
+layer.2.dwconv3x3=21578
+layer.3.pwconv=31865
+layer.4.avgpool=2727
+layer.5.fc=1208
 # end bench
 size image=tm_mlp flash=38880 ram=256
 size image=tm_mlp_dsp flash=36360 ram=256
-size image=tm_kws flash=19040 ram=4976
-size image=tm_kws_dsp flash=16232 ram=4976
+size image=tm_kws flash=19156 ram=4976
+size image=tm_kws_dsp flash=16512 ram=4976
