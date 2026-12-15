@@ -74,6 +74,8 @@ The integer SIMD backends produce byte-identical output to the scalar reference 
 
 The AVX2 backend deliberately avoids `PMADDUBSW`: that instruction saturates on the pair-sum step, which would break the bit-exactness guarantee on pathological inputs. AVX-VNNI and AVX-512-VNNI use the canonical uint8-shift trick so `VPDPBUSD` reduces a uint8 / int8 product exactly.
 
+One kernel goes beyond the inner dot product. A single-channel convolution, such as the 3×3 stem of a keyword-spotting CNN, has dot products of nine taps, too short for any backend's dot product to pay off. With AVX2 (and so also with the AVX-512 gates, which enable AVX2 in any real build) `QConv2D` runs those layers eight filters per vector instead: each output pixel is one vector of eight int32 sums, built two taps at a time with `_mm256_madd_epi16` from input pairs widened once per output row, then requantized eight lanes at once with the same arithmetic and per-filter clamp as the scalar requantizer, so the result is bit-exact. A layer with a requantizer that has no fast form falls back to the scalar kernel. On an x86 host this took the int8 KWS CNN from 13.5k to 3.9k ns at `-O3` ([benchmarks]({{ site.baseurl }}/benchmarks#on-an-x86-host)).
+
 ## How the backends are validated
 
 Every Arm backend, the RISC-V vector backend and AVX2 are executed in CI, not just compiled, and each is checked bit-exact against the scalar reference (the float gates against a model of their own lane arithmetic). These are blocking checks on every pull request:
