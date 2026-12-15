@@ -30,10 +30,11 @@
  * The standalone composable layers (BatchNorm1D, Dropout, BinaryLayer,
  * TernaryLayer, MaxPool*, BSpline) use enable_if + is_floating_point to
  * pick between a float/double constructor path and a QValue (raw, fractional)
- * constructor path inside their fromInteger() helpers.
+ * constructor path inside their fromInteger() helpers. The int8 layers use
+ * is_same to pick kernels that only take one combination of storage types.
  *
  * When TINYMIND_ENABLE_STD=1, these resolve to std::enable_if /
- * std::is_floating_point. When TINYMIND_ENABLE_STD=0, hand-rolled
+ * std::is_floating_point / std::is_same. When TINYMIND_ENABLE_STD=0, hand-rolled
  * equivalents are provided so headers used by embedded targets do not
  * include <type_traits> or reference namespace std::.
  *
@@ -54,6 +55,9 @@ namespace tinymind {
     template<typename T>
     using is_floating_point = std::is_floating_point<T>;
 
+    template<typename T, typename U>
+    using is_same = std::is_same<T, U>;
+
 #else
 
     template<bool B, typename T = void>
@@ -72,6 +76,12 @@ namespace tinymind {
     template<typename T> struct is_floating_point<const T>          : is_floating_point<T> {};
     template<typename T> struct is_floating_point<volatile T>       : is_floating_point<T> {};
     template<typename T> struct is_floating_point<const volatile T> : is_floating_point<T> {};
+
+    template<typename T, typename U>
+    struct is_same { static const bool value = false; };
+
+    template<typename T>
+    struct is_same<T, T> { static const bool value = true; };
 
 #endif
 

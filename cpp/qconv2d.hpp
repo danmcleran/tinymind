@@ -25,11 +25,11 @@
 #include "include/tinymind_platform.hpp"
 #include "include/simd/simd_dispatch.hpp"
 #include "include/threading.hpp"
+#include "include/tinymind_traits.hpp"
 #include "qaffine.hpp"
 
 #include <cstddef>
 #include <cstdint>
-#include <type_traits>
 
 /*
  * Quantized 2D convolution (per-tensor weight scale, NHWC). VALID by
@@ -660,7 +660,7 @@ namespace tinymind {
                                                  int8_t zeroPoint,
                                                  const Requantizer<AccumType, OutputType>* rqs)
         {
-            static_assert(std::is_same<AccumType, int32_t>::value && std::is_same<OutputType, int8_t>::value,
+            static_assert(tinymind::is_same<AccumType, int32_t>::value && tinymind::is_same<OutputType, int8_t>::value,
                           "The AVX2 single-channel path takes int32 accumulators and int8 outputs.");
             constexpr std::size_t windowLength = KH_ * KW_;
             constexpr std::size_t Pairs = (KW_ + 1) / 2;
@@ -750,8 +750,8 @@ namespace tinymind {
         struct ConvSingleChannelPath
         {
             static constexpr bool value =
-                std::is_same<InputType, int8_t>::value && std::is_same<WeightType, int8_t>::value &&
-                std::is_same<AccumType, int32_t>::value && std::is_same<OutputType, int8_t>::value &&
+                tinymind::is_same<InputType, int8_t>::value && tinymind::is_same<WeightType, int8_t>::value &&
+                tinymind::is_same<AccumType, int32_t>::value && tinymind::is_same<OutputType, int8_t>::value &&
                 (InChannels_ == 1) && (WindowLength_ <= 16) && simd::kSingleChannelConvBlocks;
         };
 
