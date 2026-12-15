@@ -25,11 +25,11 @@
 #include "include/tinymind_platform.hpp"
 #include "include/simd/simd_dispatch.hpp"
 #include "include/threading.hpp"
+#include "include/tinymind_traits.hpp"
 #include "qaffine.hpp"
 
 #include <cstddef>
 #include <cstdint>
-#include <type_traits>
 
 /*
  * Quantized 2D convolution (per-tensor weight scale, NHWC). VALID by
@@ -632,6 +632,113 @@ namespace tinymind {
             }
         }
 
+#if TINYMIND_ENABLE_SIMD_AVX2
+        // convForwardSingleChannel on the AVX2 backend: eight filters at a
+        // time, as the eight int32 lanes of one vector per output pixel, so
+        // the pixel's eight results are one store in the HWC output. The
+        // window's taps go two at a time through _mm256_madd_epi16: the
+        // input row is widened once per output row into words holding two
+        // neighbouring int16 inputs (simd::avx2::int8Pairs), each broadcast
+        // to every lane, against each filter's two weights. The requantizers
+        // run in their FastRequantizer form, eight lanes at once, followed by
+        // each filter's clamp, which leaves layers with a fused activation
+        // on this path too.
+        //
+        // Returns false, having written nothing, when some filter's
+        // requantizer has no FastRequantizer form even with its clamp
+        // widened to the whole int8 range (a negative multiplier, a shift
+        // below 2 or above 31, or a zero point too large to fold); the
+        // caller then runs convForwardSingleChannel.
+        template<typename AccumType, typename OutputType,
+                 std::size_t H_, std::size_t W_, std::size_t KH_, std::size_t KW_,
+                 std::size_t StrideH_, std::size_t StrideW_, std::size_t NumFilters_,
+                 std::size_t OutputHeight, std::size_t OutputWidth,
+                 std::size_t PadTop_, std::size_t PadBottom_, std::size_t PadLeft_, std::size_t PadRight_,
+                 bool PerChannel>
+        TINYMIND_NOINLINE bool convForwardSingleChannelAvx2(const int8_t* input, OutputType* output,
+                                                 const int8_t* weights, const AccumType* biases,
+                                                 int8_t zeroPoint,
+                                                 const Requantizer<AccumType, OutputType>* rqs)
+        {
+            static_assert(tinymind::is_same<AccumType, int32_t>::value && tinymind::is_same<OutputType, int8_t>::value,
+                          "The AVX2 single-channel path takes int32 accumulators and int8 outputs.");
+            constexpr std::size_t windowLength = KH_ * KW_;
+            constexpr std::size_t Pairs = (KW_ + 1) / 2;
+            constexpr std::size_t Vectors = KH_ * Pairs;
+            constexpr std::size_t Groups = (NumFilters_ + 7) / 8;
+            typedef SingleChannelRows<H_, W_, KH_, StrideH_, PadTop_, PadLeft_, PadRight_,
+                                      ((PadTop_ | PadBottom_ | PadLeft_ | PadRight_) != 0)> Rows;
+
+            simd::avx2::FastRequantizer8 rq8[Groups];
+            __m256i bias8[Groups];
+            __m256i w8[Groups * Vectors];
+            for (std::size_t g = 0; g < Groups; ++g)
+            {
+                int32_t multipliers[8] = {};
+                uint32_t nudgeHigh[8] = {};
+                int32_t highShift[8] = {};
+                int8_t qmin[8] = {};
+                int8_t qmax[8] = {};
+                int32_t bias[8] = {};
+                int32_t words[Vectors][8] = {};
+                for (std::size_t lane = 0; (lane < 8) && (g * 8 + lane < NumFilters_); ++lane)
+                {
+                    const std::size_t f = g * 8 + lane;
+                    const Requantizer<AccumType, OutputType>& rq = rqs[PerChannel ? f : 0];
+                    Requantizer<AccumType, OutputType> wide = rq;
+                    wide.qmin = static_cast<OutputType>(-128);
+                    wide.qmax = static_cast<OutputType>(127);
+                    // Value-initialized, as in convForwardSingleChannel.
+                    FastRequantizer<OutputType> fast = FastRequantizer<OutputType>();
+                    if (!fast.init(wide))
+                    {
+                        return false;
+                    }
+                    multipliers[lane] = fast.multiplier;
+                    nudgeHigh[lane] = fast.nudgeHigh;
+                    highShift[lane] = fast.highShift;
+                    qmin[lane] = rq.qmin;
+                    qmax[lane] = rq.qmax;
+                    int32_t sumW = 0;
+                    for (std::size_t kh = 0; kh < KH_; ++kh)
+                    {
+                        for (std::size_t kw = 0; kw < KW_; ++kw)
+                        {
+                            const int8_t w = weights[f * windowLength + kh * KW_ + kw];
+                            sumW += static_cast<int32_t>(w);
+                            const uint32_t half = static_cast<uint16_t>(static_cast<int16_t>(w));
+                            int32_t& word = words[kh * Pairs + kw / 2][lane];
+                            word = static_cast<int32_t>(static_cast<uint32_t>(word) | ((kw % 2 != 0) ? (half << 16) : half));
+                        }
+                    }
+                    const int32_t b = (biases != nullptr) ? biases[f] : 0;
+                    bias[lane] = static_cast<int32_t>(b - static_cast<int32_t>(zeroPoint) * sumW);
+                }
+                rq8[g].init(multipliers, nudgeHigh, highShift, qmin, qmax);
+                bias8[g] = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(bias));
+                for (std::size_t v = 0; v < Vectors; ++v)
+                {
+                    w8[g * Vectors + v] = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(words[v]));
+                }
+            }
+
+            Rows source;
+            int32_t pairs[KH_ * Rows::Stride];
+            for (std::size_t oh = 0; oh < OutputHeight; ++oh)
+            {
+                simd::avx2::int8Pairs(source.rows(input, zeroPoint, oh), KH_ * Rows::Stride, pairs);
+                OutputType* const rowOut = output + oh * OutputWidth * NumFilters_;
+                for (std::size_t g = 0; g < Groups; ++g)
+                {
+                    const std::size_t lanes = (NumFilters_ - g * 8 < 8) ? (NumFilters_ - g * 8) : 8;
+                    simd::avx2::singleChannelConvRow8<KH_, KW_, StrideW_, Rows::Stride, OutputWidth>(
+                        pairs, w8 + g * Vectors, bias8[g], rq8[g], rowOut + g * 8, NumFilters_, lanes);
+                }
+            }
+            return true;
+        }
+#endif
+
         // Which convolutions take convForwardSingleChannel: int8 with one
         // input channel, windows of up to 16 taps, on the backends that
         // enable it (simd::kSingleChannelConvBlocks). On the 40-tap window
@@ -643,8 +750,8 @@ namespace tinymind {
         struct ConvSingleChannelPath
         {
             static constexpr bool value =
-                std::is_same<InputType, int8_t>::value && std::is_same<WeightType, int8_t>::value &&
-                std::is_same<AccumType, int32_t>::value && std::is_same<OutputType, int8_t>::value &&
+                tinymind::is_same<InputType, int8_t>::value && tinymind::is_same<WeightType, int8_t>::value &&
+                tinymind::is_same<AccumType, int32_t>::value && tinymind::is_same<OutputType, int8_t>::value &&
                 (InChannels_ == 1) && (WindowLength_ <= 16) && simd::kSingleChannelConvBlocks;
         };
 
@@ -664,6 +771,15 @@ namespace tinymind {
                                           InputType zeroPoint,
                                           const Requantizer<AccumType, OutputType>* rqs, ConvPathTag<true>)
         {
+#if TINYMIND_ENABLE_SIMD_AVX2
+            if (convForwardSingleChannelAvx2<AccumType, OutputType, H_, W_, KH_, KW_,
+                                             StrideH_, StrideW_, NumFilters_, OutputHeight, OutputWidth,
+                                             PadTop_, PadBottom_, PadLeft_, PadRight_, PerChannel>(
+                    input, output, weights, biases, zeroPoint, rqs))
+            {
+                return;
+            }
+#endif
             convForwardSingleChannel<AccumType, OutputType, H_, W_, KH_, KW_,
                                      StrideH_, StrideW_, NumFilters_, OutputHeight, OutputWidth,
                                      PadTop_, PadBottom_, PadLeft_, PadRight_, PerChannel>(

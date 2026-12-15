@@ -8,7 +8,7 @@ check :
 	cd unit_test/qlearn && make clean && make && make run && cd -
 	cd unit_test/lookuptable && make clean && make && make run && cd -
 	cd unit_test/exhaustive && make clean && make && make run && cd -
-	cd unit_test/embedded && make clean && make && make run && make simd_prereq_regressions && make qtree_static_regressions && cd -
+	cd unit_test/embedded && make clean && make && make run && make simd_prereq_regressions && make qtree_static_regressions && make freestanding_headers && cd -
 	cd unit_test/quantization && make clean && make && make run && cd -
 	cd unit_test/dual && make clean && make && make run && cd -
 	cd unit_test/pinn && make clean && make && make run && cd -

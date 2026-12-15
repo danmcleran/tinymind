@@ -4553,6 +4553,30 @@ namespace
         }
     }
 
+    // Requantizers that all have the fast form (FastRequantizer::init
+    // accepts each once its clamp spans the int8 range), with multipliers
+    // from 0 to INT32_MAX, shifts from 2 to 31, the largest zero points
+    // that fold, and some fused-activation clamps. With fallback, the
+    // first has a shift of 1 instead, which has no fast form.
+    template<std::size_t F>
+    void variedFastRequantizers(tinymind::Requantizer<int32_t, int8_t>* rqs, bool fallback)
+    {
+        const int32_t multipliers[] = {0x7FFFFFFF, 1 << 30, 0, 1, 1234567891, 0x40000001, 987654321, 1 << 29};
+        for (std::size_t f = 0; f < F; ++f)
+        {
+            rqs[f].multiplier = multipliers[f % 8] ^ static_cast<int32_t>((f / 8) * 977);
+            rqs[f].shift = 2 + static_cast<int32_t>((f * 7) % 30);
+            rqs[f].zero_point = (rqs[f].shift <= 23) ? static_cast<int8_t>(static_cast<int>((f * 83) % 256) - 128)
+                                                     : static_cast<int8_t>(0);
+            rqs[f].qmin = (f % 4 == 1) ? static_cast<int8_t>(-20) : static_cast<int8_t>(-128);
+            rqs[f].qmax = (f % 4 == 3) ? static_cast<int8_t>(90) : static_cast<int8_t>(127);
+        }
+        if (fallback)
+        {
+            rqs[0].shift = 1;
+        }
+    }
+
     template<std::size_t H, std::size_t W, std::size_t C, std::size_t KH, std::size_t KW,
              std::size_t SH, std::size_t SW, std::size_t F,
              std::size_t PT, std::size_t PB, std::size_t PL, std::size_t PR>
@@ -4638,14 +4662,16 @@ namespace
 // Requantizer::apply. Shapes cover output widths that leave no, one, two and
 // three outputs after the last block, stride 2 and 3, padding on every side,
 // kernel rows that lie wholly in the padding, the MLPerf KWS stem's 10x4
-// kernel, a 1x1 kernel, and an unpadded stride-2 layer; zero points span the int8 range, and the
-// per-filter requantizers alternate between the fast and the full form.
+// kernel, a 1x1 kernel, and an unpadded stride-2 layer; zero points span the int8 range. The
+// per-filter requantizers alternate between the fast and the full form, or all
+// have the fast form over a wide spread of multipliers, shifts and clamps, or
+// all but one do.
 namespace
 {
     template<std::size_t H, std::size_t W, std::size_t KH, std::size_t KW,
              std::size_t SH, std::size_t SW, std::size_t F,
              std::size_t PT, std::size_t PB, std::size_t PL, std::size_t PR>
-    void checkSingleChannelConv(int8_t zp)
+    void checkSingleChannelConv(int8_t zp, int requantizers)
     {
         typedef tinymind::QConv2DPerChannel<int8_t, int8_t, int32_t, int8_t, H, W, 1, KH, KW, SH, SW, F,
                                             PT, PB, PL, PR> PerChannel;
@@ -4661,7 +4687,14 @@ namespace
         for (int8_t& v : input) { v = padTestByte(); }
         for (int8_t& v : weights) { v = padTestByte(); }
         for (std::size_t f = 0; f < F; ++f) { biases[f] = static_cast<int32_t>(f) * 1201 - 2900; }
-        padTestRequantizers<F>(rqs);
+        if (requantizers == 0)
+        {
+            padTestRequantizers<F>(rqs);
+        }
+        else
+        {
+            variedFastRequantizers<F>(rqs, requantizers == 2);
+        }
 
         for (int perTensor = 0; perTensor < 2; ++perTensor)
         {
@@ -4712,9 +4745,12 @@ namespace
     void checkSingleChannelConvZeroPoints()
     {
         const int8_t zeroPoints[] = {-128, -9, 0, 127};
-        for (int8_t zp : zeroPoints)
+        for (int requantizers = 0; requantizers < 3; ++requantizers)
         {
-            checkSingleChannelConv<H, W, KH, KW, SH, SW, F, PT, PB, PL, PR>(zp);
+            for (int8_t zp : zeroPoints)
+            {
+                checkSingleChannelConv<H, W, KH, KW, SH, SW, F, PT, PB, PL, PR>(zp, requantizers);
+            }
         }
     }
 } // namespace
@@ -4729,6 +4765,13 @@ BOOST_AUTO_TEST_CASE(qconv2d_single_channel_matches_reference)
     checkSingleChannelConvZeroPoints<6, 8, 2, 3, 3, 3, 1, 1, 1, 1, 1>();     // 3 wide, stride 3: no whole block
     checkSingleChannelConvZeroPoints<3, 8, 1, 1, 1, 1, 4, 0, 0, 0, 0>();     // 1x1 kernel, 8 wide
     checkSingleChannelConvZeroPoints<11, 13, 3, 3, 2, 2, 5, 0, 0, 0, 0>();   // unpadded, stride 2: 6 wide
+    // Filter counts around the AVX2 path's eight lanes per vector, and
+    // kernels whose rows hold an odd number of taps, one tap, or sixteen.
+    checkSingleChannelConvZeroPoints<20, 20, 3, 3, 1, 1, 16, 0, 0, 0, 0>();  // two whole groups of eight
+    checkSingleChannelConvZeroPoints<10, 9, 3, 3, 2, 2, 11, 1, 1, 1, 1>();   // a whole group and three filters
+    checkSingleChannelConvZeroPoints<8, 12, 3, 5, 1, 1, 9, 1, 1, 2, 2>();    // five taps a row
+    checkSingleChannelConvZeroPoints<6, 7, 4, 1, 1, 1, 8, 0, 2, 0, 0>();     // one tap a row
+    checkSingleChannelConvZeroPoints<4, 40, 1, 16, 1, 2, 9, 0, 0, 3, 3>();   // sixteen taps in one row
 }
 
 BOOST_AUTO_TEST_CASE(qconv2d_folded_padding_matches_qpad2d)

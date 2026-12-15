@@ -5,8 +5,12 @@ name: Packaging
 # runs the shared self-test (packaging/selftest): the generated streaming
 # model of examples/tflite_streaming_int8 must reproduce every output TFLite
 # Micro computed. Where the target can run (the host, QEMU), the job runs it
-# and requires the self-test's PASS line. None of these jobs is a required
-# check; `make check` stays the main gate.
+# and requires the self-test's PASS line. "Packaging: Zephyr" is a required
+# check: Zephyr's minimal C++ library is the strictest standard library any
+# package builds against, and #389 broke it while every other job passed.
+# Branch protection names it, so renaming the job blocks every merge until the
+# rule is updated. The other jobs are advisory; `make check` stays the main
+# gate.
 
 on:
   push:

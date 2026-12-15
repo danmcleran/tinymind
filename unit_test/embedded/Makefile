@@ -130,6 +130,33 @@ simd_disabled:
 		-DTINYMIND_ENABLE_SIMD_AVX_VNNI=0 -DTINYMIND_ENABLE_SIMD_AVX512F=0 \
 		-DTINYMIND_ENABLE_SIMD_AVX512_VNNI=0 -DTINYMIND_ENABLE_SIMD_RVV=0 -DTINYMIND_ENABLE_OPENMP=0
 
+# Freestanding header regression. With TINYMIND_ENABLE_STD=0 no header may
+# include a C++ standard header beyond <cstddef>, <cstdint> and placement
+# <new>, the three that Zephyr's minimal C++ library ships. The corners above
+# cannot catch a leak, because the host compiler has every standard header:
+# #389 added <type_traits> to qconv2d.hpp, every corner still built, and only
+# the Zephyr packaging job failed. This lists the standard headers each STD=0
+# corner, and the self-test that the Zephyr, PlatformIO and Arduino packages
+# build, pulls in, and fails on any other.
+FREESTANDING_STD_ALLOWED = cstddef|cstdint|new
+SELFTEST_HDR = ../../packaging/selftest/tinymind_selftest.hpp
+
+.PHONY: freestanding_headers
+freestanding_headers:
+	@check() { name=$$1; shift; \
+	  deps=$$($(CC) -M "$$@" $(INCLUDES)) || { echo "FREESTANDING HEADER GATE FAIL ($$name): preprocessing failed"; exit 1; }; \
+	  std=$$(printf '%s\n' $$deps | grep -E '/c\+\+/[^/]+/[a-z][a-z_]*$$' | sed 's#.*/##' | sort -u); \
+	  [ -n "$$std" ] || { echo "FREESTANDING HEADER GATE FAIL ($$name): found no standard headers, so the path filter is broken"; exit 1; }; \
+	  bad=$$(printf '%s\n' $$std | grep -vxE '$(FREESTANDING_STD_ALLOWED)' | tr '\n' ' '); \
+	  [ -z "$$bad" ] || { echo "FREESTANDING HEADER GATE FAIL ($$name): includes $$bad with TINYMIND_ENABLE_STD=0"; exit 1; }; \
+	  echo "freestanding headers ($$name): $$(echo $$std)"; }; \
+	check freestanding $(SOURCES) && \
+	check no_stdlib $(SOURCES) -DTINYMIND_ENABLE_FLOAT=1 && \
+	check quant_freestanding $(SOURCES) -DTINYMIND_ENABLE_QUANTIZATION=1 && \
+	check fp16_freestanding $(SOURCES) -DTINYMIND_ENABLE_FLOAT=1 -DTINYMIND_ENABLE_FP16=1 -DTINYMIND_ENABLE_QUANTIZATION=1 && \
+	check int16_accum_freestanding $(SOURCES) -DTINYMIND_ENABLE_QUANTIZATION=1 -DTINYMIND_ENABLE_INT16_ACCUM=1 && \
+	check selftest -x c++ $(SELFTEST_HDR) -DTINYMIND_ENABLE_QUANTIZATION=1 -DTINYMIND_USE_TANH_8_8=1
+
 # Phase 14 compile-failure regression. Locks the invariant that dependent
 # SIMD gates without their prerequisite fail at compile time with a
 # readable static_assert message. The plan calls these out explicitly:

@@ -343,7 +343,10 @@ jobs:
     # HARD GATE. tinymind targets no-heap MCUs; the library must never reference
     # the dynamic allocator. Compiles the freestanding + quant corners and
     # asserts no malloc / operator new symbols. A std::vector / new sneaking into
-    # an embedded header re-triggers this.
+    # an embedded header re-triggers this. It also checks that the STD=0 corners
+    # and the packaging self-test include no C++ standard header beyond
+    # <cstddef>, <cstdint> and <new>, which is all Zephyr's minimal C++ library
+    # has (#389's <type_traits> broke only the Zephyr packaging job).
     name: Heap-free guarantee
     runs-on: ubuntu-latest
     needs: changes
@@ -353,6 +356,9 @@ jobs:
       - name: Assert no dynamic-allocation symbols
         if: needs.changes.outputs.code == 'true'
         run: make -C unit_test/embedded heapfree
+      - name: Assert no hosted C++ headers in freestanding builds
+        if: needs.changes.outputs.code == 'true'
+        run: make -C unit_test/embedded freestanding_headers
 
   warnings-strict:
     name: Conversion warnings (advisory)

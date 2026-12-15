@@ -23,4 +23,4 @@ checks run are in `packaging/README.md`.
 - Every consumer runs `selftest/tinymind_selftest.hpp` and the job requires its
   PASS line where the target runs. A change to the self-test, or a new
   package, must be shown to fail on a planted defect before it is trusted.
-- The jobs are not required checks; `make check` is still the gate.
+- "Packaging: Zephyr" is a required check (branch protection names it, so do not rename the job): Zephyr's minimal C++ library has only `<cstddef>`, `<cstdint>` and `<new>`, and #389's `<type_traits>` broke it while every other job passed. The other jobs are advisory; `make check` is still the gate, and its `freestanding_headers` check catches the same leak locally.

@@ -187,37 +187,42 @@ as `tflm-libs` builds the Cortex-M libraries. It builds the libraries on first u
 compiled for baseline x86-64 like tinymind's scalar build. TFLM must reproduce tinymind's output hashes or
 `make` fails: the two are bit-exact on x86 too.
 
-Committed run: i7-11850H, g++ 13.3, tinymind at #389 (TFLM rows from the earlier run at `a3d03bb`), ns per inference:
+Committed run: i7-11850H, g++ 13.3, tinymind at #390 (TFLM rows from the earlier run at `a3d03bb`), ns per inference:
 
 | Build | MLP -O2 | MLP -O3 | KWS -O2 | KWS -O3 |
 |---|---:|---:|---:|---:|
-| tinymind scalar | 392 | 347 | 14,434 | **12,553** |
-| tinymind AVX2 | 338 | 307 | 14,352 | 13,479 |
-| tinymind AVX-512F | 311 | 328 | 14,663 | 14,447 |
-| tinymind AVX-512 VNNI | **191** | 227 | 14,638 | 14,405 |
+| tinymind scalar | 395 | 350 | 14,555 | 12,699 |
+| tinymind AVX2 | 344 | 309 | **5,462** | **3,949** |
+| tinymind AVX-512F | 313 | 331 | 5,612 | 3,964 |
+| tinymind AVX-512 VNNI | **192** | 228 | 5,598 | 3,957 |
 | TFLM CMSIS-NN (portable C) | 996 | 870 | 31,792 | 30,285 |
 | TFLM reference | 1,498 | 1,094 | 93,563 | 89,990 |
 
-* **tinymind's scalar build takes 2.4 times fewer ns than TFLM with CMSIS-NN on the KWS CNN at -O3,** and
-  7.2 times fewer than TFLM's reference kernels; AVX2 takes 7.4% more ns than scalar there. On the MLP the
-  scalar build is 2.5 times faster than CMSIS-NN at -O3 and AVX-512 VNNI 5.2 times at -O2. The MLP is under
-  0.4 µs of work for tinymind, so TFLM's fixed cost per `Invoke()` may be a large part of its time there;
-  this harness does not separate it.
+* **tinymind's AVX2 build takes 7.7 times fewer ns than TFLM with CMSIS-NN on the KWS CNN at -O3,** and
+  22.8 times fewer than TFLM's reference kernels; the scalar build takes 2.4 and 7.1 times fewer. TFLM
+  has no x86 vector kernels, so the vector rows compare against portable C. On the MLP the scalar build
+  is 2.5 times faster than CMSIS-NN at -O3 and AVX-512 VNNI 5.2 times at -O2. The MLP is under 0.4 µs of
+  work for tinymind, so TFLM's fixed cost per `Invoke()` may be a large part of its time there; this
+  harness does not separate it.
 
-* **The MLP gains from wide vectors; KWS barely does.** The MLP's dot products are 16–64 elements, so
-  AVX-512 VNNI is 2.1× scalar at -O2. Since #388 the scalar MLP sums four weight rows per input read, as on
-  the Cortex-M boards; on this host that made it about 5% faster at -O3 and 5% slower at -O2 (repeated runs). KWS is about 70% stem conv, whose dot products are 9 elements long
-  (one 3×3 window, one input channel). Below 16 elements every x86 backend routes to the scalar code, so
-  KWS speed is set by scalar code and every backend is within 15% of scalar. At -O3 the scalar build is
-  the fastest, because the single-channel stem kernel of #389 (stem 10.6k → 9.0k ns at -O3, about the
-  same at -O2) runs only in builds with no SIMD backend or with the Arm DSP backend alone; the x86 vector
-  builds keep the window gather for the stem.
+* **Both models gain from wide vectors.** The MLP's dot products are 16–64 elements, so AVX-512 VNNI is
+  2.1× scalar at -O2. Since #388 the scalar MLP sums four weight rows per input read, as on the Cortex-M
+  boards; on this host that made it about 5% faster at -O3 and 5% slower at -O2 (repeated runs). KWS is
+  about 70% stem conv in the scalar build, whose dot products are 9 elements long (one 3×3 window, one
+  input channel), too short for any x86 backend's dot product. Since #390 the AVX2 build computes the stem
+  eight filters per vector instead: each output pixel is one vector of eight int32 sums, built two taps at
+  a time from input pairs widened once per row, and requantized eight lanes at once. The stem dropped
+  from 10,540 to 1,130 ns at -O3 (10,086 to 1,221 at -O2), and the whole CNN is now 3.2 times faster
+  than scalar at -O3 and 2.7 times at -O2. The stem is 29% of the AVX2 CNN; depthwise and pointwise,
+  about 1.3k ns each, are most of the rest. The AVX-512 builds also enable AVX2 and take the same path,
+  so the three vector builds are within 0.4% of each other on KWS at -O3. The scalar build keeps the
+  four-outputs-per-pass stem of #389 (8.8k ns at -O3).
 * **AVX-512 needs `-mavx512vl`.** Without it GCC cannot use EVEX-encoded 256- and 128-bit instructions
   for loop tails, and the VNNI MLP is about 16% slower. The Makefile passes it.
 * **Expect about ±5% from code layout.** Repeat runs of one binary agree within 1%, but the same library
   code built into a different harness binary moved KWS by about 5%. Treat differences smaller than that as
   noise.
-* **Scalar max-pool at -O2 is 4.8× slower than at -O3** (373 vs 78 ns): GCC does not vectorize it at -O2
+* **Scalar max-pool at -O2 is 4.9× slower than at -O3** (380 vs 78 ns): GCC does not vectorize it at -O2
   with baseline x86-64 flags, but does once `-mavx2` is on. It is about 2% of KWS.
 
 ## Cortex-M0+: NUCLEO-L031K6
