@@ -58,11 +58,14 @@
  * more than one place, where a compiler would otherwise keep it out of line
  * and pass its results through memory (see convSingleChannelBlock in
  * qconv2d.hpp, whose four accumulators Clang otherwise returned through the
- * stack).
+ * stack). An unoptimized GCC or Clang build (-O0, as the coverage and MSan
+ * builds are) keeps it an ordinary inline function: forced inlining gains
+ * nothing there, and gcov does not count the lines of a body that was
+ * force-inlined at -O0, so the coverage gate reported them unexecuted.
  */
 #if defined(_MSC_VER)
 #define TINYMIND_ALWAYS_INLINE __forceinline
-#elif defined(__GNUC__) || defined(__clang__)
+#elif (defined(__GNUC__) || defined(__clang__)) && defined(__OPTIMIZE__)
 #define TINYMIND_ALWAYS_INLINE inline __attribute__((always_inline))
 #else
 #define TINYMIND_ALWAYS_INLINE inline

@@ -436,29 +436,14 @@ namespace tinymind {
             }
         }
 
-        // One output of the same, for the outputs after the last block.
-        template<typename AccumType, std::size_t KH_, std::size_t KW_, std::size_t StrideW_,
-                 std::size_t RowStride>
-        TINYMIND_ALWAYS_INLINE AccumType convSingleChannelOne(const int8_t* rows, const int8_t* w, AccumType bias,
-                                              std::size_t ow)
-        {
-            AccumType acc = bias;
-            for (std::size_t kh = 0; kh < KH_; ++kh)
-            {
-                const int8_t* const r = rows + kh * RowStride + ow * StrideW_;
-                for (std::size_t kw = 0; kw < KW_; ++kw)
-                {
-                    acc += static_cast<AccumType>(w[kh * KW_ + kw]) * static_cast<AccumType>(r[kw]);
-                }
-            }
-            return acc;
-        }
-
         // One output row of one filter, in blocks of four outputs. The
         // output loop is written out twice, once with the filter's
         // FastRequantizer form and once with the Requantizer itself, in one
         // function so that a model whose filters all take one form leaves no
-        // instantiated function unexecuted (as convTileFilterSweep does).
+        // instantiated function unexecuted (as convTileFilterSweep does). The
+        // outputs after the last block are summed in place rather than by a
+        // helper: a helper would be instantiated for every layer and never
+        // called by one whose width is a multiple of four.
         // The requantizers are copied into locals: the int8 output stores
         // may alias the caller's, and Clang then reloaded their fields for
         // every output (this stem took 169,687 cycles on the Cortex-M4
@@ -488,8 +473,16 @@ namespace tinymind {
                 }
                 for (std::size_t ow = Blocked; ow < OutputWidth; ++ow)
                 {
-                    out[ow * NumFilters_] =
-                        rq.apply(convSingleChannelOne<AccumType, KH_, KW_, StrideW_, RowStride>(rows, w, bias, ow));
+                    AccumType acc = bias;
+                    for (std::size_t kh = 0; kh < KH_; ++kh)
+                    {
+                        const int8_t* const r = rows + kh * RowStride + ow * StrideW_;
+                        for (std::size_t kw = 0; kw < KW_; ++kw)
+                        {
+                            acc += static_cast<AccumType>(w[kh * KW_ + kw]) * static_cast<AccumType>(r[kw]);
+                        }
+                    }
+                    out[ow * NumFilters_] = rq.apply(acc);
                 }
             }
             else
@@ -509,8 +502,16 @@ namespace tinymind {
                 }
                 for (std::size_t ow = Blocked; ow < OutputWidth; ++ow)
                 {
-                    out[ow * NumFilters_] =
-                        rq.apply(convSingleChannelOne<AccumType, KH_, KW_, StrideW_, RowStride>(rows, w, bias, ow));
+                    AccumType acc = bias;
+                    for (std::size_t kh = 0; kh < KH_; ++kh)
+                    {
+                        const int8_t* const r = rows + kh * RowStride + ow * StrideW_;
+                        for (std::size_t kw = 0; kw < KW_; ++kw)
+                        {
+                            acc += static_cast<AccumType>(w[kh * KW_ + kw]) * static_cast<AccumType>(r[kw]);
+                        }
+                    }
+                    out[ow * NumFilters_] = rq.apply(acc);
                 }
             }
         }
