@@ -632,9 +632,11 @@ namespace tinymind { namespace simd {
      * once per kernel row for the whole block, and the filter's weights stay
      * in registers across it. Not on Thumb-1, where it made the KWS-shaped
      * model's 3x3 stem 8% slower on the Cortex-M0+ (eight low registers).
-     * The vector backends keep their patch dot products.
+     * With the AVX2 backend (every x86 build that has it) the layer runs
+     * eight filters per vector instead (convForwardSingleChannelAvx2). The
+     * other vector backends keep their patch dot products.
      */
-#if (defined(TINYMIND_SIMD_SCALAR_ONLY) || \
+#if (defined(TINYMIND_SIMD_SCALAR_ONLY) || TINYMIND_ENABLE_SIMD_AVX2 || \
      (TINYMIND_ENABLE_SIMD_ARM_DSP && !TINYMIND_ENABLE_SIMD_HELIUM_MVE_I && \
       !defined(TINYMIND_SIMD_X86_VECTOR_DOT) && !TINYMIND_ENABLE_SIMD_NEON && \
       !TINYMIND_ENABLE_SIMD_NEON_DOTPROD && !TINYMIND_ENABLE_SIMD_SVE)) && \
