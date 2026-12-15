@@ -18,14 +18,14 @@ image=tm_person
 # begin bench
 name=tinymind_int8/person
 setup_rc=0
-setup_cycles=22
-infer_min=34027104
-infer_med=34027104
-infer_max=34027105
+setup_cycles=24
+infer_min=33777462
+infer_med=33777462
+infer_max=33777462
 n_test=4
 hash=0x9602DBF1
 hash_match=1
-stack_bytes=1288
+stack_bytes=1104
 static_ram=64648
 arena_used=55296
 # end bench
@@ -34,14 +34,14 @@ image=tm_person_dsp
 # begin bench
 name=tinymind_int8+dsp/person
 setup_rc=0
-setup_cycles=24
-infer_min=23718533
-infer_med=23718533
-infer_max=23718533
+setup_cycles=22
+infer_min=23781766
+infer_med=23781766
+infer_max=23781767
 n_test=4
 hash=0x9602DBF1
 hash_match=1
-stack_bytes=1276
+stack_bytes=1112
 static_ram=64648
 arena_used=55296
 # end bench
@@ -50,14 +50,14 @@ image=tm_person_all
 # begin bench
 name=tinymind_int8/person_all
 setup_rc=0
-setup_cycles=22
-infer_min=34075314
-infer_med=34075314
-infer_max=34075315
+setup_cycles=24
+infer_min=33823186
+infer_med=33823186
+infer_max=33823186
 n_test=4
 hash=0x9602DBF1
 hash_match=1
-stack_bytes=1296
+stack_bytes=1112
 static_ram=55432
 arena_used=46080
 # end bench
@@ -66,14 +66,14 @@ image=tm_person_all_dsp
 # begin bench
 name=tinymind_int8+dsp/person_all
 setup_rc=0
-setup_cycles=24
-infer_min=23762390
-infer_med=23762390
-infer_max=23762390
+setup_cycles=22
+infer_min=23723191
+infer_med=23723191
+infer_max=23723192
 n_test=4
 hash=0x9602DBF1
 hash_match=1
-stack_bytes=1276
+stack_bytes=1112
 static_ram=55432
 arena_used=46080
 # end bench
@@ -83,13 +83,13 @@ image=tm_person_rows
 name=tinymind_int8/person_rows
 setup_rc=0
 setup_cycles=21
-infer_min=34330053
-infer_med=34330053
-infer_max=34330053
+infer_min=34121416
+infer_med=34121416
+infer_max=34121416
 n_test=4
 hash=0x9602DBF1
 hash_match=1
-stack_bytes=1324
+stack_bytes=1152
 static_ram=27016
 arena_used=17664
 # end bench
@@ -99,13 +99,13 @@ image=tm_person_rows_dsp
 name=tinymind_int8+dsp/person_rows
 setup_rc=0
 setup_cycles=21
-infer_min=24941666
-infer_med=24941666
-infer_max=24941666
+infer_min=24957559
+infer_med=24957559
+infer_max=24957559
 n_test=4
 hash=0x9602DBF1
 hash_match=1
-stack_bytes=1244
+stack_bytes=1080
 static_ram=27016
 arena_used=17664
 # end bench
@@ -146,63 +146,63 @@ image=tm_person_dsp_prof
 # begin bench
 name=tinymind_int8+dsp/person
 setup_rc=0
-setup_cycles=21
-infer_min=23047364
-infer_med=23047364
-infer_max=23047364
+setup_cycles=18
+infer_min=23210202
+infer_med=23210202
+infer_max=23210202
 n_test=4
 hash=0x9602DBF1
 hash_match=1
-stack_bytes=1132
+stack_bytes=968
 static_ram=64648
 arena_used=55296
-layer.0.dwconv0=989069
-layer.1.dwconv1=1220475
-layer.2.conv2=1070939
-layer.3.dwconv3=723914
-layer.4.conv4=962366
-layer.5.dwconv5=1184897
-layer.6.conv6=1514786
-layer.7.dwconv7=410821
-layer.8.conv8=762384
-layer.9.dwconv9=663084
-layer.10.conv10=1357229
-layer.11.dwconv11=261624
-layer.12.conv12=688187
-layer.13.dwconv13=416863
-layer.14.conv14=1314249
-layer.15.dwconv15=416844
-layer.16.conv16=1314250
-layer.17.dwconv17=416847
-layer.18.conv18=1314250
-layer.19.dwconv19=416844
-layer.20.conv20=1314252
-layer.21.dwconv21=416851
-layer.22.conv22=1314249
-layer.23.dwconv23=194238
-layer.24.conv24=732488
-layer.25.dwconv25=308803
-layer.26.conv26=1336660
-layer.27.avgpool27=9493
-layer.28.conv28=1663
-layer.29.softmax30=1082
+layer.0.dwconv0=1050930
+layer.1.dwconv1=1220448
+layer.2.conv2=1070936
+layer.3.dwconv3=723919
+layer.4.conv4=962362
+layer.5.dwconv5=1184747
+layer.6.conv6=1514828
+layer.7.dwconv7=410822
+layer.8.conv8=762466
+layer.9.dwconv9=663033
+layer.10.conv10=1411783
+layer.11.dwconv11=261628
+layer.12.conv12=714248
+layer.13.dwconv13=416865
+layer.14.conv14=1317775
+layer.15.dwconv15=416830
+layer.16.conv16=1317755
+layer.17.dwconv17=416851
+layer.18.conv18=1317758
+layer.19.dwconv19=416830
+layer.20.conv20=1317757
+layer.21.dwconv21=416848
+layer.22.conv22=1317757
+layer.23.dwconv23=194244
+layer.24.conv24=734038
+layer.25.dwconv25=308804
+layer.26.conv26=1338204
+layer.27.avgpool27=9502
+layer.28.conv28=1660
+layer.29.softmax30=1092
 # end bench
 level=O2
 image=tm_person_rows_dsp_prof
 # begin bench
 name=tinymind_int8+dsp/person_rows
 setup_rc=0
-setup_cycles=19
-infer_min=24999540
-infer_med=24999540
-infer_max=24999541
+setup_cycles=21
+infer_min=25026018
+infer_med=25026018
+infer_max=25026018
 n_test=4
 hash=0x9602DBF1
 hash_match=1
-stack_bytes=1260
+stack_bytes=1096
 static_ram=27016
 arena_used=17664
-layer.0.dwconv0=13026193
+layer.0.dwconv0=13051098
 layer.1.dwconv1=11
 layer.2.conv2=11
 layer.3.dwconv3=11
@@ -214,24 +214,24 @@ layer.8.conv8=11
 layer.9.dwconv9=11
 layer.10.conv10=11
 layer.11.dwconv11=11
-layer.12.conv12=713935
-layer.13.dwconv13=416858
-layer.14.conv14=1317694
-layer.15.dwconv15=416806
-layer.16.conv16=1317603
-layer.17.dwconv17=416805
-layer.18.conv18=1317664
-layer.19.dwconv19=416805
-layer.20.conv20=1317608
-layer.21.dwconv21=416801
-layer.22.conv22=1317661
-layer.23.dwconv23=194236
-layer.24.conv24=734030
-layer.25.dwconv25=308801
-layer.26.conv26=1337954
-layer.27.avgpool27=9500
-layer.28.conv28=1660
-layer.29.softmax30=1119
+layer.12.conv12=714057
+layer.13.dwconv13=416864
+layer.14.conv14=1317834
+layer.15.dwconv15=416834
+layer.16.conv16=1317755
+layer.17.dwconv17=416844
+layer.18.conv18=1317815
+layer.19.dwconv19=416832
+layer.20.conv20=1317758
+layer.21.dwconv21=416828
+layer.22.conv22=1317815
+layer.23.dwconv23=194238
+layer.24.conv24=734031
+layer.25.dwconv25=308811
+layer.26.conv26=1338713
+layer.27.avgpool27=9496
+layer.28.conv28=1666
+layer.29.softmax30=1116
 # end bench
 level=O2
 image=tflm_cmsis_person_int8_prof
@@ -281,11 +281,11 @@ layer.29.RESHAPE=463
 layer.30.SOFTMAX=1728
 # end bench
 size image=baseline flash=2268 ram=132
-size image=tm_person flash=330540 ram=64648
-size image=tm_person_dsp flash=326216 ram=64648
-size image=tm_person_all flash=330624 ram=55432
-size image=tm_person_all_dsp flash=326268 ram=55432
-size image=tm_person_rows flash=341052 ram=27016
-size image=tm_person_rows_dsp flash=336352 ram=27016
+size image=tm_person flash=332584 ram=64648
+size image=tm_person_dsp flash=328448 ram=64648
+size image=tm_person_all flash=332668 ram=55432
+size image=tm_person_all_dsp flash=328500 ram=55432
+size image=tm_person_rows flash=342280 ram=27016
+size image=tm_person_rows_dsp flash=337756 ram=27016
 size image=tflm_cmsis_person_int8 flash=411140 ram=82868
 size image=tflm_ref_person_int8 flash=376732 ram=82852

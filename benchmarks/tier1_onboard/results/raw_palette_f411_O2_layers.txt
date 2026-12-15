@@ -1,14 +1,14 @@
 img=palette board=f411 level=O2 dsp=0 toolchain=gcc compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
-size   17164	      0	   3128	  20292	   4f44	build/f411/O2_layers/palette.elf
+size   19040	      0	   3128	  22168	   5698	build/f411/O2_layers/palette.elf
 # begin bench
-work=digits_palette med=305911 min=305911 max=305911 stack=1356 match=1 
-layer=c1_conv med=42239 
-layer=c2_conv med=168949 
-layer=add med=23253 
-layer=maxpool med=2075 
-layer=dw_conv med=16706 
-layer=pw_conv med=18236 
-layer=fc med=34840 
+work=digits_palette med=294058 min=294058 max=294058 stack=1356 match=1 
+layer=c1_conv med=30405 
+layer=c2_conv med=168960 
+layer=add med=23254 
+layer=maxpool med=2072 
+layer=dw_conv med=16710 
+layer=pw_conv med=18216 
+layer=fc med=34805 
 layers_match=1 
 stack_baseline=200 static_ram=3128 
 # end bench

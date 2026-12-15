@@ -625,6 +625,26 @@ namespace tinymind { namespace simd {
 #endif
 
     /**
+     * True when an int8 convolution with one input channel (a stem over a
+     * grey image or a spectrogram) runs filter by filter over blocks of four
+     * neighbouring outputs (convForwardSingleChannel in qconv2d.hpp) instead
+     * of gathering every window into a patch. Each input byte is then loaded
+     * once per kernel row for the whole block, and the filter's weights stay
+     * in registers across it. Not on Thumb-1, where it made the KWS-shaped
+     * model's 3x3 stem 8% slower on the Cortex-M0+ (eight low registers).
+     * The vector backends keep their patch dot products.
+     */
+#if (defined(TINYMIND_SIMD_SCALAR_ONLY) || \
+     (TINYMIND_ENABLE_SIMD_ARM_DSP && !TINYMIND_ENABLE_SIMD_HELIUM_MVE_I && \
+      !defined(TINYMIND_SIMD_X86_VECTOR_DOT) && !TINYMIND_ENABLE_SIMD_NEON && \
+      !TINYMIND_ENABLE_SIMD_NEON_DOTPROD && !TINYMIND_ENABLE_SIMD_SVE)) && \
+    !(defined(__ARM_ARCH_ISA_THUMB) && (__ARM_ARCH_ISA_THUMB == 1))
+    constexpr bool kSingleChannelConvBlocks = true;
+#else
+    constexpr bool kSingleChannelConvBlocks = false;
+#endif
+
+    /**
      * Compile-time advertising of which backend the dispatch resolved
      * to. Useful for benchmark reports and the perf_matrix example.
      */

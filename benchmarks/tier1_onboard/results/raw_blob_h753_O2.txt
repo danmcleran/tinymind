@@ -1,8 +1,8 @@
 img=blob board=h753 level=O2 dsp=0 toolchain=gcc compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
-size   18648	      4	   2572	  21224	   52e8	build/h753/O2/blob.elf
+size   19960	      4	   2572	  22536	   5808	build/h753/O2/blob.elf
 # begin bench
 work=digits_blob_bind med=57483 min=57483 max=57489 stack=0 match=1 
 blob_bytes=4316 params_ram=892 
-work=digits_blob med=160193 min=160181 max=160195 stack=856 match=1 
+work=digits_blob med=153148 min=153130 max=153149 stack=856 match=1 
 stack_baseline=192 static_ram=2576 
 # end bench

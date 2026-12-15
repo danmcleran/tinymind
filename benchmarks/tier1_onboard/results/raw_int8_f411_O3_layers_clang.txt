@@ -1,9 +1,9 @@
 img=int8 board=f411 level=O3 dsp=0 toolchain=clang compiler=Ubuntu clang version 18.1.3 (1ubuntu1)
-size   30040	      0	   3124	  33164	   818c	build/f411/O3_layers-clang/int8.elf
+size   29624	      0	   3124	  32748	   7fec	build/f411/O3_layers-clang/int8.elf
 # begin bench
-work=digits_int8 med=320455 min=320455 max=320456 stack=736 match=1 
-layer=c1_conv med=41351 
-layer=c2_conv med=198225 
+work=digits_int8 med=308847 min=308847 max=308848 stack=736 match=1 
+layer=c1_conv med=29745 
+layer=c2_conv med=198224 
 layer=add med=32729 
 layer=maxpool med=2042 
 layer=dw_conv med=14265 

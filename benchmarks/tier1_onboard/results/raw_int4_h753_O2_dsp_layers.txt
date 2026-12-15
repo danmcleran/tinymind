@@ -1,14 +1,14 @@
-img=int4 board=h753 level=O2 dsp=1 compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
-size   15100	      0	   3128	  18228	   4734	build/h753/O2_dsp_layers/int4.elf
+img=int4 board=h753 level=O2 dsp=1 toolchain=gcc compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
+size   16544	      0	   3128	  19672	   4cd8	build/h753/O2_dsp_layers/int4.elf
 # begin bench
-work=digits_int4 med=120003 min=119992 max=120004 stack=1420 match=1 
-layer=c1_conv med=19009 
-layer=c2_conv med=62810 
-layer=add med=13037 
-layer=maxpool med=1311 
+work=digits_int4 med=118718 min=118703 max=118729 stack=1420 match=1 
+layer=c1_conv med=17944 
+layer=c2_conv med=62596 
+layer=add med=13036 
+layer=maxpool med=1312 
 layer=dw_conv med=10422 
-layer=pw_conv med=9232 
-layer=fc med=4103 
+layer=pw_conv med=9236 
+layer=fc med=4108 
 layers_match=1 
 stack_baseline=200 static_ram=3128 
 # end bench

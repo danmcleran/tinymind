@@ -1,14 +1,14 @@
 img=int4 board=f411 level=O2 dsp=0 toolchain=gcc compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
-size   16032	      0	   3128	  19160	   4ad8	build/f411/O2_layers/int4.elf
+size   17908	      0	   3128	  21036	   522c	build/f411/O2_layers/int4.elf
 # begin bench
-work=digits_int4 med=294762 min=294762 max=294763 stack=1380 match=1 
-layer=c1_conv med=40519 
-layer=c2_conv med=167271 
-layer=add med=23254 
-layer=maxpool med=2072 
-layer=dw_conv med=15461 
-layer=pw_conv med=22751 
-layer=fc med=23829 
+work=digits_int4 med=282875 min=282875 max=282875 stack=1380 match=1 
+layer=c1_conv med=28810 
+layer=c2_conv med=167262 
+layer=add med=23253 
+layer=maxpool med=2075 
+layer=dw_conv med=15452 
+layer=pw_conv med=22580 
+layer=fc med=23823 
 layers_match=1 
 stack_baseline=200 static_ram=3128 
 # end bench
