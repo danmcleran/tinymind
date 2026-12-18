@@ -1,0 +1,12 @@
+img=faults board=l031 level=O2 dsp=0 toolchain=gcc compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
+size   21928	      0	   3132	  25060	   61e4	build/l031/O2/faults.elf
+# begin bench
+work=logmel_256x32 med=137581 min=137472 max=137886 stack=380 match=1 
+work=logmel_256x8 med=129131 min=129036 max=129322 stack=380 match=1 
+work=bands_256x8 med=80585 min=80554 max=80621 stack=412 match=1 
+work=timestats_256 med=84089 min=83377 max=84647 stack=712 match=1 
+work=classify_9x4 med=8505 min=8485 max=8535 stack=268 match=1 
+work=classify_32x4 med=56492 min=56438 max=56513 stack=276 match=1 
+workspace_ram=1028 
+stack_baseline=184 static_ram=3132 
+# end bench

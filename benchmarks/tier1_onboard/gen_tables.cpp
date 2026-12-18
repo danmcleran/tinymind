@@ -32,6 +32,7 @@
 // The MobileNetV3 example's reference: TFLM's outputs for every test digit.
 #include "../../examples/tflite_mobilenet_v3_int8/reference.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -59,6 +60,79 @@ void floats(FILE* f, const char* name, const float* v, size_t n)
         std::fprintf(f, "%s%.9gf", i ? "," : "", static_cast<double>(v[i]));
     }
     std::fprintf(f, "};\n");
+}
+
+// A fault classifier's tables: the int8 map from the spread of the inputs
+// (1/24 of each feature's standard deviation per step, as
+// examples/vibration_faults fits it), and one full-covariance Gaussian per
+// condition fitted to synthetic int8 samples around a mean per condition.
+// The cost of a call does not depend on the values.
+template<size_t F>
+bool fitFaultClassifier(const int32_t (*raw)[F], std::vector<int32_t>& center, std::vector<int32_t>& gain,
+                        std::vector<int16_t>& whitening, std::vector<int32_t>& offset, std::vector<uint8_t>& shift,
+                        std::vector<int32_t>& bias)
+{
+    const size_t triangle = F * (F + 1) / 2;
+    center.assign(F, 0);
+    gain.assign(F, 0);
+    whitening.assign(t1::kFaultClasses * triangle, 0);
+    offset.assign(t1::kFaultClasses * F, 0);
+    shift.assign(t1::kFaultClasses, 0);
+    bias.assign(t1::kFaultClasses, 0);
+    for (size_t f = 0; f < F; ++f)
+    {
+        double sum = 0.0;
+        double sumSquares = 0.0;
+        for (size_t s = 0; s < t1::kFrames; ++s)
+        {
+            sum += raw[s][f];
+            sumSquares += static_cast<double>(raw[s][f]) * raw[s][f];
+        }
+        const double mean = sum / t1::kFrames;
+        const double sd = std::sqrt(std::max(sumSquares / t1::kFrames - mean * mean, 1.0));
+        center[f] = static_cast<int32_t>(std::lround(mean));
+        gain[f] = static_cast<int32_t>(std::lround(65536.0 * 24.0 / sd));
+    }
+    uint32_t state = 12345u;
+    for (size_t c = 0; c < t1::kFaultClasses; ++c)
+    {
+        const size_t n = 300;
+        std::vector<double> mean(F, 0.0);
+        std::vector<double> covariance(F * F, 0.0);
+        std::vector<double> x(F);
+        for (size_t s = 0; s < n; ++s)
+        {
+            for (size_t f = 0; f < F; ++f)
+            {
+                const double centre = static_cast<double>(((c * 37 + f * 11) % 160)) / 2.0 - 40.0;
+                x[f] = centre + static_cast<double>(static_cast<int32_t>(t1::lcg(state) >> 27) - 16);
+            }
+            for (size_t a = 0; a < F; ++a)
+            {
+                mean[a] += x[a] / n;
+                for (size_t b = 0; b < F; ++b)
+                {
+                    covariance[a * F + b] += x[a] * x[b] / n;
+                }
+            }
+        }
+        for (size_t a = 0; a < F; ++a)
+        {
+            for (size_t b = 0; b < F; ++b)
+            {
+                covariance[a * F + b] -= mean[a] * mean[b];
+            }
+        }
+        const double one[1] = {1.0};
+        std::vector<double> workspace(F * (F + 1));
+        if (!tinymind::buildQGaussianAnomaly(1, F, mean.data(), covariance.data(), one, 1.0f, 0, 1.0 / 12.0,
+                                             workspace.data(), &whitening[c * triangle], &offset[c * F], &shift[c],
+                                             &bias[c]))
+        {
+            return false;
+        }
+    }
+    return true;
 }
 
 void doubles(FILE* f, const char* name, const double* v, size_t n)
@@ -283,6 +357,64 @@ int main(int argc, char* argv[])
     uint32_t hf[5];
     t1::hashFeatures(mel, mfcc, km, gauss, full, ws, frame, hf);
 
+    // examples/vibration_faults: 8 log-mel bands and 8 rectangular bands with
+    // mel-spaced edges, both from 5 to 1,600 Hz, without pre-emphasis.
+    std::vector<uint16_t> narrowStart(t1::kMelNarrow);
+    std::vector<uint16_t> narrowLength(t1::kMelNarrow);
+    std::vector<uint16_t> narrowWeights(2 * (t1::kMelN / 2 + 1));
+    const size_t narrowUsed =
+        tinymind::buildQMelFilterbank(t1::kMelN, 3200.0, t1::kMelNarrow, 5.0, 1600.0, narrowStart.data(),
+                                      narrowLength.data(), narrowWeights.data(), narrowWeights.size());
+    narrowWeights.resize(narrowUsed);
+    double edgesHz[t1::kFaultBands + 1];
+    for (size_t j = 0; j <= t1::kFaultBands; ++j)
+    {
+        const double low = tinymind::qmelHzToMel(5.0);
+        const double high = tinymind::qmelHzToMel(1600.0);
+        edgesHz[j] = tinymind::qmelMelToHz(low + (high - low) * static_cast<double>(j) / t1::kFaultBands);
+    }
+    uint16_t edges[t1::kFaultBands + 1];
+    tinymind::buildQBandEdgesFromHz(t1::kMelN, 3200.0, edgesHz, t1::kFaultBands + 1, edges);
+    edges[t1::kFaultBands] = t1::kMelN / 2 + 1;
+    std::vector<uint16_t> faultStart(t1::kFaultBands);
+    std::vector<uint16_t> faultLength(t1::kFaultBands);
+    tinymind::buildQBandsFromEdges(edges, t1::kFaultBands, faultStart.data(), faultLength.data());
+    const t1::Mel melPlain = {window.data(), twCos.data(), twSin.data(), bandStart.data(), bandLength.data(),
+                              weights.data(), 0, -32768};
+    const t1::MelNarrow narrow = {window.data(), twCos.data(), twSin.data(), narrowStart.data(),
+                                  narrowLength.data(), narrowWeights.data(), 0, -32768};
+    const t1::Bands faultBands = {window.data(), twCos.data(), twSin.data(), faultStart.data(), faultLength.data(),
+                                  1, t1::kMelN / 2, -32768};
+    // The classifiers' inputs, to fit their int8 maps to.
+    static int32_t rawBands[t1::kFrames][t1::kBandFeatures];
+    static int32_t rawMel[t1::kFrames][t1::kBands];
+    for (uint32_t s = 0; s < t1::kFrames; ++s)
+    {
+        t1::makeFrame(frame, t1::kMelN, s + 1);
+        int16_t logMel[t1::kBands];
+        t1::runMel(melPlain, frame, logMel, ws);
+        t1::melFeatures(logMel, rawMel[s]);
+        int16_t energy[t1::kFaultBands];
+        tinymind::QSpectralSummary summary;
+        t1::runBands(faultBands, frame, energy, summary, ws);
+        t1::bandFeatures(energy, summary, rawBands[s]);
+    }
+    std::vector<int32_t> cbCenter, cbGain, cbOffset, cbBias, cmCenter, cmGain, cmOffset, cmBias;
+    std::vector<int16_t> cbWhitening, cmWhitening;
+    std::vector<uint8_t> cbShift, cmShift;
+    if (!fitFaultClassifier<t1::kBandFeatures>(rawBands, cbCenter, cbGain, cbWhitening, cbOffset, cbShift, cbBias) ||
+        !fitFaultClassifier<t1::kBands>(rawMel, cmCenter, cmGain, cmWhitening, cmOffset, cmShift, cmBias))
+    {
+        std::fprintf(stderr, "fault classifier: covariance not positive definite\n");
+        return 1;
+    }
+    const t1::BandClassifier bandCls = {cbCenter.data(), cbGain.data(), cbWhitening.data(), cbOffset.data(),
+                                        cbShift.data(), cbBias.data()};
+    const t1::MelClassifier melCls = {cmCenter.data(), cmGain.data(), cmWhitening.data(), cmOffset.data(),
+                                      cmShift.data(), cmBias.data()};
+    uint32_t hFaults[6];
+    t1::hashFaults(melPlain, narrow, faultBands, bandCls, melCls, ws, frame, rawBands, rawMel, hFaults);
+
     // The board's learning sequence: warm up, then REPS learn() calls.
     t1::trainerWarmup(trainer);
     for (uint32_t r = 0; r < 33; ++r)
@@ -390,6 +522,29 @@ int main(int argc, char* argv[])
     array(f, "uint8_t", "kFullShift", fShift.data(), fShift.size());
     array(f, "int32_t", "kFullBias", fBias.data(), fBias.size());
     std::fprintf(f, "#define HASH_FULL_GAUSSIAN 0x%08Xu\n", hf[4]);
+    array(f, "uint16_t", "kNarrowStart", narrowStart.data(), narrowStart.size());
+    array(f, "uint16_t", "kNarrowLength", narrowLength.data(), narrowLength.size());
+    array(f, "uint16_t", "kNarrowWeights", narrowWeights.data(), narrowWeights.size());
+    array(f, "uint16_t", "kFaultBandStart", faultStart.data(), faultStart.size());
+    array(f, "uint16_t", "kFaultBandLength", faultLength.data(), faultLength.size());
+    array(f, "int32_t", "kBandClsCenter", cbCenter.data(), cbCenter.size());
+    array(f, "int32_t", "kBandClsGain", cbGain.data(), cbGain.size());
+    array(f, "int16_t", "kBandClsWhitening", cbWhitening.data(), cbWhitening.size());
+    array(f, "int32_t", "kBandClsOffset", cbOffset.data(), cbOffset.size());
+    array(f, "uint8_t", "kBandClsShift", cbShift.data(), cbShift.size());
+    array(f, "int32_t", "kBandClsBias", cbBias.data(), cbBias.size());
+    array(f, "int32_t", "kMelClsCenter", cmCenter.data(), cmCenter.size());
+    array(f, "int32_t", "kMelClsGain", cmGain.data(), cmGain.size());
+    array(f, "int16_t", "kMelClsWhitening", cmWhitening.data(), cmWhitening.size());
+    array(f, "int32_t", "kMelClsOffset", cmOffset.data(), cmOffset.size());
+    array(f, "uint8_t", "kMelClsShift", cmShift.data(), cmShift.size());
+    array(f, "int32_t", "kMelClsBias", cmBias.data(), cmBias.size());
+    std::fprintf(f, "#define HASH_FAULT_MEL32 0x%08Xu\n#define HASH_FAULT_MEL8 0x%08Xu\n#define HASH_FAULT_BANDS 0x%08Xu\n"
+                    "#define HASH_FAULT_STATS 0x%08Xu\n#define HASH_FAULT_BAND_CLS 0x%08Xu\n"
+                    "#define HASH_FAULT_MEL_CLS 0x%08Xu\n",
+                 hFaults[0], hFaults[1], hFaults[2], hFaults[3], hFaults[4], hFaults[5]);
+    std::printf("faults mel32 %08X mel8 %08X bands %08X stats %08X band classifier %08X mel classifier %08X\n",
+                hFaults[0], hFaults[1], hFaults[2], hFaults[3], hFaults[4], hFaults[5]);
     floats(f, "kDetSmallAnchors", smallAnchors.data(), smallAnchors.size());
     floats(f, "kDetSsdAnchors", ssdAnchors.data(), ssdAnchors.size());
     doubles(f, "kDetHalfSize", halfSize.data(), halfSize.size());

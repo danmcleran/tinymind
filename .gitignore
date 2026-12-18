@@ -68,6 +68,7 @@ examples/tflite_micro_speech_int8/output/
 examples/tflite_fomo_digits_int8/output/
 examples/logmel_vibration/output/
 examples/vibration_anomaly/output/
+examples/vibration_faults/output/
 examples/har_activity/output/
 examples/gas_sensor_drift/output/
 examples/air_quality/output/

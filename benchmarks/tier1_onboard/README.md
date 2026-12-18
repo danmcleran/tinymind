@@ -16,6 +16,10 @@ Cycles per call, measured on three Cortex-M boards, for what #295 to #300 added:
   `QKMeansAnomalyTrainer`), `QDiagGaussianAnomaly<32, 4>`, the full-covariance `QGaussianAnomaly<32, 1>`, and one
   on-device learning step,
   `QKMeansAnomalyTrainer<32, 8>::learn`;
+* the front ends and classifier of [`examples/vibration_faults`](../../examples/vibration_faults)
+  (`IMG=faults`): 256-sample log-mel frames with 32 and 8 bands (no pre-emphasis), `QBandEnergies<256, 8>` with
+  its spectral summary, `QTimeStats<256>`, and the fault classifier (an int8 map, then one full-covariance
+  Gaussian per condition, four conditions) over 9 band features and over 32 log-mel bands;
 * detection post-processing, `QDetectionPostProcess` (`IMG=detect`): a small detector's heads, 8 x 8 cells
   x 3 anchors (192) with 3 classes and a background column, in the fast and the regular form (10
   detections, score threshold 0.5, IoU 0.6), and on the F411 and the H753 SSD MobileNet v1's shape, 1,917 anchors over
@@ -38,7 +42,7 @@ Cycles per call, measured on three Cortex-M boards, for what #295 to #300 added:
   [NUCLEO-H753ZI](#nucleo-h753zi-cortex-m7-400-mhz) below.
 * arm-none-eabi-gcc 13.2.1, `-std=c++14`, at `-O2` and `-O3`. The board support and the ST-LINK selection are
   shared with [`../framework_comparison_f411`](../framework_comparison_f411).
-* One workload group per image (`IMG=int8 | int4 | palette | blob | mnv3 | 16x8 | tta | features | detect | speech`), so that each fits the L031K6's flash (all but `mnv3` and `speech`, which need more than its 32 KB; the L031's `detect` image leaves out SSD MobileNet's shape, and its `tta` image fits at `-O2` only and leaves out `forward()` and `calibrate()`).
+* One workload group per image (`IMG=int8 | int4 | palette | blob | mnv3 | 16x8 | tta | features | faults | detect | speech`), so that each fits the L031K6's flash (all but `mnv3` and `speech`, which need more than its 32 KB; the L031's `detect` image leaves out SSD MobileNet's shape, and its `tta` image fits at `-O2` only and leaves out `forward()` and `calibrate()`).
   On the F411 and the H753 the model images also time each layer on its own (`LAYERS=1`, too big for the L031K6): the
   seven layer objects of the generated model, called in `forward()`'s order, each in its own `noinline`
   function, with the final output checked against `forward()`'s.
@@ -146,6 +150,25 @@ multiply; the log-mel frame took 46,947 cycles on the F411, 185,172 on the L031 
 131,239.
 
 The MFCC and the k-means learning step were rewritten after a comparison with clang, which ran them in about half of GCC's cycles. The learning step squared each 64-bit centroid distance, and GCC emitted a full 64 x 64 multiply per feature where clang proved the difference fits 32 bits; computing it in 32 bits gives one `smlal` with either compiler, and the step went from 5,461 to 2,930 cycles on the F411, 4,129 to 2,058 on the H753 and 30,702 to 25,550 on the L031. GCC does not unroll the MFCC's one-row dot product at -O3, so `QMfcc` now computes two coefficients per pass, sharing each log-mel load: 4,112 to 2,742 cycles on the F411 and 1,854 to 1,184 on the H753. Four rows per pass took GCC's F411 figure to 2,251 but clang's from 2,233 to 3,245, and on the L031 any pairing was slower (two 64-bit accumulators per row spill Thumb-1's eight low registers), so the Cortex-M0+ keeps one row and its code is unchanged. Every output still matches the host bit for bit.
+
+### Sensor features and the fault classifier (`IMG=faults`)
+
+| | F411 -O3 | F411 -O2 | L031 -O3 | L031 -O2 | H753 -O3 | H753 -O2 |
+|---|---:|---:|---:|---:|---:|---:|
+| Log-mel frame, 256 samples, 32 bands, no pre-emphasis | 39,290 | 39,743 | 130,800 (4.09) | 137,581 | 22,568 | 23,211 |
+| Log-mel frame, 256 samples, 8 bands | 36,927 | 38,036 | 122,102 (3.82) | 129,131 | 21,268 | 21,954 |
+| `QBandEnergies<256, 8>` with the spectral summary | 35,077 | 37,152 | 75,872 (2.37) | 80,585 | 20,707 | 22,024 |
+| `QTimeStats<256>` | 24,176 | 24,187 | 83,981 (2.62) | 84,089 | 13,338 | 13,332 |
+| Fault classifier, 9 features x 4 conditions | 2,454 | 3,191 | 6,641 (0.21) | 8,505 | 1,438 | 1,628 |
+| Fault classifier, 32 features x 4 conditions | 29,300 | 21,692 | 49,807 (1.56) | 56,492 | 12,888 | 10,283 |
+
+The three spectral front ends share the FFT, which is most of their work on the Cortex-M4 and M7. On the
+Cortex-M0+ the log-mel filters' weighted sums need 64-bit multiplies, which it computes in software, and the
+rectangular bands, which only add, take 38% fewer cycles than 8 log-mel bands. `QTimeStats` keeps its
+moments exact with 64-bit products and a 128-bit sum of fourth powers, which costs the Cortex-M0+ more than
+the bands do. The 32-feature classifier is slower at `-O3` than at `-O2` on the F411 and the H753. Its stack
+above the harness's at `-O3` on the L031: 112 bytes for log-mel, 200 for the bands, 528 for `QTimeStats`
+and 92 for the classifier.
 
 ### micro_speech (`IMG=speech`, F411)
 
@@ -454,6 +477,7 @@ make all-run                        # F411, -O3, scalar kernels: every image
 make DSP=1 all-run                  # F411 with the Arm DSP backend
 make BOARD=l031 LEVEL=O2 all-run    # Cortex-M0+
 make BOARD=l031 IMG=features run    # one image
+make BOARD=l031 IMG=faults run      # examples/vibration_faults' front ends and classifier
 make BOARD=l031 LEVEL=O2 IMG=train TRAIN=sparse run   # one training method on the L031
 make BOARD=l031 IMG=train VALUE=q TRAIN=sparse run    # the same with q12.20 deltas
 make BOARD=h753 all-run             # Cortex-M7 (also DSP=1, LEVEL=O2)
