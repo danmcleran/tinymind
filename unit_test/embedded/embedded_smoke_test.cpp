@@ -106,6 +106,7 @@
 #include "qcfc.hpp"
 #include "qfft1d.hpp"
 #include "qmel.hpp"
+#include "qfeatures.hpp"
 #include "qanomaly.hpp"
 #include "qrowband.hpp"
 #include "quncertainty.hpp"
@@ -867,6 +868,18 @@ bool exerciseQuantPipeline()
     int32_t mfcc_out[2] = {0, 0};
     qmfcc.forward(mel_out, mfcc_out);
 
+    // Time-domain statistics and rectangular band energies on the same
+    // 8-point table. Checks the header stays freestanding-clean.
+    const tinymind::QTimeStats<8> qstats = {};
+    tinymind::QTimeStatsResult stats_out;
+    qstats.forward(mel_x, stats_out);
+    static const uint16_t band_start[2] = {1, 3};
+    static const uint16_t band_length[2] = {2, 2};
+    const tinymind::QBandEnergies<8, 2> qbands = {mel_window, fft_cos, fft_sin, band_start, band_length, 1, 4, -32768};
+    int16_t bands_out[2] = {0, 0};
+    tinymind::QSpectralSummary bands_summary;
+    qbands.forward(mel_x, bands_out, bands_summary, mel_ws);
+
     // Anomaly scores: an on-device k-means baseline and a diagonal Gaussian.
     tinymind::QKMeansAnomalyTrainer<4, 2> km_trainer;
     static const int8_t km_a[4] = {10, -5, 3, 0};
@@ -1420,6 +1433,11 @@ bool exerciseQuantPipeline()
         && valueIsLive(fft_re[0]) && valueIsLive(fft_mag[0])
         && valueIsLive(rfft_re[0]) && valueIsLive(rfft_mag[0])
         && valueIsLive(mel_out[0]) && valueIsLive(mfcc_out[0])
+        && stats_out.mean == 0 && stats_out.rms == 181019 && stats_out.stddev == 181019
+        && stats_out.peak == 256000 && stats_out.crest == 362 && stats_out.skewness == 0
+        && stats_out.kurtosis == -256 && stats_out.zero_crossings == 4u
+        && bands_out[0] == -1077 && bands_out[1] == -6033 && bands_summary.broadband == -1077
+        && bands_summary.peak_bin == 2u && bands_summary.centroid == 512u
         && valueIsLive(km_score) && valueIsLive(dg_score) && valueIsLive(fg_score) && valueIsLive(rb_out[0])
         && ug_score == 240u && ug_class == 0u && ug_prob_score == 2767u && ug_threshold == 240u
         && ug_quantile.threshold() == 240u && ug_abstained && ug_gate.rateQ16 == 4096u
