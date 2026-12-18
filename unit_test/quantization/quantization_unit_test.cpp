@@ -79,6 +79,7 @@
 #include "qcfc.hpp"
 #include "qfft1d.hpp"
 #include "qmel.hpp"
+#include "qfeatures.hpp"
 #include "qanomaly.hpp"
 #include "quncertainty.hpp"
 #include "qmicrofrontend.hpp"
@@ -9410,6 +9411,7 @@ BOOST_AUTO_TEST_CASE(qstatic_gbdt_policies_match_qgbdt)
 }
 
 #include "qmel_tests.hpp"
+#include "qfeatures_tests.hpp"
 #include "qanomaly_tests.hpp"
 #include "qint4_tests.hpp"
 #include "qpalette_tests.hpp"
