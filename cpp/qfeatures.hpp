@@ -29,6 +29,23 @@
 #include <cstdint>
 
 /*
+ * TINYMIND_FEATURES_NARROW_PRODUCTS picks how QTimeStats forms its sums of
+ * cubes and fourth powers. 1: from 32-bit products only, splitting each
+ * square into two 15-bit halves, with no more than two 64-bit sums per loop.
+ * 0: from 32 x 32 -> 64-bit products, two loops. The sums, and every output, are the same
+ * either way. It defaults on for Thumb-1 (ARMv6-M: Cortex-M0, M0+, M1),
+ * which has no 64-bit multiply: there a 64-bit product is a library call and
+ * a loop with more than one 64-bit sum spills its eight low registers.
+ */
+#ifndef TINYMIND_FEATURES_NARROW_PRODUCTS
+#if defined(__ARM_ARCH_ISA_THUMB) && (__ARM_ARCH_ISA_THUMB == 1)
+#define TINYMIND_FEATURES_NARROW_PRODUCTS 1
+#else
+#define TINYMIND_FEATURES_NARROW_PRODUCTS 0
+#endif
+#endif
+
+/*
  * Integer feature extraction for vibration, IMU and other sensor windows:
  * the statistics a classifier or anomaly model is usually fed instead of raw
  * samples. Pure integer at runtime; freestanding-safe.
@@ -110,12 +127,13 @@ namespace tinymind {
     namespace qfeatures_detail {
 
         /**
-         * floor(sqrt(x)), digit by digit.
+         * floor(sqrt(x)) for x below 2^32, digit by digit; remainder is set
+         * to x - floor(sqrt(x))^2.
          */
-        TINYMIND_NOINLINE inline uint64_t isqrt64(uint64_t x)
+        inline uint32_t isqrt32(uint32_t x, uint32_t& remainder)
         {
-            uint64_t result = 0;
-            uint64_t bit = static_cast<uint64_t>(1) << 62;
+            uint32_t result = 0;
+            uint32_t bit = static_cast<uint32_t>(1) << 30;
             while (bit > x)
             {
                 bit >>= 2;
@@ -133,7 +151,46 @@ namespace tinymind {
                 }
                 bit >>= 2;
             }
+            remainder = x;
             return result;
+        }
+
+        /**
+         * floor(sqrt(x)): the root of the high word, then the low word's
+         * bits two at a time. The root stays below 2^32 and the remainder
+         * at most twice the root, so only the remainder and the trial
+         * value need 64 bits. A 64-bit digit-by-digit loop took twice as
+         * long on the Cortex-M0+ (1,342 cycles against 658) and a third
+         * longer on the Cortex-M4.
+         */
+        TINYMIND_NOINLINE inline uint64_t isqrt64(uint64_t x)
+        {
+            const uint32_t high = static_cast<uint32_t>(x >> 32);
+            uint32_t low = static_cast<uint32_t>(x);
+            uint32_t remainder = 0;
+            if (high == 0u)
+            {
+                return isqrt32(low, remainder);
+            }
+            uint32_t root = isqrt32(high, remainder);
+            uint64_t rest = remainder;
+            // Kept rolled: GCC -O3 unrolls the 16 steps into 1 KB of Thumb-1
+            // code, 800 bytes more for 1% of QTimeStats' time on the
+            // Cortex-M0+.
+#pragma GCC unroll 1
+            for (int32_t step = 0; step < 16; ++step)
+            {
+                rest = (rest << 2) | (low >> 30);
+                low <<= 2;
+                const uint64_t trial = (static_cast<uint64_t>(root) << 2) | 1u;
+                root <<= 1;
+                if (rest >= trial)
+                {
+                    rest -= trial;
+                    root |= 1u;
+                }
+            }
+            return root;
         }
 
         /**
@@ -360,6 +417,20 @@ namespace tinymind {
         }
 
         /**
+         * a * b modulo 2^128. As unsigned 64-bit values a and b read a +
+         * 2^64 [a < 0] and b + 2^64 [b < 0], so their product is a b plus
+         * 2^64 (a [b < 0] + b [a < 0]) modulo 2^128.
+         */
+        inline U128 multiplySigned(int64_t a, int64_t b)
+        {
+            const uint64_t ua = static_cast<uint64_t>(a);
+            const uint64_t ub = static_cast<uint64_t>(b);
+            U128 r = multiply64(ua, ub);
+            r.hi -= ((b < 0) ? ua : 0u) + ((a < 0) ? ub : 0u);
+            return r;
+        }
+
+        /**
          * QTimeStats' outputs from pass 1's sums: everything but skewness,
          * kurtosis and zero_crossings. Returns true, having set those too,
          * when every sample is equal. Out of line and shared by every
@@ -406,9 +477,9 @@ namespace tinymind {
         }
 
         /**
-         * QTimeStats' skewness and kurtosis from pass 2's power sums t1..t4
-         * of the centred samples c. Out of line and shared like
-         * timeStatsLevels.
+         * QTimeStats' skewness and kurtosis from the power sums t1..t4 of
+         * c = x - p, p the mean rounded to an integer. Out of line and
+         * shared like timeStatsLevels.
          *
          * The central moments of c, exactly (|t1| <= N / 2, as c's mean is
          * within half a unit of 0):
@@ -453,24 +524,193 @@ namespace tinymind {
             out.skewness = a3.isNegative() ? -skewMagnitude : skewMagnitude;
         }
 
-        template<std::size_t N>
-        struct CeilLog2
+        /**
+         * The power sums t1..t4 timeStatsShape takes.
+         */
+        struct CentredSums
         {
-            static constexpr int32_t value = 1 + CeilLog2<(N + 1) / 2>::value;
+            int32_t t1;
+            uint64_t t2;
+            int64_t t3;
+            U128 t4;
         };
 
-        template<>
-        struct CeilLog2<1>
+        /**
+         * timeStatsShape's t1..t4 from the power sums of the samples
+         * themselves, S1..S4 (S3 and S4 exact, S4 in 128 bits). With p the
+         * mean rounded to an integer, the sums of c = x - p follow by the
+         * binomial theorem:
+         *   t1 = S1 - N p
+         *   t2 = S2 - 2 p S1 + N p^2
+         *   t3 = S3 - 3 p S2 + 3 p^2 S1 - N p^3
+         *   t4 = S4 - 4 p S3 + 6 p^2 S2 - 4 p^3 S1 + N p^4
+         * Each is computed modulo 2^64 (t2, t3) or 2^128 (t4), and each true
+         * value fits (|t3| < 2^62, t4 < 2^78), so the wrapped arithmetic
+         * gives it exactly. Out of line and shared like timeStatsLevels.
+         */
+        TINYMIND_NOINLINE inline void timeStatsCentre(uint32_t count, int32_t sum, int64_t sumSquares, int64_t sumCubes,
+                                                      const U128& sumFourths, CentredSums& out)
         {
-            static constexpr int32_t value = 0;
-        };
+            const int64_t n = static_cast<int64_t>(count);
+            const int64_t p = roundDivSigned(static_cast<int64_t>(sum), n);
+            const int64_t p2 = p * p;
+            const uint64_t un = static_cast<uint64_t>(n);
+            const uint64_t up = static_cast<uint64_t>(p);
+            const uint64_t s1 = static_cast<uint64_t>(static_cast<int64_t>(sum));
+            const uint64_t s2 = static_cast<uint64_t>(sumSquares);
+
+            out.t1 = sum - static_cast<int32_t>(n * p);
+            out.t2 = s2 - 2u * up * s1 + un * up * up;
+            out.t3 = static_cast<int64_t>(static_cast<uint64_t>(sumCubes) - 3u * up * s2 + 3u * up * up * s1
+                                          - un * up * up * up);
+            U128 t4 = add128(sumFourths, multiplySigned(-4 * p, sumCubes));
+            t4 = add128(t4, multiplySigned(6 * p2, sumSquares));
+            t4 = add128(t4, multiplySigned(-4 * p2 * p, static_cast<int64_t>(sum)));
+            out.t4 = add128(t4, multiplySigned(n, p2 * p2));
+        }
+
+        /**
+         * How often x - mean changes sign: n x - sum >= 0 exactly when
+         * x >= ceil(sum / n).
+         */
+        template<std::size_t N>
+        uint32_t zeroCrossings(const int16_t* x, int32_t sum)
+        {
+            const int32_t n = static_cast<int32_t>(N);
+            const int32_t threshold = (sum >= 0) ? (sum + n - 1) / n : -((-sum) / n);
+            uint32_t crossings = 0;
+            uint32_t previous = (static_cast<int32_t>(x[0]) >= threshold) ? 1u : 0u;
+            for (std::size_t i = 1; i < N; ++i)
+            {
+                const uint32_t current = (static_cast<int32_t>(x[i]) >= threshold) ? 1u : 0u;
+                crossings += current ^ previous;
+                previous = current;
+            }
+            return crossings;
+        }
+
+        /**
+         * The sum of x^3. Narrow: x^3 = (x h) 2^15 + x l with x^2 = h 2^15 +
+         * l, h <= 2^15 and l < 2^15, so |x h| and |x l| are at most 2^30
+         * and two of either fit an int32.
+         */
+        template<std::size_t N, bool Narrow>
+        int64_t sumCubes(const int16_t* x)
+        {
+            if (!Narrow)
+            {
+                int64_t sum = 0;
+                for (std::size_t i = 0; i < N; ++i)
+                {
+                    const int32_t v = static_cast<int32_t>(x[i]);
+                    sum += static_cast<int64_t>(v) * static_cast<int64_t>(v * v);
+                }
+                return sum;
+            }
+            int64_t high = 0;
+            int64_t low = 0;
+            std::size_t i = 0;
+            for (; i + 2 <= N; i += 2)
+            {
+                const int32_t v0 = static_cast<int32_t>(x[i]);
+                const int32_t v1 = static_cast<int32_t>(x[i + 1]);
+                const uint32_t q0 = static_cast<uint32_t>(v0 * v0);
+                const uint32_t q1 = static_cast<uint32_t>(v1 * v1);
+                high += v0 * static_cast<int32_t>(q0 >> 15) + v1 * static_cast<int32_t>(q1 >> 15);
+                low += v0 * static_cast<int32_t>(q0 & 0x7FFFu) + v1 * static_cast<int32_t>(q1 & 0x7FFFu);
+            }
+            if (i < N)
+            {
+                const int32_t v0 = static_cast<int32_t>(x[i]);
+                const uint32_t q0 = static_cast<uint32_t>(v0 * v0);
+                high += v0 * static_cast<int32_t>(q0 >> 15);
+                low += v0 * static_cast<int32_t>(q0 & 0x7FFFu);
+            }
+            return high * 32768 + low;
+        }
+
+        /**
+         * One of the three narrow sums that make up the sum of x^4: with
+         * x^2 = h 2^15 + l as in sumCubes, Term 0 sums h^2, 1 sums h l and
+         * 2 sums l^2. Each product is at most 2^30, so two fit a uint32. A
+         * loop per sum keeps one 64-bit sum in registers on Thumb-1.
+         */
+        template<std::size_t N, int Term>
+        uint64_t sumFourthsPart(const int16_t* x)
+        {
+            uint64_t sum = 0;
+            std::size_t i = 0;
+            for (; i + 2 <= N; i += 2)
+            {
+                const int32_t v0 = static_cast<int32_t>(x[i]);
+                const int32_t v1 = static_cast<int32_t>(x[i + 1]);
+                const uint32_t q0 = static_cast<uint32_t>(v0 * v0);
+                const uint32_t q1 = static_cast<uint32_t>(v1 * v1);
+                const uint32_t h0 = q0 >> 15;
+                const uint32_t l0 = q0 & 0x7FFFu;
+                const uint32_t h1 = q1 >> 15;
+                const uint32_t l1 = q1 & 0x7FFFu;
+                sum += (Term == 0) ? h0 * h0 + h1 * h1 : ((Term == 1) ? h0 * l0 + h1 * l1 : l0 * l0 + l1 * l1);
+            }
+            if (i < N)
+            {
+                const int32_t v0 = static_cast<int32_t>(x[i]);
+                const uint32_t q0 = static_cast<uint32_t>(v0 * v0);
+                const uint32_t h0 = q0 >> 15;
+                const uint32_t l0 = q0 & 0x7FFFu;
+                sum += (Term == 0) ? h0 * h0 : ((Term == 1) ? h0 * l0 : l0 * l0);
+            }
+            return sum;
+        }
+
+        /**
+         * The sum of x^4, below 2^74. Wide: x^4 <= 2^60, so eight fit a
+         * uint64 before each block is added to the 128-bit total. Narrow:
+         * h^2 2^30 + h l 2^16 + l^2 from sumFourthsPart.
+         */
+        template<std::size_t N, bool Narrow>
+        U128 sumFourths(const int16_t* x)
+        {
+            U128 total;
+            total.hi = 0;
+            total.lo = 0;
+            if (!Narrow)
+            {
+                std::size_t i = 0;
+                while (i < N)
+                {
+                    const std::size_t end = (N - i > 8u) ? i + 8u : N;
+                    uint64_t block = 0;
+                    for (; i < end; ++i)
+                    {
+                        const int32_t v = static_cast<int32_t>(x[i]);
+                        const uint64_t q = static_cast<uint32_t>(v * v);
+                        block += q * q;
+                    }
+                    total = add128(total, block);
+                }
+                return total;
+            }
+            const uint64_t hh = sumFourthsPart<N, 0>(x);
+            const uint64_t hl = sumFourthsPart<N, 1>(x);
+            const uint64_t ll = sumFourthsPart<N, 2>(x);
+            total.hi = hh >> 34;
+            total.lo = hh << 30;
+            U128 middle;
+            middle.hi = hl >> 48;
+            middle.lo = hl << 16;
+            return add128(add128(total, middle), ll);
+        }
 
     } // namespace qfeatures_detail
 
     /**
      * Time-domain statistics of one window of N int16 samples (see the file
-     * comment). Two passes over the window: sums, minimum and maximum, then
-     * the moments and the zero crossings.
+     * comment). One pass over the window for the sum, the sum of squares,
+     * the minimum and the maximum, then one for the zero crossings and one for
+     * the sum of cubes, and one (or, with TINYMIND_FEATURES_NARROW_PRODUCTS,
+     * three) for the sum of fourth powers; skewness and kurtosis come from
+     * those sums, exactly.
      *
      * N        : window length, 2 to 16384 (any length, not only powers of two)
      * FracBits : fractional bits of the outputs, 0 to 14 (default 8)
@@ -486,8 +726,6 @@ namespace tinymind {
 
         void forward(const int16_t* x, QTimeStatsResult& out) const
         {
-            const int32_t n = static_cast<int32_t>(N);
-
             // Pass 1. |sum| <= 2^14 * 2^15, so it stays in 32 bits.
             int32_t sum = 0;
             int64_t sumSquares = 0;
@@ -508,40 +746,14 @@ namespace tinymind {
                 return;
             }
 
-            // Pass 2: c = x 2^k - origin, with k the largest shift that
-            // keeps the range below 2^16 and origin the mean rounded to a
-            // multiple of 2^-k, so that |c| <= 65535 and every c is exact.
-            // timeStatsShape takes the moments about the mean of c itself,
-            // so the origin's rounding drops out.
-            const int32_t rangeBits = 32 - qmel_detail::countLeadingZeros32(static_cast<uint32_t>(highest - lowest));
-            const int32_t scale = static_cast<int32_t>(1) << (16 - rangeBits);
-            const int32_t origin = static_cast<int32_t>(qfeatures_detail::roundDivSigned(
-                static_cast<int64_t>(sum) * static_cast<int64_t>(scale), static_cast<int64_t>(N)));
-            int32_t t1 = 0;
-            uint64_t t2 = 0;
-            int64_t t3 = 0;
-            qfeatures_detail::U128 t4;
-            t4.hi = 0;
-            t4.lo = 0;
-            uint32_t crossings = 0;
-            bool previousNonNegative = (n * static_cast<int32_t>(x[0]) - sum) >= 0;
-            for (std::size_t i = 0; i < N; ++i)
-            {
-                const int32_t v = static_cast<int32_t>(x[i]);
-                const bool nonNegative = (n * v - sum) >= 0;
-                crossings += (nonNegative != previousNonNegative) ? 1u : 0u;
-                previousNonNegative = nonNegative;
-
-                const int32_t c = v * scale - origin;
-                const uint32_t magnitude = static_cast<uint32_t>((c < 0) ? -c : c);
-                const uint32_t c2 = magnitude * magnitude;
-                t1 += c;
-                t2 += c2;
-                t3 += static_cast<int64_t>(c2) * static_cast<int64_t>(c);
-                t4 = qfeatures_detail::add128(t4, static_cast<uint64_t>(c2) * static_cast<uint64_t>(c2));
-            }
-            out.zero_crossings = crossings;
-            qfeatures_detail::timeStatsShape(static_cast<uint32_t>(N), FracBits, t1, t2, t3, t4, out);
+            const bool narrow = (TINYMIND_FEATURES_NARROW_PRODUCTS != 0);
+            out.zero_crossings = qfeatures_detail::zeroCrossings<N>(x, sum);
+            qfeatures_detail::CentredSums centred;
+            qfeatures_detail::timeStatsCentre(static_cast<uint32_t>(N), sum, sumSquares,
+                                              qfeatures_detail::sumCubes<N, narrow>(x),
+                                              qfeatures_detail::sumFourths<N, narrow>(x), centred);
+            qfeatures_detail::timeStatsShape(static_cast<uint32_t>(N), FracBits, centred.t1, centred.t2, centred.t3,
+                                             centred.t4, out);
         }
     };
 

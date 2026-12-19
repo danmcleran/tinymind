@@ -155,20 +155,22 @@ The MFCC and the k-means learning step were rewritten after a comparison with cl
 
 | | F411 -O3 | F411 -O2 | L031 -O3 | L031 -O2 | H753 -O3 | H753 -O2 |
 |---|---:|---:|---:|---:|---:|---:|
-| Log-mel frame, 256 samples, 32 bands, no pre-emphasis | 39,290 | 39,743 | 130,800 (4.09) | 137,581 | 22,568 | 23,211 |
-| Log-mel frame, 256 samples, 8 bands | 36,927 | 38,036 | 122,102 (3.82) | 129,131 | 21,268 | 21,954 |
-| `QBandEnergies<256, 8>` with the spectral summary | 35,077 | 37,152 | 75,872 (2.37) | 80,585 | 20,707 | 22,024 |
-| `QTimeStats<256>` | 24,176 | 24,187 | 83,981 (2.62) | 84,089 | 13,338 | 13,332 |
-| Fault classifier, 9 features x 4 conditions | 2,454 | 3,191 | 6,641 (0.21) | 8,505 | 1,438 | 1,628 |
-| Fault classifier, 32 features x 4 conditions | 29,300 | 21,692 | 49,807 (1.56) | 56,492 | 12,888 | 10,283 |
+| Log-mel frame, 256 samples, 32 bands, no pre-emphasis | 39,322 | 39,727 | 130,800 (4.09) | 137,581 | 22,568 | 23,213 |
+| Log-mel frame, 256 samples, 8 bands | 36,947 | 38,019 | 122,102 (3.82) | 129,131 | 21,269 | 21,956 |
+| `QBandEnergies<256, 8>` with the spectral summary | 35,077 | 37,142 | 75,866 (2.37) | 80,585 | 20,702 | 22,024 |
+| `QTimeStats<256>` | 16,341 | 16,336 | 45,542 (1.42) | 45,967 | 10,418 | 10,366 |
+| Fault classifier, 9 features x 4 conditions | 2,451 | 3,192 | 6,641 (0.21) | 8,505 | 1,438 | 1,628 |
+| Fault classifier, 32 features x 4 conditions | 29,312 | 21,671 | 49,807 (1.56) | 56,492 | 12,888 | 10,283 |
 
 The three spectral front ends share the FFT, which is most of their work on the Cortex-M4 and M7. On the
 Cortex-M0+ the log-mel filters' weighted sums need 64-bit multiplies, which it computes in software, and the
 rectangular bands, which only add, take 38% fewer cycles than 8 log-mel bands. `QTimeStats` keeps its
-moments exact with 64-bit products and a 128-bit sum of fourth powers, which costs the Cortex-M0+ more than
-the bands do. The 32-feature classifier is slower at `-O3` than at `-O2` on the F411 and the H753. Its stack
-above the harness's at `-O3` on the L031: 112 bytes for log-mel, 200 for the bands, 528 for `QTimeStats`
-and 92 for the classifier.
+moments exact, with a 128-bit sum of fourth powers. It sums the powers of the samples themselves, each cube
+and fourth power from 32-bit products on Thumb-1, and moves the sums to the mean exactly afterwards; that took
+it from 83,981 to 45,542 cycles on the L031 at `-O3` (89,203 to 59,978 at `-Os`), from 24,176 to 16,341 on
+the F411 and from 13,338 to 10,418 on the H753, with every output unchanged. The 32-feature classifier is
+slower at `-O3` than at `-O2` on the F411 and the H753. Its stack above the harness's at `-O3` on the L031:
+112 bytes for log-mel, 200 for the bands, 552 for `QTimeStats` and 92 for the classifier.
 
 ### micro_speech (`IMG=speech`, F411)
 

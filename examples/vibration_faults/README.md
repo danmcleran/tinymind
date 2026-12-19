@@ -146,7 +146,8 @@ running. Those faults change the harmonics and
 leave the waveform's shape statistics nearly as they were. Added to the
 bands, they lower the accuracy, from 99.7% to 97.7%, because they are noisy
 over a 256-sample frame and give the classifier more to fit from four
-machines. On the Cortex-M0+ they also cost more than the bands do. A
+machines. On the Cortex-M0+ they also cost 60% as many cycles as the
+bands. A
 signal whose faults show in its waveform's shape and not in its spectrum
 would need them; this one does not.
 
@@ -167,16 +168,16 @@ bit for bit.
 
 | Workload | NUCLEO-L031K6, Cortex-M0+ | NUCLEO-F411RE, Cortex-M4 |
 |---|---|---|
-| `QLogMelSpectrogram<256, 32>` | 130,800 | 39,290 |
-| `QLogMelSpectrogram<256, 8>` | 122,102 | 36,927 |
-| `QBandEnergies<256, 8>` with the spectral summary | 75,872 | 35,077 |
-| `QTimeStats<256>` | 83,981 | 24,176 |
-| Classifier, 9 features, 4 conditions | 6,641 | 2,454 |
-| Classifier, 32 features, 4 conditions | 49,807 | 29,300 |
+| `QLogMelSpectrogram<256, 32>` | 130,800 | 39,322 |
+| `QLogMelSpectrogram<256, 8>` | 122,102 | 36,947 |
+| `QBandEnergies<256, 8>` with the spectral summary | 75,866 | 35,077 |
+| `QTimeStats<256>` | 45,542 | 16,341 |
+| Classifier, 9 features, 4 conditions | 6,641 | 2,451 |
+| Classifier, 32 features, 4 conditions | 49,807 | 29,312 |
 
 A frame arrives every 40 ms (128 new samples at 3,200 per second):
 
-  * **`bands`** (the bands plus the 9-feature classifier) takes 82,513
+  * **`bands`** (the bands plus the 9-feature classifier) takes 82,507
     cycles on the L031K6 at 32 MHz: 2.6 ms, 6.4% of the CPU.
   * **`logmel32`** (the 32-band front end and its classifier) takes
     180,607 cycles: 5.6 ms, 14%.
@@ -186,14 +187,15 @@ The FFT is most of the work on the Cortex-M4, so there the three spectral
 front ends are within 12% of each other. On the Cortex-M0+, which has no
 64-bit multiply, the log-mel filters' 64-bit weighted sums cost more, and the
 rectangular bands, which only add, take 38% fewer cycles than 8 log-mel
-bands. `QTimeStats` is exact to its last bit through 64-bit products and a
-128-bit sum of fourth powers, which the Cortex-M0+ computes in software.
+bands. `QTimeStats` is exact to its last bit, with a 128-bit sum of fourth
+powers; on the Cortex-M0+ it forms its cubes and fourth powers from 32-bit
+products.
 
 Memory, for a Cortex-M0+:
 
   * **Code at `-Os`:** `QBandEnergies::forward` is 600 bytes and
     `QLogMelSpectrogram::forward` 472. Both share the 864-byte real FFT and
-    252 bytes of log code and table. `QTimeStats` is about 2.6 KB.
+    252 bytes of log code and table. `QTimeStats` is about 3.4 KB.
   * **Tables in flash:** the window and twiddles take 1,024 bytes, shared
     by both front ends. The bands add 32 bytes; 8 log-mel bands add 480
     (448 of filter weights) and 32 log-mel bands 620. The classifier
@@ -202,7 +204,7 @@ Memory, for a Cortex-M0+:
   * **RAM:** the front ends share a 1,028-byte workspace. The baseline is
     one int32 per feature. The deepest stack above the harness's own on the
     L031K6 at `-O3` is 200 bytes for the bands, 112 for log-mel, 92 for the
-    classifier, and 528 for `QTimeStats`.
+    classifier, and 552 for `QTimeStats`.
 
 ## Build and run
 
