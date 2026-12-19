@@ -23,6 +23,7 @@
 #pragma once
 
 #include "include/tinymind_platform.hpp"
+#include "include/tinymind_isqrt.hpp"
 #include "qmel.hpp"
 
 #include <cstddef>
@@ -126,34 +127,7 @@ namespace tinymind {
 
     namespace qfeatures_detail {
 
-        /**
-         * floor(sqrt(x)) for x below 2^32, digit by digit; remainder is set
-         * to x - floor(sqrt(x))^2.
-         */
-        inline uint32_t isqrt32(uint32_t x, uint32_t& remainder)
-        {
-            uint32_t result = 0;
-            uint32_t bit = static_cast<uint32_t>(1) << 30;
-            while (bit > x)
-            {
-                bit >>= 2;
-            }
-            while (bit != 0u)
-            {
-                if (x >= result + bit)
-                {
-                    x -= result + bit;
-                    result = (result >> 1) + bit;
-                }
-                else
-                {
-                    result >>= 1;
-                }
-                bit >>= 2;
-            }
-            remainder = x;
-            return result;
-        }
+        using ::tinymind::detail::isqrt32;
 
         /**
          * floor(sqrt(x)): the root of the high word, then the low word's

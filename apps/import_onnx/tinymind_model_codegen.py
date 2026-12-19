@@ -508,6 +508,58 @@ def fomo_decode(scores, grid_height: int, grid_width: int, classes: int, thresho
     return found[:max_detections]
 
 
+RECONSTRUCTION_MULTIPLIER_MAX = 1 << 23
+
+
+def reconstruction_multiplier(input_scale: float, output_scale: float) -> int:
+    """Mirror qanomaly.hpp::buildQReconstructionError: the input's scale in
+    output steps, Q20. Raises ValueError for a pair of scales it refuses."""
+    s_in, s_out = _f32(input_scale), _f32(output_scale)
+    if not (s_in > 0.0 and s_out > 0.0 and math.isfinite(s_in) and math.isfinite(s_out)):
+        raise ValueError(f"the input and output scales must be positive and finite, not {s_in} and {s_out}")
+    m = math.floor(1048576.0 * s_in / s_out + 0.5)
+    if not 1 <= m <= RECONSTRUCTION_MULTIPLIER_MAX:
+        raise ValueError(f"the input's scale is {s_in / s_out:g} times the output's; a reconstruction error "
+                         "needs at least 2^-21 and at most 8 (the output cannot cover a wider input)")
+    return int(m)
+
+
+def reconstruction_scores(inputs, outputs, multiplier: int, input_zp: int, output_zp: int,
+                          activation_bits: int = 8):
+    """Mirror qanomaly.hpp's QReconstructionError bit for bit, one row per
+    sample: (scores, squared errors). inputs and outputs are the quantized
+    values on the model's two grids."""
+    import numpy as np
+    x = np.atleast_2d(np.asarray(inputs, dtype=np.int64))
+    y = np.atleast_2d(np.asarray(outputs, dtype=np.int64))
+    fraction, score_shift = (4, 8) if activation_bits == 8 else (0, 0)
+    shift = 20 - fraction
+    e = (((x - input_zp) * multiplier + (1 << (shift - 1))) >> shift) - ((y - output_zp) << fraction)
+    sums = (e * e).sum(axis=1)
+    count = x.shape[1]
+    scores = [65535 if int(s) >= count << (32 - score_shift) else math.isqrt((int(s) << score_shift) // count)
+              for s in sums]
+    return np.array(scores, dtype=np.int64), sums
+
+
+def _reconstruction_maps(layers) -> tuple:
+    """The (height, width, channels) of the model's input and of its output,
+    None where the records do not say (a vector, or a layer without them)."""
+    first = next(l for l in layers if -1 in l.sources).geometry or {}
+    in_map = (first["InputHeight"], first["InputWidth"], first["InputChannels"]) if "InputHeight" in first else None
+    i = len(layers) - 1
+    while i >= 0 and layers[i].op_type in LUT_OPS + ("Relu",):
+        i = layers[i].sources[0]
+    if i < 0:
+        return in_map, in_map
+    g = layers[i].geometry or {}
+    if layers[i].op_type == "Pad":
+        return in_map, _pad_output_shape(g)
+    if "OutputHeight" in g:
+        return in_map, (g["OutputHeight"], g["OutputWidth"], g.get("NumFilters", g.get("InputChannels")))
+    return in_map, None
+
+
 def softmax_params(input_scale: float, beta: float = 1.0) -> tuple[int, int, int]:
     """Mirror qcalibration.hpp::buildQSoftmaxFixedPointParams for a float
     input scale; returns (input_multiplier, input_left_shift, diff_min)."""
@@ -1269,6 +1321,7 @@ class GeneratedModel:
     banded: dict = field(default_factory=dict)    # layer -> rows per band (QBanded), overlap="all"
     row_stream: int = 0   # layers 0 to row_stream - 1 run as one row-streamed stage (cpp/qrowband.hpp)
     row_windows: dict = field(default_factory=dict)   # stage output -> rows its window keeps
+    reconstruction: Optional[tuple] = None   # reconstruction=True: (multiplier, input zp, output zp)
 
 
 # ----------------------------------------------------------------------------
@@ -2844,7 +2897,7 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
                       adapt: Optional[list] = None, adapt_pixel_step: int = 1,
                       overlap=True, overlap_band_rows: int = 1, lut_palettes: bool = True,
                       uncertainty: bool = False, fomo: Optional[int] = None,
-                      row_stream=False) -> GeneratedModel:
+                      row_stream=False, reconstruction: bool = False) -> GeneratedModel:
     """Write model.hpp for parsed records whose constants weights_header
     (written by emit_weights_header with the same namespace) holds.
 
@@ -2930,6 +2983,14 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
     [1, H, W, C] map (a FOMO model, class 0 the background); also write
     ModelFomoDecoder, cpp/qfomo.hpp's QFomoDecoder for that grid keeping at
     most fomo detections. Int8 only.
+    reconstruction: the model is an autoencoder, whose output copies its
+    input; also write modelReconstructionError(input, output), the root mean
+    squared error between the two from cpp/qanomaly.hpp (larger is more
+    anomalous), and the QReconstructionError it uses, kModelReconstruction
+    (reconstruction_scores() computes the same scores on the host). The
+    output must have the input's size and, where the records give them, its
+    height, width and channels; a softmax, an argmax, detections, streaming
+    and weights_blob are refused.
     nested_namespace: put the model inside namespace::nested_namespace, so
     several generated variants can share one weights header.
     activation_bits: 16 runs the model with int16 activations and its int8
@@ -3206,6 +3267,21 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
         if fomo_grid[2] < 2 or fomo < 1:
             raise ValueError(f"{out.name}: fomo= needs at least two classes (background first) and fomo >= 1")
         includes.append("qfomo.hpp")
+    recon = None
+    if reconstruction:
+        out = layers[last]
+        if detection or out.op_type in ("Softmax", "ArgMax"):
+            raise ValueError(f"{out.name}: reconstruction= needs an autoencoder, whose output copies its input, "
+                             f"not a model that ends in a {out.op_type}")
+        if streaming or weights_blob:
+            raise ValueError("reconstruction compares a whole input with a whole output on grids known when the "
+                             "code is generated; it excludes streaming and weights_blob")
+        in_map, out_map = _reconstruction_maps(layers)
+        if sizes[last] != in_size or (in_map and out_map and tuple(in_map) != tuple(out_map)):
+            raise ValueError(f"{out.name}: reconstruction= needs an output of the input's shape, not "
+                             f"{out_map or sizes[last]} for an input of {in_map or in_size}")
+        recon = (reconstruction_multiplier(in_scale, out_scale), int(in_zp), int(out_zp))
+        includes.append("qanomaly.hpp")
     if overlapped:
         includes.append("qoverlap.hpp")
     if banded:
@@ -3957,6 +4033,15 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
                  "    // per cell, class 0 the background; at most "
                  f"{fomo} detections, strongest first.\n"
                  f"    typedef tinymind::QFomoDecoder<{gh}, {gw}, {gc}, {fomo}> ModelFomoDecoder;\n\n")
+    if recon is not None:
+        unit = "steps" if wide else "1/256 steps"
+        p.append("    // Reconstruction error of this autoencoder (cpp/qanomaly.hpp), larger is\n"
+                 f"    // more anomalous: the root mean squared difference between the input given\n"
+                 f"    // to forward() and the output it wrote, in {unit} of the output grid.\n"
+                 f"    constexpr tinymind::QReconstructionError<{act}> kModelReconstruction = "
+                 f"{{{recon[0]}, {recon[1]}, {recon[2]}}};\n\n"
+                 f"    inline uint16_t modelReconstructionError(const {act}* input, const {act}* output)\n    {{\n"
+                 "        return kModelReconstruction.score(input, output, kModelInputSize);\n    }\n\n")
     p.append(f"    constexpr std::size_t kModelWeightBytes = {weight_bytes};\n")
     if nested_namespace:
         p.append(f"}} // namespace {nested_namespace}\n")
@@ -3984,7 +4069,31 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
                           palette_layers=palette_records, stream=stream, blob=blob,
                           stateful=bool(stateful), adapted=adapted,
                           overlapped=[(i, j, gap) for i, j, gap in overlapped], overlap=dict(overlaps),
-                          banded=dict(banded), row_stream=stage, row_windows=row_windows)
+                          banded=dict(banded), row_stream=stage, row_windows=row_windows, reconstruction=recon)
+
+
+def check_reconstruction_order(model_path: str) -> None:
+    """Refuse an ONNX autoencoder whose input and output values the generated
+    model keeps in different orders. A map of several channels and pixels is
+    NCHW in ONNX and NHWC in tinymind; a vector keeps the graph's order. So
+    a map of several channels against a vector (an encoder of images whose
+    last layer is dense) would compare unrelated values."""
+    import onnx
+    graph = onnx.load(model_path).graph
+    constants = {t.name for t in graph.initializer}
+
+    def shape(value) -> tuple:
+        return tuple(d.dim_value for d in value.type.tensor_type.shape.dim)[1:]
+
+    def reordered(dims: tuple) -> bool:
+        # 0 is a dimension the graph does not fix: assume it is above 1.
+        return len(dims) > 1 and dims[0] != 1 and any(d != 1 for d in dims[1:])
+    x = shape(next(v for v in graph.input if v.name not in constants))
+    y = shape(graph.output[0])
+    if x != y and (reordered(x) or reordered(y)):
+        raise ValueError(f"{graph.output[0].name}: reconstruction= needs an output of the input's shape; the graph "
+                         f"gives {y} for an input of {x} (without the batch), and the generated model keeps a map "
+                         "of several channels in NHWC order but a vector in the graph's order")
 
 
 def import_onnx_model_with_code(model_path: str, weights_path: str, model_header_path: str,
@@ -3996,11 +4105,17 @@ def import_onnx_model_with_code(model_path: str, weights_path: str, model_header
                                 trainable: Optional[dict] = None, train_value_type: str = "float",
                                 adapt: Optional[list] = None, adapt_pixel_step: int = 1,
                                 overlap=True, overlap_band_rows: int = 1, uncertainty: bool = False,
-                                fomo: Optional[int] = None, row_stream=False):
+                                fomo: Optional[int] = None, row_stream=False, reconstruction: bool = False):
     """Parse an ONNX model and write both the weights header and model.hpp.
     Returns (layers, GeneratedModel). streaming: write step() instead of
     forward() (see plan_stream). weights_blob: model.hpp binds its trained
-    values from a weight blob (GeneratedModel.blob; see emit_model_header)."""
+    values from a weight blob (GeneratedModel.blob; see emit_model_header).
+    reconstruction: the model is an autoencoder; also write
+    modelReconstructionError() (see emit_model_header). Its input and output
+    must be vectors or maps of one shape: tinymind's maps are NHWC, so a
+    vector that the graph holds in NCHW order does not line up with one."""
+    if reconstruction:
+        check_reconstruction_order(model_path)
     layers = ti.import_onnx_model(model_path, weights_path, namespace)
     generated = emit_model_header(model_header_path, namespace, layers,
                                   os.path.basename(weights_path), alignment=alignment, in_place=in_place,
@@ -4011,5 +4126,5 @@ def import_onnx_model_with_code(model_path: str, weights_path: str, model_header
                                   train_value_type=train_value_type, adapt=adapt,
                                   adapt_pixel_step=adapt_pixel_step, overlap=overlap,
                                   overlap_band_rows=overlap_band_rows, uncertainty=uncertainty, fomo=fomo,
-                                  row_stream=row_stream)
+                                  row_stream=row_stream, reconstruction=reconstruction)
     return layers, generated

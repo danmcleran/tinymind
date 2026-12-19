@@ -1971,7 +1971,8 @@ def import_tflite_model_with_code(model_path: str, weights_path: str, model_head
                                   train_value_type: str = "float", adapt: Optional[list] = None,
                                   adapt_pixel_step: int = 1, overlap=True, overlap_band_rows: int = 1,
                                   lut_palettes: bool = True, uncertainty: bool = False,
-                                  fomo: Optional[int] = None, row_stream=False):
+                                  fomo: Optional[int] = None, row_stream=False,
+                                  reconstruction: bool = False):
     """Parse a .tflite model and write weights.hpp and model.hpp. Returns
     (layers, GeneratedModel). int4_dense / int4_conv requantize those layers'
     weights to packed int4 as for an ONNX model (the result then no longer
@@ -1998,7 +1999,9 @@ def import_tflite_model_with_code(model_path: str, weights_path: str, model_head
     at most fomo detections. row_stream: run the first layers as one
     row-streamed stage, whose activations never exist in full (True picks
     the stage that gives the smallest arena; see the code generator's
-    emit_model_header and cpp/qrowband.hpp)."""
+    emit_model_header and cpp/qrowband.hpp). reconstruction: the model is an
+    autoencoder; also write modelReconstructionError(), the root mean squared
+    error between its input and its output (cpp/qanomaly.hpp)."""
     layers = import_tflite_model(model_path, weights_path, namespace)
     # A 16x8 model's records carry their int16 grids; generate them as such.
     bits = 16 if layers[0].activation_bits == 16 else 8
@@ -2011,7 +2014,8 @@ def import_tflite_model_with_code(model_path: str, weights_path: str, model_head
                                      trainable=trainable, train_value_type=train_value_type,
                                      adapt=adapt, adapt_pixel_step=adapt_pixel_step, overlap=overlap,
                                      overlap_band_rows=overlap_band_rows, lut_palettes=lut_palettes,
-                                     uncertainty=uncertainty, fomo=fomo, row_stream=row_stream)
+                                     uncertainty=uncertainty, fomo=fomo, row_stream=row_stream,
+                                     reconstruction=reconstruction)
     return layers, generated
 
 
@@ -2074,6 +2078,10 @@ def main(argv=None) -> int:
     ap.add_argument("--fomo", type=int, default=None, metavar="N",
                     help="the output is a per-cell softmax over classes (FOMO; class 0 background): also write "
                          "ModelFomoDecoder (cpp/qfomo.hpp), which turns it into at most N centroid detections")
+    ap.add_argument("--reconstruction", action="store_true",
+                    help="the model is an autoencoder: also write modelReconstructionError(input, output), the "
+                         "root mean squared error between its input and its output (cpp/qanomaly.hpp), as an "
+                         "anomaly score")
     ap.add_argument("--decode-luts", action="store_true",
                     help="store weights the model keeps LUT-compressed (TFLite Micro's DECODE) as plain int8 "
                          "instead of palettized: more flash, but those convolutions may then overlap their "
@@ -2100,7 +2108,7 @@ def main(argv=None) -> int:
         train_value_type=args.train_value_type, adapt=adapt, adapt_pixel_step=args.adapt_pixel_step,
         overlap=False if args.no_overlap else ("all" if args.overlap_all else True),
         overlap_band_rows=args.overlap_band_rows, lut_palettes=not args.decode_luts,
-        uncertainty=args.uncertainty, fomo=args.fomo,
+        uncertainty=args.uncertainty, fomo=args.fomo, reconstruction=args.reconstruction,
         row_stream=(False if args.row_stream is None
                     else (True if args.row_stream == "auto" else int(args.row_stream))))
     if gen.blob is not None:

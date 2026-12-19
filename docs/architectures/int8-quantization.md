@@ -416,6 +416,40 @@ The probabilities are a softmax output as stored (zero point -128 on TFLite's in
 
 On the optical digits watched for 6 noisy frames each ([`onnx_digits_int8`]({{ site.baseurl }}/examples/onnx_digits_int8#uncertainty-on-a-stream), `make uncertainty`), the temporal score with the margin as its confidence ranks wrong predictions at an AUROC of 0.950, against 0.939 for the margin alone and 0.891 for max-softmax, and keeps its lead under drift (0.924 against 0.912 and 0.891 in drift episodes). The gain in accuracy at a fixed abstention rate is smaller, half a point at 10%.
 
+## Autoencoder Reconstruction Error
+
+An autoencoder is a network trained to copy normal data through a narrow middle layer. It copies an anomaly badly, so the distance between its input and its output is an anomaly score, learned from normal data alone. `QReconstructionError` in [`qanomaly.hpp`](https://github.com/danmcleran/tinymind/blob/master/cpp/qanomaly.hpp) computes that distance from a quantized model's input and output.
+
+The two sit on different int8 grids, so the stored values cannot simply be subtracted. The scorer first brings the input onto the output's grid with a Q20 multiplier, then returns the root mean squared error as a `uint16_t`: in 1/256 of an output step for int8 models, in whole steps for 16x8 models, and 65535 for anything larger. It is integer-only and needs no memory beyond the input, which `forward()` leaves unchanged.
+
+The importers write it into `model.hpp` with `reconstruction=True` (`--reconstruction` on the TFLite importer):
+
+```cpp
+#include "model.hpp"          // generated with reconstruction=True
+#include "quncertainty.hpp"   // the threshold and the gate
+
+tinymind::QScoreHistogram<1024> hist;                 // held-out normal frames
+for (/* each normal frame */;;)
+{
+    model::forward(frame, out, arena);
+    hist.add(model::modelReconstructionError(frame, out) >> 4);
+}
+tinymind::QAbstentionGate gate;
+gate.init(hist.conformalThreshold(655u), 6u);         // at most 1% false alarms
+
+model::forward(frame, out, arena);
+if (gate.abstain(model::modelReconstructionError(frame, out) >> 4))
+{
+    raiseAlarm();
+}
+```
+
+The shift trades resolution for histogram bins: 1,024 bins of 1/16 step cover errors up to 64 output steps, and larger ones share the last bin. The bound on false alarms is `QScoreHistogram`'s, and holds when the calibration frames and the frames seen later are exchangeable. To score a clip of several windows by its mean squared error, add up `kModelReconstruction.squaredError(frame, out, n)` over the windows and pass the sum to `score(sum, count)`.
+
+The generators refuse a model whose output does not have its input's shape, one that ends in a softmax, an argmax or detections, and a ratio of input to output scale above 8, where the output could not cover the input's range. The ONNX importer also refuses a model that maps a multi-channel image to a vector or back, because the generated model keeps the image in NHWC order and the vector in the graph's order. Weight blobs, whose grids are known only once a blob is bound, and streaming models are not covered. On the host, `reconstruction_scores()` in `tinymind_model_codegen.py` computes the same scores bit for bit.
+
+For a variational autoencoder, export the path through the latent mean: that is a plain autoencoder, and its reconstruction error is the score to use.
+
 ## A Minimal int8 Pipeline
 
 ```cpp

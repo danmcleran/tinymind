@@ -680,6 +680,25 @@ def mlp_tanh():
     return tf.keras.Model(x, y)
 
 
+def dense_autoencoder():
+    L = tf.keras.layers
+    x = L.Input((20,))
+    y = L.Dense(12, activation="relu")(x)
+    y = L.Dense(4, activation="relu")(y)
+    y = L.Dense(12, activation="relu")(y)
+    y = L.Dense(20)(y)
+    return tf.keras.Model(x, y)
+
+
+def conv_autoencoder():
+    L = tf.keras.layers
+    x = L.Input((8, 6, 3))
+    y = L.Conv2D(6, 3, strides=2, padding="same", activation="relu")(x)
+    y = L.Conv2DTranspose(5, 2, strides=2, activation="relu")(y)
+    y = L.Conv2D(3, 3, padding="same", activation="sigmoid")(y)
+    return tf.keras.Model(x, y)
+
+
 def global_avgpool_relu():
     L = tf.keras.layers
     x = L.Input((8, 8, 4))
@@ -2371,6 +2390,83 @@ class UncertaintyScores(unittest.TestCase):
             build_model(convert(residual_cnn(), seed=56), d, "plain")
             with open(os.path.join(d, "plain_model.hpp")) as f:
                 self.assertNotIn("quncertainty", f.read())
+
+
+@unittest.skipUnless(HAVE_STACK and GXX, "needs tensorflow, tflite-micro and g++")
+class ReconstructionErrors(unittest.TestCase):
+    """reconstruction=True adds modelReconstructionError(): the root mean
+    squared error between an autoencoder's input and its output, computed
+    here from TFLM's outputs and the tensors' own grids by its definition."""
+
+    def check(self, model, seed, sixteen, spread=1.0):
+        blob = convert(model, seed=seed, sixteen=sixteen, input_spread=spread)
+        qs = random_inputs(blob, 48, seed)
+        want = tflm_int8_outputs(blob, qs, False)
+        tag = f"rec{seed}"
+        ns = "@NS@::modelReconstructionError(input, output)"
+        with tempfile.TemporaryDirectory() as d:
+            _, _, gen = build_model(blob, d, tag, reconstruction=True)
+            src = os.path.join(d, "rec_driver.cpp")
+            driver = UNCERTAINTY_DRIVER.replace("@NS@::modelUncertainty(output, &predicted)", ns)
+            self.assertIn(ns, driver)
+            with open(src, "w") as f:
+                f.write(driver.replace("@HEADER@", f"{tag}_model.hpp").replace("@NS@", tag))
+            exe = os.path.join(d, "rec_driver")
+            subprocess.run([GXX, "-std=c++14", "-O1", "-Wall", "-Wextra", "-Werror", "-Wpedantic",
+                            "-DTINYMIND_ENABLE_QUANTIZATION=1", "-DTINYMIND_ENABLE_FLOAT=0",
+                            "-DTINYMIND_ENABLE_STD=0", "-I" + os.path.join(REPO, "cpp"),
+                            "-I" + os.path.join(REPO, "cpp", "include"), "-I" + os.path.join(REPO, "include"),
+                            "-I" + d, src, "-o", exe], check=True)
+            got = run_exe(exe, qs)
+        outputs, scores = got[:, :-2], got[:, -2]
+        self.assertTrue(np.array_equal(outputs, want), "the outputs differ from TFLM")
+        interp = tf.lite.Interpreter(model_content=blob)
+        (s_in, z_in), (s_out, z_out) = (interp.get_input_details()[0]["quantization"],
+                                        interp.get_output_details()[0]["quantization"])
+        x = (np.array(qs).reshape(len(qs), -1).astype(np.float64) - z_in) * s_in
+        y = (want.astype(np.float64) - z_out) * s_out
+        unit = 1.0 if sixteen else 256.0
+        expected = np.minimum(65535.0, unit * np.sqrt(((x - y) ** 2).mean(axis=1)) / s_out)
+        worst = np.abs(scores - expected).max()
+        self.assertLessEqual(worst, 1.6 if sixteen else 9.1, f"scores {scores[:8]} != {expected[:8]}")
+        self.assertGreater(len(np.unique(scores)), 40, "the scores are degenerate; the test proves little")
+        self.assertLess(scores.max(), 65535, "the scores saturate; the test proves little")
+        self.assertNotAlmostEqual(s_in / s_out, 1.0, places=3, msg="equal grids do not test the rescale")
+        # The host's mirror, bit for bit.
+        mirror, _ = tt.cg.reconstruction_scores(np.array(qs).reshape(len(qs), -1), want, *gen.reconstruction,
+                                                activation_bits=16 if sixteen else 8)
+        self.assertTrue(np.array_equal(mirror, scores))
+
+    def test_dense(self):
+        self.check(dense_autoencoder(), 61, False)
+
+    def test_maps(self):
+        # Inputs of about the sigmoid's range, as it needs to copy them.
+        self.check(conv_autoencoder(), 62, False, spread=0.25)
+
+    def test_sixteen_by_eight(self):
+        self.check(dense_autoencoder(), 63, True)
+
+    def test_refusals_and_default(self):
+        with tempfile.TemporaryDirectory() as d:
+            for model, seed, pattern in ((mlp_tanh(), 64, "an output of the input's shape, not 4 for an input of 16"),
+                                         (residual_cnn(), 65, "not a model that ends in a Softmax"),
+                                         (constant_operands(), 66, "not a model that ends in a ArgMax")):
+                with self.assertRaisesRegex(ValueError, pattern):
+                    build_model(convert(model, seed=seed), d, f"refused{seed}", reconstruction=True)
+            # As many values, in another shape.
+            L = tf.keras.layers
+            x = L.Input((6, 4, 2))
+            turned = tf.keras.Model(x, L.Conv2D(4, 1)(L.AveragePooling2D((1, 2))(x)))
+            with self.assertRaisesRegex(ValueError, r"not \(6, 2, 4\) for an input of \(6, 4, 2\)"):
+                build_model(convert(turned, seed=67), d, "turned", reconstruction=True)
+            blob = convert(dense_autoencoder(), seed=68)
+            with self.assertRaisesRegex(ValueError, "excludes streaming and weights_blob"):
+                build_model(blob, d, "blobbed", reconstruction=True, weights_blob=True)
+            # Without the option the header is unchanged: no score function.
+            build_model(blob, d, "plain")
+            with open(os.path.join(d, "plain_model.hpp")) as f:
+                self.assertNotIn("econstruction", f.read())
 
 
 @unittest.skipUnless(HAVE_STACK and GXX, "needs tensorflow, tflite-micro and g++")

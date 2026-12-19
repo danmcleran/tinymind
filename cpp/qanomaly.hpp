@@ -23,6 +23,7 @@
 #pragma once
 
 #include "include/tinymind_platform.hpp"
+#include "include/tinymind_isqrt.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -47,6 +48,9 @@
  *                         buildQGaussianAnomaly: it also sees a sample that
  *                         breaks the correlations between features while each
  *                         feature stays in its usual range
+ *   QReconstructionError  how far an autoencoder's output is from its input:
+ *                         the root mean squared error between the two, each
+ *                         on its own int8 or int16 grid
  *
  * A higher score is more anomalous. Each model scores a sample with integer
  * arithmetic only; a deployment compares the score with a threshold chosen on
@@ -568,6 +572,116 @@ namespace tinymind {
         }
     };
 
+    namespace qanomaly_detail {
+
+        template<typename T>
+        struct ReconstructionTraits;
+
+        // int8: the difference is kept to 1/16 of an output step and is at
+        // most 255 * 8 * 16 + 255 * 16 = 36720, so its square fits int32.
+        // The product is at most 255 * 2^23, and 2^15 more for the rounding
+        // still fits int32.
+        template<>
+        struct ReconstructionTraits<int8_t>
+        {
+            typedef int32_t ProductType;
+            typedef uint32_t SquareType;
+            static const int32_t fractionBits = 4;
+            static const int32_t scoreShift = 8;   // a mean in Q8 to one in Q16, whose root is Q8
+        };
+
+        // int16: whole output steps, at most 65535 * 9, so a square is below
+        // 2^39 and the product needs 64 bits.
+        template<>
+        struct ReconstructionTraits<int16_t>
+        {
+            typedef int64_t ProductType;
+            typedef uint64_t SquareType;
+            static const int32_t fractionBits = 0;
+            static const int32_t scoreShift = 0;
+        };
+
+    } // namespace qanomaly_detail
+
+    /**
+     * Reconstruction error of an autoencoder: a network trained to copy
+     * normal data through a narrow layer copies an anomaly badly, so the
+     * distance between its input and its output is an anomaly score.
+     *
+     *   score = floor(sqrt(mean over i of e_i^2))
+     *   e_i   = (input_scale / output_scale) (x_i - zx) - (y_i - zy)
+     *
+     * the root mean squared error in steps of the output's grid: in 1/256 of
+     * a step for T = int8_t, whole steps for T = int16_t, 65535 when it is
+     * larger. The input and the output are quantized on different grids, so
+     * the raw values cannot be subtracted: multiplier brings the input onto
+     * the output's grid first. The score fits QScoreHistogram, after a right
+     * shift that leaves as many bins as the device can hold, and QAbstentionGate
+     * (quncertainty.hpp); being a monotone function of the mean squared error,
+     * it ranks samples exactly as the mean squared error does, up to rounding.
+     *
+     * multiplier        : round(2^20 input_scale / output_scale), in
+     *                     [1, 2^23]; buildQReconstructionError makes it, and
+     *                     the code generators write the whole object with
+     *                     reconstruction=True
+     * input_zero_point,
+     * output_zero_point : the two grids' zero points
+     *
+     * To score a clip of several windows by its mean squared error, add up
+     * squaredError() over the windows and pass the sum and the number of
+     * values to score(sum, count); 2^25 values never overflow the sum.
+     */
+    template<typename T = int8_t>
+    struct QReconstructionError
+    {
+        typedef qanomaly_detail::ReconstructionTraits<T> Traits;
+
+        int32_t multiplier;
+        int32_t input_zero_point;
+        int32_t output_zero_point;
+
+        // The sum of e_i^2, in 1/256 of a squared output step (int8_t) or
+        // squared output steps (int16_t).
+        uint64_t squaredError(const T* input, const T* output, std::size_t n) const
+        {
+            typedef typename Traits::ProductType ProductType;
+            typedef typename Traits::SquareType SquareType;
+            const int32_t shift = 20 - Traits::fractionBits;
+            const ProductType half = static_cast<ProductType>(1) << (shift - 1);
+            uint64_t sum = 0;
+            for (std::size_t i = 0; i < n; ++i)
+            {
+                const ProductType x = static_cast<ProductType>(static_cast<int32_t>(input[i]) - input_zero_point);
+                const int32_t y = (static_cast<int32_t>(output[i]) - output_zero_point) * (1 << Traits::fractionBits);
+                const int32_t e = static_cast<int32_t>((x * multiplier + half) >> shift) - y;
+                sum += static_cast<SquareType>(static_cast<ProductType>(e) * e);
+            }
+            return sum;
+        }
+
+        // The score of count values whose squaredError() adds up to sum; 0
+        // when count is 0.
+        static uint16_t score(uint64_t sum, uint32_t count)
+        {
+            if (count == 0u)
+            {
+                return 0u;
+            }
+            if (sum >= (static_cast<uint64_t>(count) << (32 - Traits::scoreShift)))
+            {
+                return 65535u;
+            }
+            uint32_t remainder = 0;
+            return static_cast<uint16_t>(
+                detail::isqrt32(static_cast<uint32_t>((sum << Traits::scoreShift) / count), remainder));
+        }
+
+        uint16_t score(const T* input, const T* output, std::size_t n) const
+        {
+            return score(squaredError(input, output, n), static_cast<uint32_t>(n));
+        }
+    };
+
 } // namespace tinymind
 
 #if TINYMIND_ENABLE_FLOAT && TINYMIND_ENABLE_STD
@@ -743,6 +857,42 @@ namespace tinymind {
             bq = (bq > 2147483647.0) ? 2147483647.0 : ((bq < -2147483648.0) ? -2147483648.0 : bq);
             bias_out[k] = static_cast<int32_t>(bq);
         }
+        return true;
+    }
+
+    /**
+     * Build a QReconstructionError from the grids of an autoencoder's input
+     * and output, real = scale * (q - zero_point). Returns false, leaving
+     * out unchanged, when a scale is not a positive finite number, when the
+     * input's scale is more than 8 times the output's (the output cannot
+     * then cover the input's range, so the network cannot copy it), when it
+     * is less than 2^-21 of it, or when a zero point is outside T's range.
+     */
+    template<typename T>
+    inline bool buildQReconstructionError(float input_scale, int32_t input_zero_point,
+                                          float output_scale, int32_t output_zero_point,
+                                          QReconstructionError<T>& out)
+    {
+        if (!(input_scale > 0.0f) || !(output_scale > 0.0f) || !std::isfinite(input_scale) ||
+            !std::isfinite(output_scale))
+        {
+            return false;
+        }
+        const int32_t lowest = -(static_cast<int32_t>(1) << (8 * sizeof(T) - 1));
+        if ((input_zero_point < lowest) || (input_zero_point > -(lowest + 1)) ||
+            (output_zero_point < lowest) || (output_zero_point > -(lowest + 1)))
+        {
+            return false;
+        }
+        const double m = std::floor(1048576.0 * static_cast<double>(input_scale) /
+                                    static_cast<double>(output_scale) + 0.5);
+        if ((m < 1.0) || (m > 8388608.0))
+        {
+            return false;
+        }
+        out.multiplier = static_cast<int32_t>(m);
+        out.input_zero_point = input_zero_point;
+        out.output_zero_point = output_zero_point;
         return true;
     }
 

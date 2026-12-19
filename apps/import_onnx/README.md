@@ -230,6 +230,14 @@ my_model::forward(input, output, arena);   // int8 NHWC in, int8 out
     (`kModelUnsharedSize`), and the bytes live during the busiest layer, an
     overlapped pair counted at the least it can take (`kModelPeakLiveSize`),
     which no plan can go below;
+  * with `reconstruction=True`, for an autoencoder,
+    `modelReconstructionError(input, output)`: the root mean squared error
+    between the two from `cpp/qanomaly.hpp`, an anomaly score. The graph's
+    output must have its input's shape. A map of several channels against a
+    vector is refused, since `model.hpp` keeps the map in NHWC order and the
+    vector in the graph's; so are a softmax or `ArgMax` output, streaming
+    and weight blobs. `reconstruction_scores()` computes the same scores on
+    the host;
   * `kModelBuffers` (offset, size, live range and the layers stored in each
     buffer) and `kModelLayerNames`, for debugging and plotting;
   * `static_assert`s that each layer type's output size matches the size
@@ -470,6 +478,11 @@ cases check the refusals: `ceil_mode` average pooling with
 `count_include_pad` 1, a group that does not divide the channels, an
 unsupported op, a
 softmax over another axis, and a tensor requantized between two layers.
+
+`modelReconstructionError()` on a convolutional autoencoder of 3-channel maps
+equals the error computed in float from the model's grids, to the rounding
+the header documents, and equals `reconstruction_scores()` exactly; an
+encoder of the same maps with a dense output is refused.
 
 The model code generation tests build `model.hpp` for the same models,
 freestanding (`FLOAT=0`, `STD=0`), and require its outputs to equal the
