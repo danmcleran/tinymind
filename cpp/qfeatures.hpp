@@ -623,8 +623,10 @@ namespace tinymind {
             {
                 const int32_t v0 = static_cast<int32_t>(x[i]);
                 const uint32_t q0 = static_cast<uint32_t>(v0 * v0);
-                high += v0 * static_cast<int32_t>(q0 >> 15);
-                low += v0 * static_cast<int32_t>(q0 & 0x7FFFu);
+                const int32_t high0 = v0 * static_cast<int32_t>(q0 >> 15);
+                const int32_t low0 = v0 * static_cast<int32_t>(q0 & 0x7FFFu);
+                high += high0;
+                low += low0;
             }
             return high * 32768 + low;
         }
