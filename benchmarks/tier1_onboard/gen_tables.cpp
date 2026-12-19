@@ -605,6 +605,13 @@ int main(int argc, char* argv[])
         hMnv3 = t1::fnv(hMnv3, &mnv3::kTflmOutput[s * 10], 10);
     }
     std::fprintf(f, "#define HASH_MNV3 0x%08Xu\n", hMnv3);
+    // The autoencoder's outputs and reconstruction errors on the same digits.
+    static int8_t aeIn[t1::kFrames][64];
+    static int8_t aeOut[t1::kFrames][64];
+    alignas(autoencoder_digits::kModelArenaAlignment) static int8_t aeArena[autoencoder_digits::kModelArenaSize];
+    uint32_t hAe[2];
+    t1::hashAutoencoder(pixels, aeIn, aeOut, aeArena, hAe);
+    std::fprintf(f, "#define HASH_AUTOENCODER 0x%08Xu\n#define HASH_RECONSTRUCTION 0x%08Xu\n", hAe[0], hAe[1]);
     std::fprintf(f, "#define HASH_INT8 0x%08Xu\n#define HASH_INT4 0x%08Xu\n#define HASH_16X8 0x%08Xu\n"
                     "#define HASH_MEL 0x%08Xu\n#define HASH_MFCC 0x%08Xu\n#define HASH_KMEANS 0x%08Xu\n"
                     "#define HASH_GAUSSIAN 0x%08Xu\n#define HASH_LEARN 0x%08Xu\n",

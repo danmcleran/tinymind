@@ -45,6 +45,8 @@
 //                  the spectral summary (QBandEnergies), the time-domain
 //                  statistics (QTimeStats), and the fault classifier over 9
 //                  band features and over 32 log-mel bands
+//   WORK_AUTOENCODER  examples/tflite_autoencoder_digits_int8: the autoencoder's
+//                  forward() and its reconstruction error (QReconstructionError)
 //   WORK_DETECT    detection post-processing (QDetectionPostProcess): 192
 //                  anchors, 3 classes, fast and regular NMS; with DETECT_SSD
 //                  (F411) also SSD MobileNet v1's 1,917 anchors x 90 classes
@@ -68,8 +70,9 @@
 
 #if !defined(WORK_INT8) && !defined(WORK_INT4) && !defined(WORK_PALETTE) && !defined(WORK_BLOB) && \
     !defined(WORK_MNV3) && !defined(WORK_16X8) && !defined(WORK_FEATURES) && !defined(WORK_DETECT) && \
-    !defined(WORK_TRAIN) && !defined(WORK_TTA) && !defined(WORK_SPEECH) && !defined(WORK_FAULTS)
-#error "define one of WORK_INT8, WORK_INT4, WORK_PALETTE, WORK_BLOB, WORK_MNV3, WORK_16X8, WORK_TTA, WORK_FEATURES, WORK_FAULTS, WORK_DETECT, WORK_TRAIN, WORK_SPEECH"
+    !defined(WORK_TRAIN) && !defined(WORK_TTA) && !defined(WORK_SPEECH) && !defined(WORK_FAULTS) && \
+    !defined(WORK_AUTOENCODER)
+#error "define one of WORK_INT8, WORK_INT4, WORK_PALETTE, WORK_BLOB, WORK_MNV3, WORK_16X8, WORK_TTA, WORK_FEATURES, WORK_FAULTS, WORK_AUTOENCODER, WORK_DETECT, WORK_TRAIN, WORK_SPEECH"
 #endif
 
 #if defined(WORK_MNV3)
@@ -92,7 +95,7 @@ namespace
 {
 
 uint32_t gT[REPS];
-#if defined(WORK_FEATURES) || defined(WORK_FAULTS)
+#if defined(WORK_FEATURES) || defined(WORK_FAULTS) || defined(WORK_AUTOENCODER)
 // Only the anomaly scores and classes return a value to keep; clang reports
 // the variable as unused in every other image (gcc does not).
 volatile int32_t gSink;
@@ -554,6 +557,13 @@ bool speechFeatures()
     }
     return fnv1a(&gFeatures[0][0], sizeof(gFeatures)) == micro_speech_reference::kFeatureHash[0];
 }
+#elif defined(WORK_AUTOENCODER)
+alignas(autoencoder_digits::kModelArenaAlignment) int8_t gArena[autoencoder_digits::kModelArenaSize];
+int8_t gIn[t1::kFrames][autoencoder_digits::kModelInputSize];
+int8_t gOut[t1::kFrames][autoencoder_digits::kModelOutputSize];
+
+void oneModel() { t1::runAutoencoder(gIn[0], gOut[0], gArena); }
+void oneError() { gSink = t1::runReconstructionError(gIn[0], gOut[0]); }
 #elif !defined(WORK_DETECT) && !defined(WORK_TRAIN)
 void oneModel() { runOne(0); }
 #endif
@@ -733,6 +743,29 @@ int main()
     }
     report("classify_32x4", stackOf(oneMelCls), h[5] == HASH_FAULT_MEL_CLS);
     kv("workspace_ram", static_cast<uint32_t>(sizeof(gWs)));
+    board_puts("\n");
+#elif defined(WORK_AUTOENCODER)
+    uint32_t h[2];
+    t1::hashAutoencoder(kDigitPixels, gIn, gOut, gArena, h);
+    oneModel();
+    for (int r = 0; r < REPS; ++r)
+    {
+        const uint32_t s = static_cast<uint32_t>(r) % t1::kFrames;
+        const uint32_t a = board_cycles();
+        t1::runAutoencoder(gIn[s], gOut[s], gArena);
+        gT[r] = board_cycles() - a;
+    }
+    report("autoencoder_int8", stackOf(oneModel), h[0] == HASH_AUTOENCODER);
+    oneError();
+    for (int r = 0; r < REPS; ++r)
+    {
+        const uint32_t s = static_cast<uint32_t>(r) % t1::kFrames;
+        const uint32_t a = board_cycles();
+        gSink = t1::runReconstructionError(gIn[s], gOut[s]);
+        gT[r] = board_cycles() - a;
+    }
+    report("reconstruction_error_64", stackOf(oneError), h[1] == HASH_RECONSTRUCTION);
+    kv("arena_ram", static_cast<uint32_t>(sizeof(gArena)));
     board_puts("\n");
 #elif !defined(WORK_FEATURES)
     for (uint32_t s = 0; s < t1::kFrames; ++s)

@@ -151,6 +151,9 @@ these exactly.
 **FOMO detection on digit scenes (int8)** — a generated int8 model with a per-cell softmax and `QFomoDecoder` find the digits in 32 x 32 scenes as centroids: precision 0.963 and recall 0.955 on 1,522 test digits, every output equal to TFLite Micro's; precision and recall over the score threshold on the right.
 ![FOMO detections and the threshold curve]({{ site.baseurl }}/assets/plots/tflite_fomo_digits_int8.png)
 
+**Autoencoder anomaly detection (int8)** — a generated int8 autoencoder trained on the digits 0 to 4 flags what it cannot copy: images beside their reconstructions, the reconstruction errors of normal digits, unseen digits and three kinds of damage, AUROC against two Gaussian detectors, and the alarm rate over a stream.
+![Autoencoder anomaly detection]({{ site.baseurl }}/assets/plots/tflite_autoencoder_digits_int8.png)
+
 ## Mixture-of-Experts
 
 **int8 MoE regime routing** — a top-1 router partitions the input domain into three regimes; one of three linear experts runs per inference (color blocks = the routing map).

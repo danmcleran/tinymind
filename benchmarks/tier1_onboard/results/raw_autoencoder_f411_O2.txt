@@ -1,0 +1,8 @@
+img=autoencoder board=f411 level=O2 dsp=0 toolchain=gcc compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
+size   16728	      0	   1272	  18000	   4650	build/f411/O2/autoencoder.elf
+# begin bench
+work=autoencoder_int8 med=37769 min=37751 max=37793 stack=140 match=1 
+work=reconstruction_error_64 med=1137 min=1132 max=1137 stack=120 match=1 
+arena_ram=112 
+stack_baseline=120 static_ram=1272 
+# end bench

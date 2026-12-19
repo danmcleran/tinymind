@@ -50,6 +50,9 @@
 #include "../../examples/int8_on_device_training/model_last_two_q.hpp"
 #include "../../examples/int8_on_device_training/model_all_bias_head.hpp"
 #include "../../examples/int8_on_device_training/model_all_bias_head_q.hpp"
+// The autoencoder of examples/tflite_autoencoder_digits_int8.
+#include "../../examples/tflite_autoencoder_digits_int8/model.hpp"
+#include "../../examples/tflite_autoencoder_digits_int8/reference.hpp"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -719,6 +722,36 @@ uint32_t hashTraining(const uint8_t (*pixels)[64], typename M::Params& params, i
         h = fnv(h, out, digits::kModelOutputSize);
     }
     return h;
+}
+
+// examples/tflite_autoencoder_digits_int8: the model and its anomaly score,
+// on the same digits as the other models. Leaves the inputs and the outputs
+// in in and out; h receives the hash of the outputs and that of the scores.
+__attribute__((noinline)) inline void runAutoencoder(const int8_t* in, int8_t* out, int8_t* arena)
+{
+    autoencoder_digits::forward(in, out, arena);
+}
+
+__attribute__((noinline)) inline uint16_t runReconstructionError(const int8_t* in, const int8_t* out)
+{
+    return autoencoder_digits::modelReconstructionError(in, out);
+}
+
+inline void hashAutoencoder(const uint8_t (*pixels)[64], int8_t (*in)[64], int8_t (*out)[64], int8_t* arena,
+                            uint32_t* h)
+{
+    h[0] = h[1] = 0x811C9DC5u;
+    for (size_t s = 0; s < kFrames; ++s)
+    {
+        for (size_t p = 0; p < 64; ++p)
+        {
+            in[s][p] = autoencoder_digits::kPixelToInput[pixels[s][p]];
+        }
+        runAutoencoder(in[s], out[s], arena);
+        const uint16_t score = runReconstructionError(in[s], out[s]);
+        h[0] = fnv(h[0], out[s], 64);
+        h[1] = fnv(h[1], &score, 1);
+    }
 }
 
 } // namespace t1

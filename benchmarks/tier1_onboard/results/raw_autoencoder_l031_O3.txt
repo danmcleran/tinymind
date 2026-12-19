@@ -1,0 +1,8 @@
+img=autoencoder board=l031 level=O3 dsp=0 toolchain=gcc compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
+size   16996	      0	   1276	  18272	   4760	build/l031/O3/autoencoder.elf
+# begin bench
+work=autoencoder_int8 med=94010 min=94005 max=94013 stack=356 match=1 
+work=reconstruction_error_64 med=2209 min=2204 max=2213 stack=144 match=1 
+arena_ram=112 
+stack_baseline=144 static_ram=1276 
+# end bench

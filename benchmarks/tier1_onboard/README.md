@@ -20,6 +20,9 @@ Cycles per call, measured on three Cortex-M boards, for what #295 to #300 added:
   (`IMG=faults`): 256-sample log-mel frames with 32 and 8 bands (no pre-emphasis), `QBandEnergies<256, 8>` with
   its spectral summary, `QTimeStats<256>`, and the fault classifier (an int8 map, then one full-covariance
   Gaussian per condition, four conditions) over 9 band features and over 32 log-mel bands;
+* the autoencoder of [`examples/tflite_autoencoder_digits_int8`](../../examples/tflite_autoencoder_digits_int8)
+  (`IMG=autoencoder`): its `forward()` (four dense layers and a sigmoid, 6,912 weights) and its reconstruction
+  error, `QReconstructionError` over 64 int8 values;
 * detection post-processing, `QDetectionPostProcess` (`IMG=detect`): a small detector's heads, 8 x 8 cells
   x 3 anchors (192) with 3 classes and a background column, in the fast and the regular form (10
   detections, score threshold 0.5, IoU 0.6), and on the F411 and the H753 SSD MobileNet v1's shape, 1,917 anchors over
@@ -42,7 +45,7 @@ Cycles per call, measured on three Cortex-M boards, for what #295 to #300 added:
   [NUCLEO-H753ZI](#nucleo-h753zi-cortex-m7-400-mhz) below.
 * arm-none-eabi-gcc 13.2.1, `-std=c++14`, at `-O2` and `-O3`. The board support and the ST-LINK selection are
   shared with [`../framework_comparison_f411`](../framework_comparison_f411).
-* One workload group per image (`IMG=int8 | int4 | palette | blob | mnv3 | 16x8 | tta | features | faults | detect | speech`), so that each fits the L031K6's flash (all but `mnv3` and `speech`, which need more than its 32 KB; the L031's `detect` image leaves out SSD MobileNet's shape, and its `tta` image fits at `-O2` only and leaves out `forward()` and `calibrate()`).
+* One workload group per image (`IMG=int8 | int4 | palette | blob | mnv3 | 16x8 | tta | features | faults | autoencoder | detect | speech`), so that each fits the L031K6's flash (all but `mnv3` and `speech`, which need more than its 32 KB; the L031's `detect` image leaves out SSD MobileNet's shape, and its `tta` image fits at `-O2` only and leaves out `forward()` and `calibrate()`).
   On the F411 and the H753 the model images also time each layer on its own (`LAYERS=1`, too big for the L031K6): the
   seven layer objects of the generated model, called in `forward()`'s order, each in its own `noinline`
   function, with the final output checked against `forward()`'s.
@@ -171,6 +174,18 @@ it from 83,981 to 45,542 cycles on the L031 at `-O3` (89,203 to 59,978 at `-Os`)
 the F411 and from 13,338 to 10,418 on the H753, with every output unchanged. The 32-feature classifier is
 slower at `-O3` than at `-O2` on the F411 and the H753. Its stack above the harness's at `-O3` on the L031:
 112 bytes for log-mel, 200 for the bands, 552 for `QTimeStats` and 92 for the classifier.
+
+### Autoencoder and its reconstruction error (`IMG=autoencoder`)
+
+| | F411 -O3 | F411 -O2 | L031 -O3 | L031 -O2 | H753 -O3 | H753 -O2 |
+|---|---:|---:|---:|---:|---:|---:|
+| Autoencoder, 64-48-8-48-64 | 37,309 | 37,769 | 94,010 (2.94) | 91,079 | 20,117 | 21,085 |
+| Autoencoder, Arm DSP backend | 25,271 | 25,822 | - | - | 12,923 | 13,399 |
+| Reconstruction error, 64 values | 1,203 | 1,137 | 2,209 (0.07) | 2,208 | 1,026 | 1,025 |
+
+The score is 2.3% of the model's time on the Cortex-M0+ and 3.2% on the Cortex-M4 (4.8% with the DSP backend).
+It needs one 32-bit multiply to bring each input value onto the output's grid and one for the square; only the
+sum and one division are 64 bits wide.
 
 ### micro_speech (`IMG=speech`, F411)
 
@@ -480,6 +495,7 @@ make DSP=1 all-run                  # F411 with the Arm DSP backend
 make BOARD=l031 LEVEL=O2 all-run    # Cortex-M0+
 make BOARD=l031 IMG=features run    # one image
 make BOARD=l031 IMG=faults run      # examples/vibration_faults' front ends and classifier
+make BOARD=l031 IMG=autoencoder run # an int8 autoencoder and its reconstruction error
 make BOARD=l031 LEVEL=O2 IMG=train TRAIN=sparse run   # one training method on the L031
 make BOARD=l031 IMG=train VALUE=q TRAIN=sparse run    # the same with q12.20 deltas
 make BOARD=h753 all-run             # Cortex-M7 (also DSP=1, LEVEL=O2)

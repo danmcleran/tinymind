@@ -5,7 +5,7 @@
 # learning step. Shares the board support and the ST-LINK selection of
 # ../framework_comparison_f411. See README.md.
 #
-# One workload group per image (IMG=int8 | int4 | palette | blob | mnv3 | 16x8 | tta | features | faults | detect | speech | train), so each
+# One workload group per image (IMG=int8 | int4 | palette | blob | mnv3 | 16x8 | tta | features | faults | autoencoder | detect | speech | train), so each
 # fits the L031K6's 32 KB of flash:
 #
 #   make IMG=int8                build build/<BOARD>/<LEVEL>/<IMG>.elf
@@ -66,6 +66,9 @@ else ifeq ($(IMG),features)
   WORK = WORK_FEATURES
 else ifeq ($(IMG),faults)
   WORK = WORK_FAULTS
+else ifeq ($(IMG),autoencoder)
+  # examples/tflite_autoencoder_digits_int8 and its reconstruction error.
+  WORK = WORK_AUTOENCODER
 else ifeq ($(IMG),detect)
   WORK = WORK_DETECT
   # SSD MobileNet's 1,917 anchors x 91 scores (174 KB per input, 49 KB of
@@ -99,7 +102,7 @@ else ifeq ($(IMG),train)
     TRAIN_SUFFIX := _q$(TRAIN_SUFFIX)
   endif
 else
-  $(error IMG must be int8, int4, palette, blob, mnv3, 16x8, tta, features, faults, detect, speech or train)
+  $(error IMG must be int8, int4, palette, blob, mnv3, 16x8, tta, features, faults, autoencoder, detect, speech or train)
 endif
 
 # DSP=1 (F411 and H753) turns on the Arm DSP backend (SMLAD dot products),
@@ -125,7 +128,7 @@ endif
 BIG_BOARD = $(filter $(BOARD),f411 h753)
 ifeq ($(BIG_BOARD),)
   LAYERS ?= 0
-else ifneq ($(filter $(IMG),blob mnv3 faults detect tta speech),)
+else ifneq ($(filter $(IMG),blob mnv3 faults autoencoder detect tta speech),)
   LAYERS ?= 0
 else
   LAYERS ?= 1
@@ -174,7 +177,8 @@ LD       = -L$(FC)/board -T $(LDSCRIPT) -nostartfiles --specs=nano.specs --specs
 TM_HDRS  = $(shell find $(TM)/cpp $(TM)/include -name '*.hpp' -o -name '*.h') $(wildcard $(DIGITS)/*.hpp) \
            $(wildcard $(TM)/examples/int8_on_device_training/*.hpp) \
            $(wildcard $(TM)/examples/tflite_mobilenet_v3_int8/*.hpp) \
-           $(wildcard $(TM)/examples/tflite_micro_speech_int8/*.hpp)
+           $(wildcard $(TM)/examples/tflite_micro_speech_int8/*.hpp) \
+           $(wildcard $(TM)/examples/tflite_autoencoder_digits_int8/*.hpp)
 
 all: $(B)/$(IMG).elf
 
@@ -225,7 +229,7 @@ run: $(B)/$(IMG).elf
 TRAIN_METHODS = head bias bias_head sparse last_two
 
 all-run:
-	@for img in int8 int4 palette blob mnv3 16x8 tta features faults detect speech; do \
+	@for img in int8 int4 palette blob mnv3 16x8 tta features faults autoencoder detect speech; do \
 	  if [ "$(BOARD)$(LEVEL)$$img" = l031O3tta ]; then echo "IMG=tta: skipped on the L031 at -O3 (does not fit its flash); run LEVEL=O2"; continue; fi; \
 	  if [ "$(BOARD)$$img" = l031speech ]; then echo "IMG=speech: skipped on the L031 (does not fit its flash)"; continue; fi; \
 	  if [ "$(BOARD)$$img" = l031mnv3 ]; then echo "IMG=mnv3: skipped on the L031 (does not fit its flash)"; continue; fi; \
