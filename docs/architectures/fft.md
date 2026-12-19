@@ -314,6 +314,8 @@ tinymind::QRFFT1D<N>::magnitudeSquared(re, im, power);
 
 It packs the samples into N/2 complex values (even samples real, odd samples imaginary), runs an N/2-point complex FFT on them, and separates the even and odd spectra in a final split step. At N = 256 that is 448 butterflies, 64 of them multiply-free, plus 128 split outputs, against 1,024 butterflies for `QFFT1D<256>`. Measured on three Cortex-M boards, it runs a little over twice as fast as `QFFT1D` with a zeroed imaginary buffer (see the table below). It reads the samples from a const buffer it leaves unchanged and writes N + 2 int16 values of output: when the samples already sit in their own buffer (an ADC or DMA buffer), that is the whole work space, against the 2N values `QFFT1D` needs for its in-place real and imaginary buffers. Counting the input buffer, `QRFFT1D` uses two int16 values more.
 
+To turn a frame into model features rather than a spectrum, `QBandEnergies<N, NumBands>` (`cpp/qfeatures.hpp`) adds a Q1.15 window and a per-frame block scale in front of `QRFFT1D`, and returns natural-log energies in rectangular bands of bins, the broadband log energy, the spectral centroid and the peak bin. [Vibration fault classification]({{ site.baseurl }}/examples/vibration_faults) compares it with the log-mel front end, `QLogMelSpectrogram`.
+
 Cycles per forward transform at `-O3`, arm-none-eabi-gcc 13.2.1, twiddle tables in flash, median of 33 runs; both transforms reproduce the host's output bit for bit:
 
 | N | Cortex-M4F (F411) `QFFT1D` | `QRFFT1D` | Speedup | Cortex-M0+ (L031) `QFFT1D` | `QRFFT1D` | Speedup | Cortex-M7 (H753) `QFFT1D` | `QRFFT1D` | Speedup |
