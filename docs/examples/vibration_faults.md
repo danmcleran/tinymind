@@ -52,18 +52,18 @@ What the results show:
 - **The time-domain statistics do not pay for themselves on this machine.**
   - On their own they catch the bearing defect, whose impacts raise the crest factor and kurtosis. They cannot reliably separate imbalance or looseness from normal running.
   - Added to the bands, they lower accuracy.
-  - On the Cortex-M0+ they cost more than the bands.
+  - On the Cortex-M0+ they cost 60% as many cycles as the bands.
 
 Cycles per frame, measured on the boards with every output bit-exact with the host ([`benchmarks/tier1_onboard`](https://github.com/danmcleran/tinymind/tree/master/benchmarks/tier1_onboard), `IMG=faults`, `-O3`):
 
 | Workload | NUCLEO-L031K6 (Cortex-M0+) | NUCLEO-F411RE (Cortex-M4) |
 |---|---|---|
-| `QLogMelSpectrogram<256, 32>` | 130,800 | 39,290 |
-| `QLogMelSpectrogram<256, 8>` | 122,102 | 36,927 |
-| `QBandEnergies<256, 8>` | 75,872 | 35,077 |
-| `QTimeStats<256>` | 83,981 | 24,176 |
-| Classifier, 9 features | 6,641 | 2,454 |
-| Classifier, 32 features | 49,807 | 29,300 |
+| `QLogMelSpectrogram<256, 32>` | 130,800 | 39,322 |
+| `QLogMelSpectrogram<256, 8>` | 122,102 | 36,947 |
+| `QBandEnergies<256, 8>` | 75,866 | 35,077 |
+| `QTimeStats<256>` | 45,542 | 16,341 |
+| Classifier, 9 features | 6,641 | 2,451 |
+| Classifier, 32 features | 49,807 | 29,312 |
 
 On the L031K6 at 32 MHz, the bands and their classifier take 2.6 ms per 40 ms frame, 6.4% of the CPU. The 32-band log-mel pipeline takes 5.6 ms, 14%.
 

@@ -1,12 +1,12 @@
 img=faults board=f411 level=O2 dsp=0 toolchain=gcc compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
-size   18844	      0	   3128	  21972	   55d4	build/f411/O2/faults.elf
+size   19640	      0	   3128	  22768	   58f0	build/f411/O2/faults.elf
 # begin bench
-work=logmel_256x32 med=39743 min=39687 max=39753 stack=312 match=1 
-work=logmel_256x8 med=38036 min=38026 max=38055 stack=312 match=1 
-work=bands_256x8 med=37152 min=37144 max=37160 stack=328 match=1 
-work=timestats_256 med=24187 min=23980 max=24280 stack=600 match=1 
-work=classify_9x4 med=3191 min=3191 max=3194 stack=204 match=1 
-work=classify_32x4 med=21692 min=21692 max=21695 stack=212 match=1 
+work=logmel_256x32 med=39727 min=39639 max=39734 stack=312 match=1 
+work=logmel_256x8 med=38019 min=38012 max=38026 stack=312 match=1 
+work=bands_256x8 med=37142 min=37132 max=37148 stack=328 match=1 
+work=timestats_256 med=16336 min=15767 max=16405 stack=608 match=1 
+work=classify_9x4 med=3192 min=3192 max=3195 stack=204 match=1 
+work=classify_32x4 med=21671 min=21671 max=21674 stack=212 match=1 
 workspace_ram=1028 
 stack_baseline=168 static_ram=3128 
 # end bench

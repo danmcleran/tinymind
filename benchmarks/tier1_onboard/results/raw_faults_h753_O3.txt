@@ -1,11 +1,11 @@
 img=faults board=h753 level=O3 dsp=0 toolchain=gcc compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
-size   23308	      0	   3128	  26436	   6744	build/h753/O3/faults.elf
+size   24068	      0	   3128	  27196	   6a3c	build/h753/O3/faults.elf
 # begin bench
-work=logmel_256x32 med=22568 min=22510 max=22648 stack=248 match=1 
-work=logmel_256x8 med=21268 min=21234 max=21361 stack=248 match=1 
-work=bands_256x8 med=20707 min=20678 max=20754 stack=264 match=1 
-work=timestats_256 med=13338 min=13174 max=13434 stack=584 match=1 
-work=classify_9x4 med=1438 min=1438 max=1448 stack=172 match=1 
+work=logmel_256x32 med=22568 min=22512 max=22650 stack=248 match=1 
+work=logmel_256x8 med=21269 min=21235 max=21362 stack=248 match=1 
+work=bands_256x8 med=20702 min=20687 max=20739 stack=264 match=1 
+work=timestats_256 med=10418 min=9996 max=10509 stack=592 match=1 
+work=classify_9x4 med=1438 min=1438 max=1440 stack=172 match=1 
 work=classify_32x4 med=12888 min=12888 max=12892 stack=176 match=1 
 workspace_ram=1028 
 stack_baseline=152 static_ram=3128 

@@ -323,6 +323,14 @@ BOOST_AUTO_TEST_CASE(qfeatures_time_stats_edge_cases)
     BOOST_TEST(got.kurtosis == 0);
     BOOST_TEST(got.zero_crossings == 0u);
 
+    // The same length with one sample changed: the moments now run.
+    flat[5] = 1234;
+    Worst flatWorst;
+    check<16, 8>(flat, flatWorst);
+    BOOST_TEST(flatWorst.level <= 0.5001);
+    BOOST_TEST(flatWorst.skewness <= 0.51);
+    BOOST_TEST(flatWorst.kurtosis <= 0.51);
+
     // The int16 rails at the longest window: every intermediate at its
     // largest. Alternating -32768 / 32767 has skewness 0 and kurtosis -2.
     std::vector<int16_t> rails(16384);
@@ -359,6 +367,107 @@ BOOST_AUTO_TEST_CASE(qfeatures_time_stats_edge_cases)
     BOOST_TEST(got.peak_to_peak == 9);
     BOOST_TEST(got.peak == 6);       // |10 - 4|
     BOOST_TEST(got.zero_crossings == 1u);
+}
+
+namespace qfeatures_test
+{
+    // The narrow (32-bit products) and wide (64-bit products) sums of cubes
+    // and fourth powers over one window, which must agree exactly.
+    template<std::size_t N>
+    bool productFormsAgree(const int16_t* x)
+    {
+        namespace d = tinymind::qfeatures_detail;
+        const int64_t cubesNarrow = d::sumCubes<N, true>(x);
+        const int64_t cubesWide = d::sumCubes<N, false>(x);
+        const d::U128 fourthsNarrow = d::sumFourths<N, true>(x);
+        const d::U128 fourthsWide = d::sumFourths<N, false>(x);
+        return (cubesNarrow == cubesWide) && (fourthsNarrow.hi == fourthsWide.hi) && (fourthsNarrow.lo == fourthsWide.lo);
+    }
+
+    template<std::size_t N>
+    int countProductFormMismatches(std::mt19937& rng, int trials)
+    {
+        std::vector<int16_t> x(N);
+        int mismatches = 0;
+        for (int t = 0; t < trials; ++t)
+        {
+            makeWindow(rng, t % 5, x.data(), N);
+            mismatches += productFormsAgree<N>(x.data()) ? 0 : 1;
+        }
+        return mismatches;
+    }
+
+    // floor(sqrt(x)) is r exactly when r^2 <= x < (r + 1)^2.
+    bool isFloorSqrt(uint64_t x, uint64_t r)
+    {
+        namespace d = tinymind::qfeatures_detail;
+        d::U128 value;
+        value.hi = 0;
+        value.lo = x;
+        const d::U128 below = d::multiply64(r, r);
+        const d::U128 above = d::multiply64(r + 1u, r + 1u);
+        return !d::less128(value, below) && d::less128(value, above);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(qfeatures_time_stats_product_forms_agree)
+{
+    using namespace qfeatures_test;
+    // The rails: every square, cube and fourth power at its largest, and
+    // -32768, whose square 2^30 is the one that fills the 15-bit split.
+    std::vector<int16_t> rails(16384);
+    for (std::size_t i = 0; i < rails.size(); ++i)
+    {
+        rails[i] = static_cast<int16_t>((i % 3 == 0) ? 32767 : -32768);
+    }
+    BOOST_TEST(productFormsAgree<16384>(rails.data()));
+    std::fill(rails.begin(), rails.end(), static_cast<int16_t>(-32768));
+    BOOST_TEST(productFormsAgree<16384>(rails.data()));
+    BOOST_TEST(productFormsAgree<16383>(rails.data()));
+
+    // Random windows, even and odd lengths (the narrow loops take samples
+    // in pairs).
+    std::mt19937 rng(21);
+    BOOST_TEST(countProductFormMismatches<256>(rng, 500) == 0);
+    BOOST_TEST(countProductFormMismatches<255>(rng, 500) == 0);
+    BOOST_TEST(countProductFormMismatches<3>(rng, 2000) == 0);
+    BOOST_TEST(countProductFormMismatches<2>(rng, 2000) == 0);
+}
+
+BOOST_AUTO_TEST_CASE(qfeatures_isqrt64_is_exact)
+{
+    using namespace qfeatures_test;
+    namespace d = tinymind::qfeatures_detail;
+    const uint64_t edges[] = {0u, 1u, 2u, 3u, 4u, 0xFFFFFFFFull, 0x100000000ull, 0x100000001ull,
+                              0xFFFFFFFE00000001ull, 0xFFFFFFFE00000000ull, 0xFFFFFFFFFFFFFFFFull};
+    for (std::size_t i = 0; i < sizeof(edges) / sizeof(edges[0]); ++i)
+    {
+        BOOST_TEST(isFloorSqrt(edges[i], d::isqrt64(edges[i])));
+    }
+    // Squares and their neighbours across every bit length, and random
+    // values of every bit length.
+    std::mt19937_64 rng(22);
+    int failures = 0;
+    for (int bits = 1; bits <= 32; ++bits)
+    {
+        for (int k = 0; k < 200; ++k)
+        {
+            const uint64_t root = (rng() >> (64 - bits)) | (static_cast<uint64_t>(1) << (bits - 1));
+            const uint64_t square = root * root;
+            failures += isFloorSqrt(square, d::isqrt64(square)) ? 0 : 1;
+            failures += isFloorSqrt(square - 1u, d::isqrt64(square - 1u)) ? 0 : 1;
+            failures += isFloorSqrt(square + 1u, d::isqrt64(square + 1u)) ? 0 : 1;
+        }
+    }
+    for (int bits = 1; bits <= 64; ++bits)
+    {
+        for (int k = 0; k < 200; ++k)
+        {
+            const uint64_t x = rng() >> (64 - bits);
+            failures += isFloorSqrt(x, d::isqrt64(x)) ? 0 : 1;
+        }
+    }
+    BOOST_TEST(failures == 0);
 }
 
 BOOST_AUTO_TEST_CASE(qfeatures_band_energies_match_double_reference)
