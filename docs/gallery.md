@@ -115,6 +115,9 @@ these exactly.
 **On-device vibration anomaly detection** — log-mel features of a synthetic machine and a k-means baseline learned frame by frame on the device: anomaly score over normal running and three growing faults, alarm rates, and how early each fault is caught, against a Euclidean k-means and a host-fitted Gaussian.
 ![Vibration anomaly detection]({{ site.baseurl }}/assets/plots/vibration_anomaly.png)
 
+**Vibration fault classification** — which fault (bearing, imbalance or looseness) on machines the classifier was not trained on: each feature set's prediction over one test machine's run, recall by fault severity, and balanced accuracy with and without the machine's own baseline, for `QBandEnergies`, `QTimeStats` and two log-mel front ends.
+![Vibration fault classification]({{ site.baseurl }}/assets/plots/vibration_faults.png)
+
 **Importer round trip (int8)** — a 3-8-4-2 MLP calibrated with three observers and cross-layer equalization; int8 vs float parity, error near 0.004.
 ![Importer int8 parity]({{ site.baseurl }}/assets/plots/import_demo_parity.png)
 

@@ -27,6 +27,7 @@
 #include "tinymind_platform.hpp"
 #include "qmel.hpp"
 #include "qanomaly.hpp"
+#include "qfeatures.hpp"
 #include "qdetection.hpp"
 
 // The generated digits models: int8, int4 weights, palettized weights, and 16x8.
@@ -371,6 +372,158 @@ inline void hashFeatures(const Mel& mel, const Mfcc& mfcc, const KMeans& km, con
         h[2] = fnv(h[2], &k, 1);
         h[3] = fnv(h[3], &g, 1);
         h[4] = fnv(h[4], &fg, 1);
+    }
+}
+
+// examples/vibration_faults: the 8-band log-mel front end, 8 rectangular
+// bands with the spectral summary, the time-domain statistics, and the fault
+// classifier (an int8 map, then one full-covariance Gaussian per condition)
+// over the bands and centroid (9 features) and over 32 log-mel bands.
+constexpr size_t kMelNarrow = 8;
+constexpr size_t kFaultBands = 8;
+constexpr size_t kFaultClasses = 4;
+constexpr size_t kBandFeatures = kFaultBands + 1;
+typedef tinymind::QLogMelSpectrogram<kMelN, kMelNarrow> MelNarrow;
+typedef tinymind::QBandEnergies<kMelN, kFaultBands> Bands;
+typedef tinymind::QTimeStats<kMelN> TimeStats;
+
+template<size_t F>
+struct FaultClassifier
+{
+    static constexpr size_t Triangle = F * (F + 1) / 2;
+
+    const int32_t* center;
+    const int32_t* gain;
+    const int16_t* whitening; // kFaultClasses x Triangle
+    const int32_t* offset;    // kFaultClasses x F
+    const uint8_t* shift;     // kFaultClasses
+    const int32_t* bias;      // kFaultClasses
+
+    // The condition with the lowest score, the largest likelihood.
+    int32_t classify(const int32_t* raw) const
+    {
+        int8_t q[F];
+        for (size_t f = 0; f < F; ++f)
+        {
+            const int64_t scaled = static_cast<int64_t>(raw[f] - center[f]) * gain[f];
+            int64_t v = (scaled + 32768) >> 16;
+            v = (v < -128) ? -128 : ((v > 127) ? 127 : v);
+            q[f] = static_cast<int8_t>(v);
+        }
+        int32_t best = 0;
+        int32_t bestScore = INT32_MAX;
+        for (size_t c = 0; c < kFaultClasses; ++c)
+        {
+            const tinymind::QGaussianAnomaly<F, 1> g = {whitening + c * Triangle, offset + c * F, shift + c,
+                                                       bias + c};
+            const int32_t score = g.score(q);
+            if (score < bestScore)
+            {
+                bestScore = score;
+                best = static_cast<int32_t>(c);
+            }
+        }
+        return best;
+    }
+};
+
+typedef FaultClassifier<kBandFeatures> BandClassifier;
+typedef FaultClassifier<kBands> MelClassifier;
+
+__attribute__((noinline)) inline void runMelNarrow(const MelNarrow& mel, const int16_t* frame, int16_t* logMel,
+                                                   tinymind::QMelWorkspace<kMelN>& ws)
+{
+    mel.forward(frame, 0, logMel, ws);
+}
+
+__attribute__((noinline)) inline void runBands(const Bands& bands, const int16_t* frame, int16_t* energy,
+                                               tinymind::QSpectralSummary& summary,
+                                               tinymind::QSpectrumWorkspace<kMelN>& ws)
+{
+    bands.forward(frame, energy, summary, ws);
+}
+
+__attribute__((noinline)) inline void runTimeStats(const int16_t* frame, tinymind::QTimeStatsResult& out)
+{
+    const TimeStats stats = {};
+    stats.forward(frame, out);
+}
+
+__attribute__((noinline)) inline int32_t runBandClassifier(const BandClassifier& c, const int32_t* raw)
+{
+    return c.classify(raw);
+}
+
+__attribute__((noinline)) inline int32_t runMelClassifier(const MelClassifier& c, const int32_t* raw)
+{
+    return c.classify(raw);
+}
+
+// The classifiers' inputs, as examples/vibration_faults forms them: the band
+// energies less the broadband energy, then the centroid; the log-mel bands
+// less their mean.
+inline void bandFeatures(const int16_t* energy, const tinymind::QSpectralSummary& summary, int32_t* raw)
+{
+    for (size_t m = 0; m < kFaultBands; ++m)
+    {
+        raw[m] = static_cast<int32_t>(energy[m]) - summary.broadband;
+    }
+    raw[kFaultBands] = static_cast<int32_t>(summary.centroid);
+}
+
+inline void melFeatures(const int16_t* logMel, int32_t* raw)
+{
+    int32_t mean = 0;
+    for (size_t m = 0; m < kBands; ++m)
+    {
+        mean += logMel[m];
+    }
+    mean /= static_cast<int32_t>(kBands);
+    for (size_t m = 0; m < kBands; ++m)
+    {
+        raw[m] = logMel[m] - mean;
+    }
+}
+
+// mel (32 bands, no pre-emphasis), mel (8 bands), bands, time statistics and
+// the two classifiers' hashes, in that order; rawBands and rawMel receive
+// the classifiers' inputs for each frame.
+inline void hashFaults(const Mel& mel, const MelNarrow& narrow, const Bands& bands, const BandClassifier& bandCls,
+                       const MelClassifier& melCls, tinymind::QMelWorkspace<kMelN>& ws, int16_t* frame,
+                       int32_t (*rawBands)[kBandFeatures], int32_t (*rawMel)[kBands], uint32_t* h)
+{
+    for (int i = 0; i < 6; ++i)
+    {
+        h[i] = 0x811C9DC5u;
+    }
+    for (uint32_t s = 0; s < kFrames; ++s)
+    {
+        makeFrame(frame, kMelN, s + 1);
+        int16_t logMel[kBands];
+        runMel(mel, frame, logMel, ws);
+        h[0] = fnv(h[0], logMel, kBands);
+        melFeatures(logMel, rawMel[s]);
+        int16_t logNarrow[kMelNarrow];
+        runMelNarrow(narrow, frame, logNarrow, ws);
+        h[1] = fnv(h[1], logNarrow, kMelNarrow);
+        int16_t energy[kFaultBands];
+        tinymind::QSpectralSummary summary;
+        runBands(bands, frame, energy, summary, ws);
+        h[2] = fnv(h[2], energy, kFaultBands);
+        h[2] = fnv(h[2], &summary.broadband, 1);
+        h[2] = fnv(h[2], &summary.peak_bin, 1);
+        h[2] = fnv(h[2], &summary.centroid, 1);
+        bandFeatures(energy, summary, rawBands[s]);
+        tinymind::QTimeStatsResult stats;
+        runTimeStats(frame, stats);
+        const int32_t fields[9] = {stats.mean,     stats.rms,      stats.stddev,   stats.peak,
+                                   stats.peak_to_peak, stats.crest, stats.skewness, stats.kurtosis,
+                                   static_cast<int32_t>(stats.zero_crossings)};
+        h[3] = fnv(h[3], fields, 9);
+        const int32_t b = runBandClassifier(bandCls, rawBands[s]);
+        const int32_t m = runMelClassifier(melCls, rawMel[s]);
+        h[4] = fnv(h[4], &b, 1);
+        h[5] = fnv(h[5], &m, 1);
     }
 }
 

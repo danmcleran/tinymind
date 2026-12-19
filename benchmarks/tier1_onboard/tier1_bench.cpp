@@ -40,6 +40,11 @@
 //   WORK_FEATURES  a 256-sample log-mel frame (32 bands) and its 13 MFCCs,
 //                  k-means and Gaussian anomaly scores (32 features), and one
 //                  k-means learning step
+//   WORK_FAULTS    examples/vibration_faults: 256-sample log-mel frames with
+//                  32 and 8 bands (no pre-emphasis), 8 rectangular bands with
+//                  the spectral summary (QBandEnergies), the time-domain
+//                  statistics (QTimeStats), and the fault classifier over 9
+//                  band features and over 32 log-mel bands
 //   WORK_DETECT    detection post-processing (QDetectionPostProcess): 192
 //                  anchors, 3 classes, fast and regular NMS; with DETECT_SSD
 //                  (F411) also SSD MobileNet v1's 1,917 anchors x 90 classes
@@ -63,8 +68,8 @@
 
 #if !defined(WORK_INT8) && !defined(WORK_INT4) && !defined(WORK_PALETTE) && !defined(WORK_BLOB) && \
     !defined(WORK_MNV3) && !defined(WORK_16X8) && !defined(WORK_FEATURES) && !defined(WORK_DETECT) && \
-    !defined(WORK_TRAIN) && !defined(WORK_TTA) && !defined(WORK_SPEECH)
-#error "define one of WORK_INT8, WORK_INT4, WORK_PALETTE, WORK_BLOB, WORK_MNV3, WORK_16X8, WORK_TTA, WORK_FEATURES, WORK_DETECT, WORK_TRAIN, WORK_SPEECH"
+    !defined(WORK_TRAIN) && !defined(WORK_TTA) && !defined(WORK_SPEECH) && !defined(WORK_FAULTS)
+#error "define one of WORK_INT8, WORK_INT4, WORK_PALETTE, WORK_BLOB, WORK_MNV3, WORK_16X8, WORK_TTA, WORK_FEATURES, WORK_FAULTS, WORK_DETECT, WORK_TRAIN, WORK_SPEECH"
 #endif
 
 #if defined(WORK_MNV3)
@@ -87,9 +92,9 @@ namespace
 {
 
 uint32_t gT[REPS];
-#if defined(WORK_FEATURES)
-// Only the anomaly scores return a value to keep; clang reports the variable
-// as unused in every other image (gcc does not).
+#if defined(WORK_FEATURES) || defined(WORK_FAULTS)
+// Only the anomaly scores and classes return a value to keep; clang reports
+// the variable as unused in every other image (gcc does not).
 volatile int32_t gSink;
 #endif
 
@@ -463,6 +468,46 @@ void oneMfcc() { t1::runMfcc(kMfcc, gLogMel, gCoeffs); }
 void oneKMeans() { gSink = t1::runKMeans(kKMeans, gFeat[0]); }
 void oneGauss() { gSink = t1::runGaussian(kGauss, gFeat[0]); }
 void oneFull() { gSink = t1::runFullGaussian(kFull, gFeat[0]); }
+#elif defined(WORK_FAULTS)
+tinymind::QMelWorkspace<t1::kMelN> gWs;
+int16_t gFrame[t1::kMelN];
+int16_t gLogMel[t1::kBands];
+int16_t gLogNarrow[t1::kMelNarrow];
+int16_t gEnergy[t1::kFaultBands];
+tinymind::QSpectralSummary gSummary;
+tinymind::QTimeStatsResult gStats;
+int32_t gRawBands[t1::kFrames][t1::kBandFeatures];
+int32_t gRawMel[t1::kFrames][t1::kBands];
+const t1::Mel kMel = {kWindow, kTwCos, kTwSin, kBandStart, kBandLength, kMelWeights, 0, -32768};
+const t1::MelNarrow kNarrow = {kWindow, kTwCos, kTwSin, kNarrowStart, kNarrowLength, kNarrowWeights, 0, -32768};
+const t1::Bands kBandsFe = {kWindow, kTwCos, kTwSin, kFaultBandStart, kFaultBandLength, 1, t1::kMelN / 2, -32768};
+const t1::BandClassifier kBandCls = {kBandClsCenter, kBandClsGain, kBandClsWhitening,
+                                     kBandClsOffset, kBandClsShift, kBandClsBias};
+const t1::MelClassifier kMelCls = {kMelClsCenter, kMelClsGain, kMelClsWhitening,
+                                   kMelClsOffset, kMelClsShift, kMelClsBias};
+
+void oneMel() { t1::runMel(kMel, gFrame, gLogMel, gWs); }
+void oneNarrow() { t1::runMelNarrow(kNarrow, gFrame, gLogNarrow, gWs); }
+void oneBands() { t1::runBands(kBandsFe, gFrame, gEnergy, gSummary, gWs); }
+void oneStats() { t1::runTimeStats(gFrame, gStats); }
+void oneBandCls() { gSink = t1::runBandClassifier(kBandCls, gRawBands[0]); }
+void oneMelCls() { gSink = t1::runMelClassifier(kMelCls, gRawMel[0]); }
+
+// Times fn over the kFrames frames, regenerating each outside the timed
+// region.
+template<typename Fn>
+void timeFrames(Fn fn)
+{
+    t1::makeFrame(gFrame, t1::kMelN, 1);
+    fn();
+    for (int r = 0; r < REPS; ++r)
+    {
+        t1::makeFrame(gFrame, t1::kMelN, 1u + static_cast<uint32_t>(r) % t1::kFrames);
+        const uint32_t a = board_cycles();
+        fn();
+        gT[r] = board_cycles() - a;
+    }
+}
 #elif defined(WORK_TTA)
 alignas(digits::kModelArenaAlignment) int8_t gArena[digits::kModelArenaSize];
 int8_t gIn[t1::kFrames][digits::kModelInputSize];
@@ -657,6 +702,37 @@ int main()
     kv("frontend_ram", static_cast<uint32_t>(sizeof(gFrontend)));
     kv("features_ram", static_cast<uint32_t>(sizeof(gFeatures)));
     kv("arena_ram", static_cast<uint32_t>(sizeof(gArena)));
+    board_puts("\n");
+#elif defined(WORK_FAULTS)
+    uint32_t h[6];
+    t1::hashFaults(kMel, kNarrow, kBandsFe, kBandCls, kMelCls, gWs, gFrame, gRawBands, gRawMel, h);
+
+    timeFrames(oneMel);
+    report("logmel_256x32", stackOf(oneMel), h[0] == HASH_FAULT_MEL32);
+    timeFrames(oneNarrow);
+    report("logmel_256x8", stackOf(oneNarrow), h[1] == HASH_FAULT_MEL8);
+    timeFrames(oneBands);
+    report("bands_256x8", stackOf(oneBands), h[2] == HASH_FAULT_BANDS);
+    timeFrames(oneStats);
+    report("timestats_256", stackOf(oneStats), h[3] == HASH_FAULT_STATS);
+
+    oneBandCls();
+    for (int r = 0; r < REPS; ++r)
+    {
+        const uint32_t a = board_cycles();
+        gSink = t1::runBandClassifier(kBandCls, gRawBands[r % t1::kFrames]);
+        gT[r] = board_cycles() - a;
+    }
+    report("classify_9x4", stackOf(oneBandCls), h[4] == HASH_FAULT_BAND_CLS);
+    oneMelCls();
+    for (int r = 0; r < REPS; ++r)
+    {
+        const uint32_t a = board_cycles();
+        gSink = t1::runMelClassifier(kMelCls, gRawMel[r % t1::kFrames]);
+        gT[r] = board_cycles() - a;
+    }
+    report("classify_32x4", stackOf(oneMelCls), h[5] == HASH_FAULT_MEL_CLS);
+    kv("workspace_ram", static_cast<uint32_t>(sizeof(gWs)));
     board_puts("\n");
 #elif !defined(WORK_FEATURES)
     for (uint32_t s = 0; s < t1::kFrames; ++s)
