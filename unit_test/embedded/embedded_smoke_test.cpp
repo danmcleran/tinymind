@@ -902,6 +902,13 @@ bool exerciseQuantPipeline()
     static const int32_t fg_bias[1] = {0};
     const tinymind::QGaussianAnomaly<4, 1> fg = {fg_whitening, fg_offset, fg_shift, fg_bias};
     const int32_t fg_score = fg.score(km_a);
+    // An autoencoder's reconstruction error, int8 and 16x8.
+    const tinymind::QReconstructionError<int8_t> re8 = {1 << 20, 0, 0};
+    const uint16_t re_score = re8.score(km_a, km_b, 4);
+    static const int16_t re_x[2] = {100, -300};
+    static const int16_t re_y[2] = {130, -260};
+    const tinymind::QReconstructionError<int16_t> re16 = {1 << 20, 0, 0};
+    const uint16_t re_wide_score = re16.score(re_x, re_y, 2);
     // One band of output rows of a 2x2 max pool, from the two input rows it
     // reads (qrowband.hpp, the building block of row-streamed execution).
     typedef tinymind::QMaxPool2D<int8_t, 4, 2, 1, 2, 2> RbPool;
@@ -1438,7 +1445,8 @@ bool exerciseQuantPipeline()
         && stats_out.kurtosis == -256 && stats_out.zero_crossings == 4u
         && bands_out[0] == -1077 && bands_out[1] == -6033 && bands_summary.broadband == -1077
         && bands_summary.peak_bin == 2u && bands_summary.centroid == 512u
-        && valueIsLive(km_score) && valueIsLive(dg_score) && valueIsLive(fg_score) && valueIsLive(rb_out[0])
+        && valueIsLive(km_score) && valueIsLive(dg_score) && valueIsLive(fg_score) && valueIsLive(re_score)
+        && valueIsLive(re_wide_score) && valueIsLive(rb_out[0])
         && ug_score == 240u && ug_class == 0u && ug_prob_score == 2767u && ug_threshold == 240u
         && ug_quantile.threshold() == 240u && ug_abstained && ug_gate.rateQ16 == 4096u
         && ut_first == 6u && ut_class == 1u && ut_s.disagreement == 15077u && ut_s.drift == 24702u

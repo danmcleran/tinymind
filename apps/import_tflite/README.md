@@ -64,6 +64,15 @@ certain): the largest probability turned around when the model ends in a
 An `ARG_MAX` or detection output is refused. From Python, pass
 `uncertainty=True`.
 
+`--reconstruction` is for an autoencoder, a model whose output copies its
+input: it also writes `modelReconstructionError(input, output)`, the root
+mean squared error between the two from `cpp/qanomaly.hpp`, an anomaly score
+(larger is more anomalous). The output must have the input's shape; a
+softmax, an `ARG_MAX`, detections, `--streaming` and `--weights-blob` are
+refused. From Python, pass `reconstruction=True`;
+`tinymind_model_codegen.reconstruction_scores()` computes the same scores
+on the host.
+
 `--adapt LAYER[,LAYER...]` (repeatable) adapts convolution and depthwise
 layers at test time (`cpp/qtta.hpp`): the model then has `calibrate()`,
 `initAdaptation()` and `forwardAdapted()` beside `forward()`, and
@@ -527,6 +536,13 @@ TFLite importer (`make test`):
     `ARG_MAX` output is refused. The tests were shown to fail with the margin
     used after a softmax, one output left out of the score, and the refusal
     removed.
+  * Reconstruction errors: with `reconstruction=True`,
+    `modelReconstructionError()` on a dense autoencoder, a convolutional one
+    with 3-channel maps and the dense one as 16x8 equals the error computed
+    in float from TFLM's outputs and the tensors' grids, to the rounding the
+    header documents, and equals the Python mirror exactly; outputs of
+    another size or shape, a softmax, an `ARG_MAX` and a weight blob are
+    refused.
   * LUT compression: Keras models with their weights clustered and
     compressed by TFLite Micro's own tool (4-bit tables per channel with the
     biases compressed too; 2-, 3- and 7-bit tables per tensor on per-tensor

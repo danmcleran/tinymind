@@ -2515,6 +2515,101 @@ class ModelCodegen(unittest.TestCase):
             sums = (got.reshape(len(qs), 12, 4) + 128).sum(axis=2)
             self.assertTrue(np.all(np.abs(sums - 256) <= 4), fmt)
 
+    def test_reconstruction_error(self):
+        # modelReconstructionError() on a convolutional autoencoder of
+        # 3-channel maps, against its definition on ONNX Runtime's grids;
+        # and the order check: the same maps against a vector are refused.
+        class MapAutoencoder(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.a = nn.Conv2d(3, 6, 3, stride=2, padding=1)
+                self.b = nn.ConvTranspose2d(6, 3, 2, stride=2)
+
+            def forward(self, x):
+                return self.b(torch.relu(self.a(x)))
+
+        class FlatDecoder(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.a = nn.Conv2d(3, 4, 3, stride=2, padding=1)
+                self.b = nn.Linear(4 * 4 * 3, 8 * 6 * 3)
+
+            def forward(self, x):
+                return self.b(torch.relu(self.a(x)).flatten(1))
+        shape = (1, 3, 8, 6)
+        torch.manual_seed(6)
+        path = export_and_quantize(MapAutoencoder(), shape, self.workdir, "QDQ", True, "cg_recon")
+        weights = os.path.join(self.workdir, "cg_recon_weights.hpp")
+        model = os.path.join(self.workdir, "cg_recon_model.hpp")
+        layers, gen = cg.import_onnx_model_with_code(path, weights, model, "cg_recon", reconstruction=True)
+        src = MODEL_DRIVER.replace("@HEADER@", "cg_recon_model.hpp").replace("@NS@", "cg_recon")
+        marker = "    return 0;\n}"
+        self.assertIn(marker, src)
+        head, tail = src.rsplit(marker, 1)
+        src = head + '    std::printf("\\n%u\\n", static_cast<unsigned>(' \
+            "cg_recon::modelReconstructionError(input, output)));\n" + marker + tail
+        exe = _compile(src, self.workdir, "cg_recon_driver",
+                       ["-DTINYMIND_ENABLE_QUANTIZATION=1", "-DTINYMIND_ENABLE_FLOAT=0", "-DTINYMIND_ENABLE_STD=0"])
+        qs = nhwc_inputs(shape, layers[0])
+        (got,) = run_exes([exe], qs)
+        first, last = layers[0], layers[-1]
+        x = np.array(qs).reshape(len(qs), -1)
+        outputs, scores = got[:, :-1], got[:, -1]
+        self.assertEqual(outputs.shape, x.shape)
+        e = ((x - first.input_zp) * first.input_scale - (outputs - last.output_zp) * last.output_scale)
+        want = np.minimum(65535.0, 256.0 * np.sqrt((e ** 2).mean(axis=1)) / last.output_scale)
+        self.assertLessEqual(np.abs(scores - want).max(), 9.1)
+        # The untrained model's output range is narrow, so the 12 inputs that
+        # fill the int8 grid saturate the score; the other 12 do not.
+        self.assertGreater(len(np.unique(scores)), 10)
+        self.assertLess(np.sort(scores)[10], 65535)
+        mirror, _ = cg.reconstruction_scores(x, outputs, *gen.reconstruction)
+        np.testing.assert_array_equal(mirror, scores)
+
+        path = export_and_quantize(FlatDecoder(), shape, self.workdir, "QDQ", True, "cg_recon_flat")
+        with self.assertRaisesRegex(ValueError, "NHWC order but a vector in the graph's order"):
+            cg.import_onnx_model_with_code(path, weights, model, "cg_recon_flat", reconstruction=True)
+
+        # A one-channel map against a vector keeps one order: accepted.
+        class OneChannel(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.a = nn.Conv2d(1, 4, 3, stride=2, padding=1)
+                self.b = nn.Linear(4 * 4 * 3, 8 * 6)
+
+            def forward(self, x):
+                return self.b(torch.relu(self.a(x)).flatten(1))
+        path = export_and_quantize(OneChannel(), (1, 1, 8, 6), self.workdir, "QDQ", True, "cg_recon_one")
+        _, gen = cg.import_onnx_model_with_code(path, weights, model, "cg_recon_one", reconstruction=True)
+        self.assertIsNotNone(gen.reconstruction)
+
+    def test_reconstruction_multiplier(self):
+        # reconstruction_multiplier() against buildQReconstructionError(), and
+        # what both refuse (0 here).
+        rng = np.random.default_rng(11)
+        pairs = [(8.0, 1.0), (8.00001, 1.0), (16.0, 1.0), (2.0 ** -21, 1.0), (2.0 ** -22, 1.0), (0.0, 1.0),
+                 (1.0, 0.0), (0.1, 0.15)]
+        pairs += [(float(a), float(b)) for a, b in np.exp(rng.uniform(-6.0, 0.0, (200, 2)))]
+        rows = ", ".join(f"{{{a!r}f, {b!r}f}}" for a, b in pairs)
+        src = ('#include "qanomaly.hpp"\n#include <cstdio>\n'
+               f"static const float kPairs[{len(pairs)}][2] = {{{rows}}};\n"
+               "int main()\n{\n    for (const auto& p : kPairs)\n    {\n"
+               "        tinymind::QReconstructionError<int8_t> model = {0, 0, 0};\n"
+               "        tinymind::buildQReconstructionError(p[0], 0, p[1], 0, model);\n"
+               '        std::printf("%d\\n", static_cast<int>(model.multiplier));\n    }\n    return 0;\n}\n')
+        exe = _compile(src, self.workdir, "recon_multiplier",
+                       ["-DTINYMIND_ENABLE_QUANTIZATION=1", "-DTINYMIND_ENABLE_FLOAT=1", "-DTINYMIND_ENABLE_STD=1"])
+        built = [int(v) for v in subprocess.run([exe], check=True, capture_output=True, text=True).stdout.split()]
+
+        def mirrored(a, b):
+            try:
+                return cg.reconstruction_multiplier(a, b)
+            except ValueError:
+                return 0
+        self.assertEqual([mirrored(a, b) for a, b in pairs], built)
+        self.assertEqual([v == 0 for v in built[:8]], [False, True, True, False, True, True, True, False])
+        self.assertGreater(len([v for v in built if v]), 150)
+
     def test_softmax_over_a_maps_width_is_refused(self):
         class WidthSoftmax(nn.Module):
             def __init__(self):
