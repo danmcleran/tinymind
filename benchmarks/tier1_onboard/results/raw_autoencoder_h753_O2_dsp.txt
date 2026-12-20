@@ -1,0 +1,8 @@
+img=autoencoder board=h753 level=O2 dsp=1 toolchain=gcc compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
+size   15172	      0	   1272	  16444	   403c	build/h753/O2_dsp/autoencoder.elf
+# begin bench
+work=autoencoder_int8 med=13399 min=13399 max=13422 stack=204 match=1 
+work=reconstruction_error_64 med=1026 min=1004 max=1050 stack=120 match=1 
+arena_ram=112 
+stack_baseline=120 static_ram=1272 
+# end bench

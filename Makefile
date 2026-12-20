@@ -53,6 +53,7 @@ check :
 	cd examples/tflite_streaming_int8 && make clean && make && make release && make run && cd -
 	cd examples/tflite_micro_speech_int8 && make clean && make && make release && make run && cd -
 	cd examples/tflite_fomo_digits_int8 && make clean && make && make release && make run && cd -
+	cd examples/tflite_autoencoder_digits_int8 && make clean && make && make release && make run && cd -
 	cd examples/iris && make clean && make release && make run && cd -
 	cd examples/energy_efficiency && make clean && make release && make run && cd -
 	cd examples/optical_digits && make clean && make release && make run && cd -
@@ -205,7 +206,7 @@ ANALYZE_SRCS = $(shell find cpp -name '*.hpp') cpp/lookupTables.cpp
 # fromParts was found this way), so they must run under UBSan in CI.
 # examples/onnx_digits_int8, examples/tflite_digits_int8,
 # examples/tflite_mobilenet_v3_int8, examples/tflite_micro_speech_int8,
-# examples/tflite_fomo_digits_int8 and
+# examples/tflite_fomo_digits_int8, examples/tflite_autoencoder_digits_int8 and
 # examples/tflite_streaming_int8 run a
 # generated model.hpp from its planned
 # arena (and the last one a streaming model from its state as well);
@@ -216,7 +217,7 @@ ANALYZE_SRCS = $(shell find cpp -name '*.hpp') cpp/lookupTables.cpp
 SAN_EXTRA_SUITES = unit_test/qformat unit_test/qformat_oracle unit_test/exhaustive \
                    examples/onnx_digits_int8 examples/tflite_digits_int8 examples/tflite_streaming_int8 \
                    examples/tflite_mobilenet_v3_int8 examples/tflite_micro_speech_int8 \
-                   examples/tflite_fomo_digits_int8
+                   examples/tflite_fomo_digits_int8 examples/tflite_autoencoder_digits_int8
 
 sanitize :
 	@for d in $(COV_SUITES) $(COV_EXAMPLES) $(SAN_EXTRA_SUITES); do \
