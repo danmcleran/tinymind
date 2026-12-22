@@ -1,0 +1,61 @@
+/**
+* Copyright (c) 2026 Dan McLeran
+*
+* Permission is hereby granted, free of charge, to any person obtaining a copy
+* of this software and associated documentation files (the "Software"), to deal
+* in the Software without restriction, including without limitation the rights
+* to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+* copies of the Software, and to permit persons to whom the Software is
+* furnished to do so, subject to the following conditions:
+*
+* The above copyright notice and this permission notice shall be included in all
+* copies or substantial portions of the Software.
+*
+* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+* IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+* FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+* AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+* LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+* OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+* SOFTWARE.
+*/
+
+// Compile-time accumulator checks for QAvgPool2D / QGlobalAvgPool2D
+// (cpp/qpool2d.hpp), driven by the qpool_static_regressions make target.
+//
+// Built clean, it instantiates the largest int16_t pools an int32_t
+// accumulator holds and larger ones with an int64_t. Each QPOOL_BAD_* build
+// asks an int32_t for one value too many and must fail to compile. The results
+// are tested in unit_test/quantization/qpool_wide_sum_tests.hpp.
+
+#define TINYMIND_ENABLE_QUANTIZATION 1
+
+#include "qpool2d.hpp"
+
+namespace
+{
+    typedef tinymind::QGlobalAvgPool2D<int16_t, int32_t, 256, 256, 1> LargestGlobal;
+    typedef tinymind::QAvgPool2D<int16_t, int32_t, 512, 512, 1, 256, 256> LargestWindow;
+    typedef tinymind::QGlobalAvgPool2D<int16_t, int64_t, 1, 65537, 1> WideGlobal;
+    typedef tinymind::QAvgPool2D<int16_t, int64_t, 1, 65537, 1, 1, 65537> WideWindow;
+    // The window is larger than the input: it sums 256 x 256 values at most.
+    typedef tinymind::QAvgPool2D<int16_t, int32_t, 256, 256, 1, 257, 257, 1, 1, 1, 1, 1, 1> PaddedWindow;
+
+#if defined(QPOOL_BAD_GLOBAL)
+    typedef tinymind::QGlobalAvgPool2D<int16_t, int32_t, 1, 65537, 1> Bad;
+#elif defined(QPOOL_BAD_WINDOW)
+    typedef tinymind::QAvgPool2D<int16_t, int32_t, 1, 65537, 1, 1, 65537> Bad;
+#elif defined(QPOOL_BAD_PADDED)
+    typedef tinymind::QAvgPool2D<int16_t, int32_t, 257, 256, 1, 257, 256, 1, 1, 1, 0, 0, 0> Bad;
+#else
+    typedef LargestGlobal Bad;
+#endif
+
+    const std::size_t sizes[] = {sizeof(LargestGlobal), sizeof(LargestWindow), sizeof(WideGlobal),
+                                 sizeof(WideWindow), sizeof(PaddedWindow), sizeof(Bad)};
+}
+
+int main()
+{
+    return (sizes[0] == sizeof(int16_t) * 2u) ? 0 : 1;
+}

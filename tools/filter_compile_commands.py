@@ -3,8 +3,8 @@
 #
 # Drop the builds that are meant to fail to compile from a compile_commands.json.
 #
-# unit_test/embedded's simd_prereq_regressions and qtree_static_regressions
-# checks compile planted defects that must be refused, and mark each such build
+# unit_test/embedded's simd_prereq_regressions, qtree_static_regressions and
+# qpool_static_regressions checks compile planted defects that must be refused, and mark each such build
 # with -DTINYMIND_EXPECT_COMPILE_FAILURE (EXPECT_FAIL in that Makefile). bear
 # records them like any other compile, so clang-tidy would report the planted
 # failures as errors in the library and analyse those files under flags that

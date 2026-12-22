@@ -1807,6 +1807,50 @@ class Emitter(unittest.TestCase):
 # Whole-model code generation (tinymind_model_codegen).
 # ---------------------------------------------------------------------------
 
+class AveragePoolAccumulator(unittest.TestCase):
+    """Runs without onnx: an average pool whose sum can pass 32 bits gets an
+    int64_t accumulator, which cpp/qpool2d.hpp requires."""
+
+    @staticmethod
+    def geometry(h, w, kh=None, kw=None):
+        return {"InputHeight": h, "InputWidth": w, "InputChannels": 1,
+                "KernelHeight": kh or h, "KernelWidth": kw or w, "StrideH": 1, "StrideW": 1,
+                "OutputHeight": h - min(kh or h, h) + 1, "OutputWidth": w - min(kw or w, w) + 1}
+
+    def test_limits(self):
+        for bits, h, w, want in ((16, 256, 256, "int32_t"), (16, 1, 65537, "int64_t"),
+                                 (8, 4096, 4096, "int32_t"), (8, 4097, 4096, "int64_t")):
+            self.assertEqual(cg._pool_accum(self.geometry(h, w), bits), want, (bits, h, w))
+        # Only the window counts, and only its part inside the input.
+        self.assertEqual(cg._pool_accum(self.geometry(512, 512, 3, 3), 16), "int32_t")
+        self.assertEqual(cg._pool_accum(self.geometry(256, 256, 300, 300), 16), "int32_t")
+
+    @unittest.skipUnless(GXX, "needs g++")
+    def test_generated_pools_compile(self):
+        # One row or column too many for an int32_t in each storage type, as
+        # a global pool and as a windowed one.
+        for bits, h, w, blob in ((16, 257, 256, False), (8, 4097, 4096, False), (8, 4097, 4096, True)):
+            for rows in (h, h + 1):
+                g = self.geometry(rows, w, h, w)
+                pool = ti.OnnxQuantizedLayer(op_type="AvgPool2D", name="pool", input_name="x", input_scale=0.1,
+                                             input_zp=0, output_name="y", output_scale=0.1, output_zp=0,
+                                             geometry=g, sources=[-1])
+                pool.activation_bits = bits
+                pool.act_min, pool.act_max = -(1 << (bits - 1)), (1 << (bits - 1)) - 1
+                with self.subTest(bits=bits, rows=rows, blob=blob), tempfile.TemporaryDirectory() as d:
+                    weights, model = os.path.join(d, "w.hpp"), os.path.join(d, "m.hpp")
+                    ti.emit_weights_header(weights, "net", [pool])
+                    cg.emit_model_header(model, "net", [pool], "w.hpp", activation_bits=bits, weights_blob=blob)
+                    with open(model) as f:
+                        self.assertIn(f"AvgPool2D<int{bits}_t, int64_t, ", f.read())
+                    src = os.path.join(d, "m.cpp")
+                    with open(src, "w") as f:
+                        f.write('#include "m.hpp"\nint main() { return 0; }\n')
+                    subprocess.run([GXX, "-std=c++14", "-fsyntax-only", "-DTINYMIND_ENABLE_QUANTIZATION=1",
+                                    "-I", os.path.join(REPO, "cpp"), "-I", os.path.join(REPO, "cpp", "include"),
+                                    src], check=True)
+
+
 def simulate_plan(layers, sizes, plan, overlap=None):
     """Run the plan on a byte-tagged arena, independently of the planner's
     own bookkeeping: each layer checks that every arena input still holds the

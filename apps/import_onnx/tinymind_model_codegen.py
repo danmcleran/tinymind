@@ -1105,6 +1105,14 @@ def _pool_pads(g) -> str:
     return "" if not any(pads) else ", " + ", ".join(str(int(v)) for v in pads)
 
 
+def _pool_accum(g, storage_bits: int) -> str:
+    """The accumulator of an average pool: int32_t, or int64_t when a window
+    of extreme values would overflow it (detail::PoolSum in cpp/qpool2d.hpp
+    refuses the narrower type at compile time)."""
+    taps = min(g["KernelHeight"], g["InputHeight"]) * min(g["KernelWidth"], g["InputWidth"])
+    return "int32_t" if taps << (storage_bits - 1) <= 1 << 31 else "int64_t"
+
+
 def _rq(m: int, s: int, zp: int, qmin: int = -128, qmax: int = 127) -> str:
     return f"{{{m}, {s}, {zp}, {qmin}, {qmax}}}"
 
@@ -1665,10 +1673,11 @@ def _emit_layer_16x8_native(p: list, body: list, layer, nm: str, k: str, src: st
         return 0
     if op == "AvgPool2D":
         if g["KernelHeight"] == g["InputHeight"] and g["KernelWidth"] == g["InputWidth"] and not _pool_pads(g):
-            p.append(f"        typedef tinymind::QGlobalAvgPool2D<int16_t, int32_t, {g['InputHeight']}, "
+            p.append(f"        typedef tinymind::QGlobalAvgPool2D<int16_t, {_pool_accum(g, 16)}, {g['InputHeight']}, "
                      f"{g['InputWidth']}, {g['InputChannels']}> {nm}_type;\n")
         else:
-            p.append(f"        typedef tinymind::QAvgPool2D<int16_t, int32_t, {g['InputHeight']}, {g['InputWidth']}, "
+            p.append(f"        typedef tinymind::QAvgPool2D<int16_t, {_pool_accum(g, 16)}, {g['InputHeight']}, "
+                     f"{g['InputWidth']}, "
                      f"{g['InputChannels']}, {g['KernelHeight']}, {g['KernelWidth']}, {g['StrideH']}, "
                      f"{g['StrideW']}{_pool_pads(g)}> {nm}_type;\n")
         p.append(f"        constexpr {nm}_type {nm}_layer = {{{layer.act_min}, {layer.act_max}}};\n")
@@ -1972,10 +1981,11 @@ def _blob_layers(layers, palette_bits: Optional[int] = None, palette_per_channel
         elif op == "AvgPool2D":
             if (g["KernelHeight"] == g["InputHeight"] and g["KernelWidth"] == g["InputWidth"]
                     and not _pool_pads(g)):
-                typedef = (f"typedef tinymind::QGlobalAvgPool2D<int8_t, int32_t, {g['InputHeight']}, "
+                typedef = (f"typedef tinymind::QGlobalAvgPool2D<int8_t, {_pool_accum(g, 8)}, {g['InputHeight']}, "
                            f"{g['InputWidth']}, {g['InputChannels']}> {nm}_type;")
             else:
-                typedef = (f"typedef tinymind::QAvgPool2D<int8_t, int32_t, {g['InputHeight']}, {g['InputWidth']}, "
+                typedef = (f"typedef tinymind::QAvgPool2D<int8_t, {_pool_accum(g, 8)}, {g['InputHeight']}, "
+                           f"{g['InputWidth']}, "
                            f"{g['InputChannels']}, {g['KernelHeight']}, {g['KernelWidth']}, {g['StrideH']}, "
                            f"{g['StrideW']}{_pool_pads(g)}> {nm}_type;")
             fields.append(BlobField(f"{nm}_qmin", "i8", 1, int(layer.act_min)))
@@ -3655,10 +3665,11 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
         elif layer.op_type == "AvgPool2D":
             if (g["KernelHeight"] == g["InputHeight"] and g["KernelWidth"] == g["InputWidth"]
                     and not _pool_pads(g)):
-                p.append(f"        typedef tinymind::QGlobalAvgPool2D<int8_t, int32_t, {g['InputHeight']}, "
+                p.append(f"        typedef tinymind::QGlobalAvgPool2D<int8_t, {_pool_accum(g, 8)}, {g['InputHeight']}, "
                          f"{g['InputWidth']}, {g['InputChannels']}> {nm}_type;\n")
             else:
-                p.append(f"        typedef tinymind::QAvgPool2D<int8_t, int32_t, {g['InputHeight']}, {g['InputWidth']}, "
+                p.append(f"        typedef tinymind::QAvgPool2D<int8_t, {_pool_accum(g, 8)}, {g['InputHeight']}, "
+                         f"{g['InputWidth']}, "
                          f"{g['InputChannels']}, {g['KernelHeight']}, {g['KernelWidth']}, {g['StrideH']}, "
                          f"{g['StrideW']}{_pool_pads(g)}> {nm}_type;\n")
             p.append(f"        constexpr {nm}_type {nm}_layer = {{{layer.act_min}, {layer.act_max}}};\n")
