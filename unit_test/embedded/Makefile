@@ -166,8 +166,8 @@ freestanding_headers:
 # headers (e.g. x86 building the NEON gates) the preprocessor errors out
 # before the static_assert fires — that is still a compile failure and
 # satisfies the regression.
-# Marks a build that is meant to fail to compile (the prerequisite and
-# qtree_static_regressions checks below). The top-level `tidy` target drops
+# Marks a build that is meant to fail to compile (the prerequisite,
+# qtree_static_regressions and qpool_static_regressions checks below). The top-level `tidy` target drops
 # every compile command carrying it from compile_commands.json: clang-tidy
 # would otherwise report the planted failures as errors in the library, and
 # analyse those files under flags that cannot compile.
@@ -217,6 +217,30 @@ qtree_static_regressions:
 	@echo "[qtree] GBDT tree_class >= NumClasses must fail"
 	@$(CC) $(WARN) $(EXPECT_FAIL) -DQTREE_BAD_CLASS -c $(QTREE_REG) -o /dev/null $(INCLUDES) 2>&1 | grep -q "tree_class out of range"
 	@echo "[qtree] all static-tree checks behaved as expected"
+
+# -----------------------------------------------------------------------------
+# QAvgPool2D / QGlobalAvgPool2D accumulator checks (cpp/qpool2d.hpp).
+#
+# Clean, qpool_static_regressions.cpp must build at C++14 and C++17. Each
+# QPOOL_BAD_* build asks an int32_t to sum one value (or row) too many and must
+# be refused with the message that names the layer.
+QPOOL_REG     = qpool_static_regressions.cpp
+QPOOL_REG_OUT = ./output/qpool_static_regressions
+
+.PHONY: qpool_static_regressions
+qpool_static_regressions:
+	$(MKDIR)
+	@for std in c++14 c++17; do \
+		echo "[qpool] clean build at -std=$$std"; \
+		$(CC) -std=$$std $(WARN) -o $(QPOOL_REG_OUT) $(QPOOL_REG) $(INCLUDES) && $(QPOOL_REG_OUT) || exit 1; \
+	done
+	@echo "[qpool] a global pool past its accumulator must fail"
+	@$(CC) $(WARN) $(EXPECT_FAIL) -DQPOOL_BAD_GLOBAL -c $(QPOOL_REG) -o /dev/null $(INCLUDES) 2>&1 | grep -q "QGlobalAvgPool2D: AccumType cannot hold the sum"
+	@echo "[qpool] an unpadded window past its accumulator must fail"
+	@$(CC) $(WARN) $(EXPECT_FAIL) -DQPOOL_BAD_WINDOW -c $(QPOOL_REG) -o /dev/null $(INCLUDES) 2>&1 | grep -q "QAvgPool2D: AccumType cannot hold the sum"
+	@echo "[qpool] a padded window past its accumulator must fail"
+	@$(CC) $(WARN) $(EXPECT_FAIL) -DQPOOL_BAD_PADDED -c $(QPOOL_REG) -o /dev/null $(INCLUDES) 2>&1 | grep -q "QAvgPool2D: AccumType cannot hold the sum"
+	@echo "[qpool] all accumulator checks behaved as expected"
 
 # -----------------------------------------------------------------------------
 # ARM cross-compilation (build-only). HARD gate.

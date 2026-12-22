@@ -61,17 +61,71 @@ namespace tinymind {
          * Symmetric round-half-away-from-zero integer divide. Implemented
          * locally so the pooling layers stay header-only and freestanding.
          */
-        inline int32_t roundedDivide(int32_t numerator, int32_t denominator)
+        template<typename T>
+        inline T roundedDivide(T numerator, T denominator)
         {
             if (denominator == 0)
             {
                 return 0;
             }
-            const int32_t half = denominator / 2;
+            const T half = denominator / 2;
             return (numerator >= 0)
                 ? (numerator + half) / denominator
                 : (numerator - half) / denominator;
         }
+
+        /** The type an average is divided in (see PoolSum). */
+        template<bool Fits32>
+        struct PoolDivide
+        {
+            typedef int64_t Type;
+        };
+
+        template<>
+        struct PoolDivide<true>
+        {
+            typedef int32_t Type;
+        };
+
+        /**
+         * The arithmetic of an average over at most Taps values of Storage,
+         * summed in Accum. Both limits hold for any input values:
+         *
+         *   AccumHoldsSum - the sum itself fits Accum. An unsigned Accum
+         *                   cannot hold the sum of a signed Storage.
+         *   DivideType    - int32_t when the sum plus the Taps / 2 that
+         *                   roundedDivide adds fits it, else int64_t. It
+         *                   depends on the pool's size and not on Accum, so a
+         *                   small pool with a 64-bit Accum still divides in
+         *                   32 bits.
+         */
+        template<typename Storage, typename Accum, uint64_t Taps>
+        struct PoolSum
+        {
+            static constexpr bool StorageSigned = static_cast<Storage>(-1) < static_cast<Storage>(1);
+            static constexpr bool AccumSigned = static_cast<Accum>(-1) < static_cast<Accum>(1);
+
+            // The largest magnitude of a Storage value: 128 for int8_t.
+            static constexpr uint64_t MaxMagnitude = StorageSigned
+                ? (static_cast<uint64_t>(1) << (8 * sizeof(Storage) - 1))
+                : (static_cast<uint64_t>(1) << (8 * sizeof(Storage) - 1)) * 2u - 1u;
+
+            // The largest sum Accum holds. A signed Storage's extreme sum is
+            // negative, where Accum reaches one further. An Accum of 64 bits
+            // or more counts as 63, which leaves room for the rounding half.
+            static constexpr unsigned AccumBits = (sizeof(Accum) >= 8) ? 63u : static_cast<unsigned>(8 * sizeof(Accum));
+            static constexpr uint64_t MaxSum = StorageSigned
+                ? (AccumSigned ? (static_cast<uint64_t>(1) << (AccumBits - 1u)) : 0u)
+                : (static_cast<uint64_t>(1) << (AccumBits - (AccumSigned ? 1u : 0u))) - 1u;
+
+            static constexpr bool AccumHoldsSum = Taps <= MaxSum / MaxMagnitude;
+
+            static constexpr uint64_t Int32Max = 0x7fffffffu;
+            static constexpr bool DivideFits32 =
+                (Taps <= Int32Max / MaxMagnitude) && (Taps * MaxMagnitude + Taps / 2u <= Int32Max);
+
+            typedef typename PoolDivide<DivideFits32>::Type DivideType;
+        };
 
         template<bool Padded>
         struct PoolPadTag
@@ -214,8 +268,10 @@ namespace tinymind {
 
     /**
      * Average pooling with rounded integer divide. Storage is typically
-     * int8_t with int32_t accumulator. AccumType must hold at least
-     * PoolH * PoolW * (qmax - qmin) without overflow.
+     * int8_t with int32_t accumulator. AccumType must hold the sum of a
+     * window of any input values, which is checked at compile time: an
+     * int32_t holds 65,536 int16_t values (256 x 256) or 16,777,216 int8_t
+     * values (4096 x 4096), and a larger window needs an int64_t.
      */
     template<
         typename Storage_,
@@ -251,6 +307,13 @@ namespace tinymind {
         static_assert(PadTop_ < PoolH_ && PadBottom_ < PoolH_ && PadLeft_ < PoolW_ && PadRight_ < PoolW_,
                       "Each padding must be below the pool's extent, so every window holds an input tap.");
 
+        // A padded window can be larger than the input, but never sums more than all of it.
+        typedef detail::PoolSum<StorageType, AccumulatorType,
+                                static_cast<uint64_t>((PoolH_ < H_) ? PoolH_ : H_) *
+                                    static_cast<uint64_t>((PoolW_ < W_) ? PoolW_ : W_)> SumTraits;
+        static_assert(SumTraits::AccumHoldsSum,
+                      "QAvgPool2D: AccumType cannot hold the sum of a window; use a wider signed type, such as int64_t.");
+
         StorageType qmin;
         StorageType qmax;
 
@@ -260,6 +323,8 @@ namespace tinymind {
         }
 
     private:
+        typedef typename SumTraits::DivideType DivideType;
+
         void forwardImpl(const StorageType* input, StorageType* output, detail::PoolPadTag<true>) const
         {
             const int32_t lo = static_cast<int32_t>(qmin);
@@ -274,7 +339,7 @@ namespace tinymind {
                     std::size_t iw0 = 0;
                     std::size_t iw1 = 0;
                     detail::poolWindow(ow, StrideW_, PadLeft_, PoolW_, W_, iw0, iw1);
-                    const int32_t count = static_cast<int32_t>((ih1 - ih0) * (iw1 - iw0));
+                    const DivideType count = static_cast<DivideType>((ih1 - ih0) * (iw1 - iw0));
                     StorageType* const out = output + (oh * OutputWidth + ow) * Channels_;
                     for (std::size_t c = 0; c < Channels_; ++c)
                     {
@@ -286,7 +351,8 @@ namespace tinymind {
                                 sum += static_cast<AccumulatorType>(input[(ih * W_ + iw) * Channels_ + c]);
                             }
                         }
-                        int32_t avg = detail::roundedDivide(static_cast<int32_t>(sum), count);
+                        int32_t avg = static_cast<int32_t>(
+                            detail::roundedDivide(static_cast<DivideType>(sum), count));
                         avg = (avg < lo) ? lo : ((avg > hi) ? hi : avg);
                         out[c] = static_cast<StorageType>(avg);
                     }
@@ -328,9 +394,9 @@ namespace tinymind {
                             }
                         }
 
-                        int32_t avg = detail::roundedDivide(
-                            static_cast<int32_t>(sum),
-                            static_cast<int32_t>(WindowArea));
+                        int32_t avg = static_cast<int32_t>(detail::roundedDivide(
+                            static_cast<DivideType>(sum),
+                            static_cast<DivideType>(WindowArea)));
 
                         if (avg < static_cast<int32_t>(qmin)) avg = static_cast<int32_t>(qmin);
                         if (avg > static_cast<int32_t>(qmax)) avg = static_cast<int32_t>(qmax);
@@ -345,7 +411,8 @@ namespace tinymind {
      * Global average pooling: collapse the H and W axes into a single
      * value per channel. Output is a Channels-length vector that can feed
      * a QDense head, replacing the large flatten-to-dense matrix that
-     * dominates flash on small CNN models.
+     * dominates flash on small CNN models. AccumType must hold the sum of
+     * H * W input values, with the limits given at QAvgPool2D.
      */
     template<
         typename Storage_,
@@ -363,6 +430,13 @@ namespace tinymind {
         static constexpr std::size_t WindowArea = H_ * W_;
 
         static_assert(H_ > 0 && W_ > 0 && Channels_ > 0, "All dims must be > 0.");
+
+        typedef detail::PoolSum<StorageType, AccumulatorType,
+                                static_cast<uint64_t>(H_) * static_cast<uint64_t>(W_)> SumTraits;
+        static_assert(SumTraits::AccumHoldsSum,
+                      "QGlobalAvgPool2D: AccumType cannot hold the sum of the map; use a wider signed type, such as int64_t.");
+
+        typedef typename SumTraits::DivideType DivideType;
 
         StorageType qmin;
         StorageType qmax;
@@ -387,9 +461,9 @@ namespace tinymind {
                     }
                 }
 
-                int32_t avg = detail::roundedDivide(
-                    static_cast<int32_t>(sum),
-                    static_cast<int32_t>(WindowArea));
+                int32_t avg = static_cast<int32_t>(detail::roundedDivide(
+                    static_cast<DivideType>(sum),
+                    static_cast<DivideType>(WindowArea)));
 
                 if (avg < static_cast<int32_t>(qmin)) avg = static_cast<int32_t>(qmin);
                 if (avg > static_cast<int32_t>(qmax)) avg = static_cast<int32_t>(qmax);
