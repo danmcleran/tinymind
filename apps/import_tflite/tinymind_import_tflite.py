@@ -26,11 +26,12 @@ weights.hpp and model.hpp (constexpr layers, a static arena plan and
 forward()).
 
 The generated model computes what TensorFlow Lite for Microcontrollers
-computes, bit for bit: every constant is derived the way TFLM's kernels derive
-it (requantizer multipliers from the float scales in double, the fused
-activation clamps, MEAN's 1/area multiplier, the fixed-point LOGISTIC and TANH
-evaluated into 256-entry tables), and the tests compare the generated program
-with TFLM's own interpreter on every op below.
+computes, bit for bit, when TFLM is built with double rounding (README.md,
+"Rounding"): every constant is derived the way TFLM's kernels derive it
+(requantizer multipliers from the float scales in double, the fused activation
+clamps, MEAN's 1/area multiplier, the fixed-point LOGISTIC and TANH evaluated
+into 256-entry tables), and the tests compare the generated program with TFLM's
+own interpreter on every op below.
 
 Reading the model needs only numpy (tflite_flatbuffer.py decodes the
 flatbuffer); TensorFlow is needed only to produce models and to run the tests.

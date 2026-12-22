@@ -31,7 +31,7 @@ takes TFLM's exact form for a power of two; the other cases take its general
 rescaling.
 
 Needs tensorflow and tflite-micro in a venv, never the system Python; not run
-in CI (apps/import_tflite/.venv has both):
+in CI (apps/import_tflite/requirements.txt lists both):
 
     python gen_qint16_micro_golden.py qint16_micro_golden.hpp
 """

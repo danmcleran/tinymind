@@ -1,0 +1,10 @@
+# The tests' and the examples' Python packages, for a venv (never the system
+# Python). The importer itself needs only numpy.
+numpy
+tensorflow
+# Keras 2, matching the tensorflow version: builds the LSTM test models.
+tf_keras
+# The last build before TFLite Micro switched its int8 rescaling to single
+# rounding (tflite-micro #3933). tinymind reproduces the double rounding, so
+# a later build differs from it on some outputs: see "Rounding" in README.md.
+tflite-micro==0.dev20261214014540
