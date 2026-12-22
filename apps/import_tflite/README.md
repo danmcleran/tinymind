@@ -13,7 +13,8 @@ writes two headers from them:
     `forward(input, output, arena)`.
 
 The generated model computes what TensorFlow Lite for Microcontrollers (TFLM)
-computes, bit for bit. Every constant is derived the way TFLM's kernels
+computes, bit for bit, when TFLM is built with double rounding (see
+[Rounding](#rounding)). Every constant is derived the way TFLM's kernels
 derive it: requantizer multipliers from the float scales in double, the clamps
 of fused activations, MEAN's multiplier with 1/area folded in, and LOGISTIC
 and TANH evaluated in TFLM's fixed-point arithmetic into 256-entry tables. The
@@ -21,6 +22,29 @@ tests compare the generated program with TFLM's own interpreter.
 
 Reading a model needs only numpy: `tflite_flatbuffer.py` decodes the
 flatbuffer without TensorFlow.
+
+## Rounding
+
+TFLM rescales an int32 accumulator by a multiplier and a shift. Until
+2026-12-16 it rounded twice by default, once after the multiply and once after
+the shift. [tflite-micro #3933](https://github.com/tensorflow/tflite-micro/pull/3933)
+made it round once. tinymind reproduces the double rounding, so "bit-exact with
+TFLM" in this repository means TFLM built that way:
+
+  * the pip package up to `tflite-micro==0.dev20261214014540`, which
+    `requirements.txt` pins;
+  * TFLM's source before that change, or later source built with
+    `TFLITE_SINGLE_ROUNDING=0` (Makefile), `-DTFLM_SINGLE_ROUNDING=OFF`
+    (CMake) or `--//tensorflow/lite/micro:with_single_rounding=False` (Bazel).
+
+Against a TFLM that rounds once, some int8 outputs differ, and 39 of the 90
+tests in `test_import_tflite.py` fail (with the optional MLPerf and TFLM models
+present). The same build option also changes how TFLM rounds `RESIZE_BILINEAR`
+and caps the int8 softmax's input multiplier. 16x8 models can differ too, in
+`ADD` and in layers with int32 biases; the int64 rescaling of the other 16x8
+layers is the same in both builds. The audio front end is not affected: its
+tests pass against both. TensorFlow Lite's own reference kernels still round
+twice as of TensorFlow 2.22.1.
 
 ## Usage
 
@@ -185,6 +209,7 @@ frame. `examples/tflite_streaming_int8` and
 apps/import_tflite/
     README.md
     Makefile                  # make test PY=<venv python>
+    requirements.txt          # the tests' packages, with tflite-micro pinned
     test_import_tflite.py     # tests against TensorFlow's schema reader and TFLM
     tflite_flatbuffer.py      # .tflite flatbuffer reader (numpy only)
     tinymind_import_tflite.py # model -> records -> weights.hpp + model.hpp
@@ -466,7 +491,7 @@ as a 16x8 model instead.
 ## Tests
 
 ```bash
-python3 -m venv .venv && .venv/bin/pip install numpy tensorflow tflite-micro
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 make test PY=.venv/bin/python
 ```
 

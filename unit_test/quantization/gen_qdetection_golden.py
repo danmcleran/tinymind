@@ -33,7 +33,7 @@ the number of anchors, coarse score grids with many ties, and clustered
 anchors so that suppression happens.
 
 Needs tensorflow and tflite-micro in a venv, never the system Python; not
-run in CI (apps/import_tflite/.venv has both):
+run in CI (apps/import_tflite/requirements.txt lists both):
 
     python gen_qdetection_golden.py qdetection_golden.hpp
 """

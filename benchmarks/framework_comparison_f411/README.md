@@ -98,7 +98,7 @@ TFLM setup (`AllocateTensors`) costs 133k–163k cycles (1.3–1.6 ms) once at b
 1. **Bit-exact.** tinymind and TFLM (both CMSIS-NN and reference kernels) produce identical int8 outputs on
    the board, so accuracy is identical (96.11%). The pip TFLite *host* interpreter differs by ±1 LSB on
    35/3600 MLP outputs: its fully-connected kernel uses single rounding, while TFLM, CMSIS-NN and tinymind
-   use double rounding.
+   use double rounding. (TFLM rounds once by default since 2026-12-16; the Makefile's `TFLM_REV` is older.)
 2. **tinymind+SMLAD is faster than TFLM+CMSIS-NN on every layer, at both levels:** MLP 9.7k vs 14.0k cycles
    at `-O3` (−31%); KWS 166k vs 576k at `-O3` (−71%) and 191k vs 573k at `-O2` (−67%). The portable scalar
    build still takes 69% fewer cycles than CMSIS-NN on KWS (179k), and on the MLP it (13.5k) takes 4% fewer

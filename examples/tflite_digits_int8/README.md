@@ -84,7 +84,7 @@ retrain and regenerate them, use a virtual environment with `numpy`,
 `tensorflow` and `tflite-micro` (never the system Python):
 
 ```bash
-python3 -m venv .venv && .venv/bin/pip install numpy tensorflow tflite-micro
+python3 -m venv .venv && .venv/bin/pip install -r ../../apps/import_tflite/requirements.txt
 make regenerate PY=.venv/bin/python
 ```
 
