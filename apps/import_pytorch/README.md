@@ -283,4 +283,4 @@ folded ReLU's grid from the layer before it, or swapping a convolution's
 top and bottom padding, fails them; a `Conv2D` without `input_shape` and an
 `MoE` are refused.
 
-These tests are not run in CI.
+CI runs these through `make check-host-tools`, without the test that needs `torch`.

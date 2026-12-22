@@ -955,6 +955,34 @@ check-msan-libcxx :
 
 analyze : misra tidy cppcheck header-selfcheck warnings-strict
 
+# The host tools' Python tests that need only numpy and g++: the code
+# generator's memory planner and accumulator limits, the PyTorch importer, and
+# the mirrors of the feature and uncertainty headers. The importer tests that
+# compare with ONNX Runtime or TFLite Micro skip themselves here; run those
+# with each importer's own `make test`. Builds a venv from pinned wheels
+# unless HOST_TOOLS_PY names a Python that has numpy. The tests that compile
+# skip without g++, which would pass while checking little, so it is required.
+HOST_TOOLS_VENV  = .venv-host-tools
+HOST_TOOLS_PY   ?= $(CURDIR)/$(HOST_TOOLS_VENV)/bin/python
+HOST_TOOLS_STAMP = $(HOST_TOOLS_VENV)/installed
+HOST_TOOLS_TESTS = apps/import_onnx/test_import_onnx.py apps/import_tflite/test_import_tflite.py \
+                   apps/import_tflite/test_import_frontend.py apps/import_pytorch/test_import_pytorch.py \
+                   apps/features/test_features.py apps/uncertainty/test_uncertainty.py
+
+# A stamp, because the venv's python is a link to the system's.
+$(HOST_TOOLS_STAMP) : apps/requirements-host-tests.txt
+	python3 -m venv $(HOST_TOOLS_VENV)
+	$(HOST_TOOLS_VENV)/bin/pip install --quiet --require-hashes --only-binary :all: -r $<
+	@touch $@
+
+check-host-tools : $(if $(filter $(CURDIR)/$(HOST_TOOLS_VENV)/%,$(HOST_TOOLS_PY)),$(HOST_TOOLS_STAMP))
+	@command -v g++ >/dev/null || { echo "CHECK-HOST-TOOLS FAIL: needs g++"; exit 1; }
+	@for t in $(HOST_TOOLS_TESTS); do \
+		echo "=== check-host-tools: $$t ==="; \
+		( cd $$(dirname $$t) && $(HOST_TOOLS_PY) -m unittest $$(basename $$t .py) ) \
+		  || { echo "CHECK-HOST-TOOLS FAIL: $$t"; exit 1; }; \
+	done
+
 # Run gates inside the CI runner image's toolchain (tools/ci-image.sh, podman),
 # so a newer compiler or analyzer than the host's fails here and not after a
 # push. The default set covers the gates the ubuntu-26.04 move broke (GCC 15,
@@ -965,7 +993,7 @@ CI_IMAGE_RUN ?= make check cppcheck header-selfcheck check-cxx14 check-clang che
 check-ci-image :
 	tools/ci-image.sh bash -c '$(CI_IMAGE_RUN)'
 
-.PHONY : check-ci-image
+.PHONY : check-ci-image check-host-tools
 .PHONY : sanitize cppcheck misra tidy analyze coverage-check header-selfcheck warnings-strict check-cxx14 check-gcc-opt \
          check-clang check-clang-avx2 check-clang-integration check-clang-examples \
          check-msan check-msan-libcxx oracle-soak \

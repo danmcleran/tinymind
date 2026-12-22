@@ -54,7 +54,8 @@ Mapping onto tinymind's int8 layers:
                                    count; input and output share one grid
     AveragePool / GlobalAveragePool (unpadded, or count_include_pad = 1)
                                 -> an "AveragePool" record: a QDepthwiseConv2D
-                                   whose weights are all AVG_POOL_WEIGHT and
+                                   whose weights are all AVG_POOL_WEIGHT (less
+                                   for a window past 131,586 taps) and
                                    whose requantizer scales the window sum by
                                    input_scale / (weight * area *
                                    output_scale), so the
@@ -289,9 +290,23 @@ class OnnxQuantizedLayer:
 # result to half a step before the shift rounds it again (round(round(x / 2)
 # / 2) is not round(x / 4)). A weight of 64 puts the ratio below 1/4, where
 # the multiply is exact for power-of-two areas and rounds at 2^-31 for the
-# others, so the average rounds once. The window sum, at most
-# area * 255 * 64, fits int32 for any window up to 131,000 taps.
+# others, so the average rounds once. The window sum is at most
+# area * 255 * weight, which with 64 fits int32 up to 131,586 taps; a larger
+# window takes a smaller weight (avg_pool_weight).
 AVG_POOL_WEIGHT = 64
+
+
+def avg_pool_weight(area: int) -> int:
+    """The tap weight of an average pool over area taps: AVG_POOL_WEIGHT, or
+    the largest power of two whose window sum fits int32 for any input. The
+    ratio of a window that large is far below 1/4 with any weight. Past
+    8,421,504 taps not even weight 1 fits, which raises."""
+    weight = AVG_POOL_WEIGHT
+    while weight and area * 255 * weight >= 1 << 31:
+        weight //= 2
+    if not weight:
+        raise ValueError(f"an average pool over {area} values is not supported: its sum can overflow int32")
+    return weight
 
 
 def sanitize(name: str) -> str:
@@ -952,12 +967,16 @@ def parse_onnx_model(model_path: str) -> list[OnnxQuantizedLayer]:
             return
         # count_include_pad = 1: padding counts as zero (the zero point), as
         # the depthwise layer pads.
-        # The window sum of (x - x_zp) * AVG_POOL_WEIGHT, rescaled by
-        # x_scale / (AVG_POOL_WEIGHT * area * y_scale): the average, in the
-        # output's grid.
+        # The window sum of (x - x_zp) * weight, rescaled by
+        # x_scale / (weight * area * y_scale): the average, in the output's
+        # grid.
+        try:
+            weight = avg_pool_weight(kh * kw)
+        except ValueError as e:
+            raise ValueError(f"{label}: {e}") from None
         layers.append(_finish_weight_layer("AveragePool", label, x, x_scale, x_zp, y_name, y_scale, y_zp,
-                                           np.full((c, kh, kw), AVG_POOL_WEIGHT, dtype=np.int8),
-                                           [1.0 / (AVG_POOL_WEIGHT * kh * kw)], None, geometry))
+                                           np.full((c, kh, kw), weight, dtype=np.int8),
+                                           [1.0 / (weight * kh * kw)], None, geometry))
 
     def binary_record(kind, label, a, a_scale, a_zp, b, b_scale, b_zp, b_const, y_name, y_scale, y_zp):
         """An Add or Mul of activation a and b (an activation, or b_const:

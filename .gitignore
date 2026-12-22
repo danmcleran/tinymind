@@ -113,6 +113,8 @@ __pycache__/
 
 # Local matplotlib venv for rendering example plots (not part of the repo)
 .venv-plot/
+# Python for `make check-host-tools`
+.venv-host-tools/
 
 # graphify: machine-specific paths + regenerable caches.
 graphify-out/.graphify_python

@@ -1113,6 +1113,27 @@ def _pool_accum(g, storage_bits: int) -> str:
     return "int32_t" if taps << (storage_bits - 1) <= 1 << 31 else "int64_t"
 
 
+def _mean_arith(layer, storage_bits: int) -> tuple[str, int, int]:
+    """A Mean layer's accumulator type, multiplier and shift.
+
+    TFLite sums in int32_t, and the generated code computes its result bit
+    for bit wherever that sum fits for any input values: up to 65,536 int16
+    values (zero point 0), or 8,421,504 int8 values (up to 255 each once the
+    zero point is subtracted). Past that TFLite's sum can overflow, so there is
+    no result to match, and the layer sums in int64_t and rescales with
+    Requantizer<int64_t, ...>. That one keeps the multiplier's top 16 bits,
+    so a multiplier that folding in 1 / area left below 2^30 is doubled first
+    to keep its precision."""
+    g = layer.geometry
+    area = g["InputHeight"] * g["InputWidth"]
+    multiplier, shift = int(layer.multipliers[0]), int(layer.shifts[0])
+    if (area * 255 < 1 << 31) if storage_bits == 8 else (area << 15 <= 1 << 31):
+        return "int32_t", multiplier, shift
+    while 0 < multiplier < 1 << 30 and shift < 31:
+        multiplier, shift = 2 * multiplier, shift + 1
+    return "int64_t", multiplier, shift
+
+
 def _rq(m: int, s: int, zp: int, qmin: int = -128, qmax: int = 127) -> str:
     return f"{{{m}, {s}, {zp}, {qmin}, {qmax}}}"
 
@@ -1687,10 +1708,11 @@ def _emit_layer_16x8_native(p: list, body: list, layer, nm: str, k: str, src: st
     if op == "Mean":
         area = g["InputHeight"] * g["InputWidth"]
         ch = g["InputChannels"]
-        p.append(f"        constexpr tinymind::Requantizer<int32_t, int16_t> {nm}_requantizer = "
-                 f"{_rq(layer.multipliers[0], layer.shifts[0], 0, layer.act_min, layer.act_max)};\n")
+        acc, mult, shift = _mean_arith(layer, 16)
+        p.append(f"        constexpr tinymind::Requantizer<{acc}, int16_t> {nm}_requantizer = "
+                 f"{_rq(mult, shift, 0, layer.act_min, layer.act_max)};\n")
         body.append(f"        for (std::size_t c = 0; c < {ch}; ++c)\n        {{\n"
-                    f"            int32_t sum = 0;\n"
+                    f"            {acc} sum = 0;\n"
                     f"            for (std::size_t j = 0; j < {area}; ++j)\n            {{\n"
                     f"                sum += static_cast<int32_t>({src}[j * {ch} + c]);\n"
                     f"            }}\n"
@@ -1996,15 +2018,22 @@ def _blob_layers(layers, palette_bits: Optional[int] = None, palette_per_channel
             area = g["InputHeight"] * g["InputWidth"]
             ch = g["InputChannels"]
             fields.append(BlobField(f"{nm}_input_zp", "i8", 1, int(layer.input_zp)))
+            acc, mult, shift = _mean_arith(layer, 8)
             fields.append(BlobField(f"{nm}_requantizer", "rq", 1,
-                                    [_rq_tuple(layer.multipliers[0], layer.shifts[0], layer.output_zp,
-                                               layer.act_min, layer.act_max)]))
+                                    [_rq_tuple(mult, shift, layer.output_zp, layer.act_min, layer.act_max)]))
+            wide, rq = "", f"{P}requantizer"
+            if acc == "int64_t":
+                # The blob holds the int32_t form; the 64-bit one has the same fields.
+                wide, rq = (f"            const tinymind::Requantizer<int64_t, int8_t> requantizer = {{\n"
+                            f"                {rq}.multiplier, {rq}.shift,\n"
+                            f"                {rq}.zero_point, {rq}.qmin, {rq}.qmax}};\n"), "requantizer"
             code = (f"        for (std::size_t c = 0; c < {ch}; ++c)\n        {{\n"
-                    f"            int32_t sum = 0;\n"
+                    f"            {acc} sum = 0;\n"
                     f"            for (std::size_t j = 0; j < {area}; ++j)\n            {{\n"
                     f"                sum += static_cast<int32_t>(@SRC@[j * {ch} + c]) - {P}input_zp;\n"
                     f"            }}\n"
-                    f"            @DST@[c] = {P}requantizer.apply(sum);\n"
+                    f"{wide}"
+                    f"            @DST@[c] = {rq}.apply(sum);\n"
                     f"        }}\n")
         elif op == "Add":
             a = qadd_params(layer.input_scale, layer.input_b_scale, layer.output_scale)
@@ -3680,10 +3709,11 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
             # through one requantizer whose multiplier folds in 1 / area.
             area = g["InputHeight"] * g["InputWidth"]
             ch = g["InputChannels"]
-            p.append(f"        constexpr tinymind::Requantizer<int32_t, int8_t> {nm}_requantizer = "
-                     f"{_rq(layer.multipliers[0], layer.shifts[0], layer.output_zp, layer.act_min, layer.act_max)};\n")
+            acc, mult, shift = _mean_arith(layer, 8)
+            p.append(f"        constexpr tinymind::Requantizer<{acc}, int8_t> {nm}_requantizer = "
+                     f"{_rq(mult, shift, layer.output_zp, layer.act_min, layer.act_max)};\n")
             body.append(f"        for (std::size_t c = 0; c < {ch}; ++c)\n        {{\n"
-                        f"            int32_t sum = 0;\n"
+                        f"            {acc} sum = 0;\n"
                         f"            for (std::size_t j = 0; j < {area}; ++j)\n            {{\n"
                         f"                sum += static_cast<int32_t>({src}[j * {ch} + c]) - ({layer.input_zp});\n"
                         f"            }}\n"
