@@ -106,7 +106,7 @@ pool.forward(input, output);
 
 AvgPool1D downsamples by computing the mean within each pooling window. It is **stateless** (1 byte) -- no per-instance storage needed.
 
-The average pools (`AvgPool1D`, `AvgPool2D`, `GlobalAvgPool2D`) sum fixed-point windows in a wider integer than the format, so the mean is right for any input values and any window size.
+The average pools (`AvgPool1D`, `AvgPool2D`, `GlobalAvgPool2D`) sum fixed-point windows in a wider integer than the format, so the mean is right for any input values and any window size. The batch statistics of `BatchNorm1D` and the ternary threshold are computed the same way ([`tinymind_mean.hpp`](https://github.com/danmcleran/tinymind/blob/master/cpp/include/tinymind_mean.hpp)).
 
 ```cpp
 tinymind::AvgPool1D<double, 6, 2, 2, 1> pool;
