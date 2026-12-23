@@ -126,7 +126,7 @@ records, generated = generate_model(
     weights_path="weights.hpp", model_header_path="model.hpp", namespace="net")
 ```
 
-It takes `Dense`, `Conv2D` (with a `BatchNorm2D` folded in), `ReLU`, `Sigmoid`, `Tanh` and a final `Softmax`; `MoE`, `LSTM` and `QFormatDense` raise `ValueError`. A `Conv2D` needs `input_shape` (its NHWC input) and takes `stride` and `padding`. A `ReLU` that is the only reader of a `Dense` or `Conv2D` output is folded into that layer's requantizer clamp. Activations are NHWC throughout, so a `Dense` after a convolution needs its weights permuted from PyTorch's NCHW flattening. The code generator's options pass through: `activation_bits=16` for 16x8, `int4_dense` and `int4_conv` for packed int4 weights.
+It takes `Dense`, `Conv2D` (with a `BatchNorm2D` folded in), `ReLU`, `Sigmoid`, `Tanh` and a final `Softmax`; `MoE`, `LSTM` and `QFormatDense` raise `ValueError`. A `Conv2D` needs `input_shape` (its NHWC input) and takes `stride` and `padding`. A `ReLU` that is the only reader of a `Dense` or `Conv2D` output is folded into that layer's requantizer clamp. Activations are NHWC throughout, so a `Dense` after a convolution needs its weights permuted from PyTorch's NCHW flattening. The code generator's options pass through: `activation_bits=16` for 16x8, `int4_dense` and `int4_conv` for packed int4 weights. The generator, which the ONNX and TFLite importers share, bounds every weight layer's int32 sum from its own weights and bias and refuses an int8 layer whose sum some input could overflow (about 66,000 inputs of full-scale weights); a 16x8 layer with int32 biases gets a warning instead.
 
 ## End-to-end exemplar — `examples/import_demo/`
 
