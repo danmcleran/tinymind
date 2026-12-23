@@ -213,6 +213,9 @@ namespace tinymind {
         }
 
         static_assert(SequenceLength_ > 0, "Sequence length must be > 0.");
+        // The K^T V sum over the sequence: 255 * 255 * 33025 still fits int32.
+        static_assert((sizeof(AccumType) > 4u) || (sizeof(ProjType) > 1u) || (SequenceLength_ <= 33025u),
+                      "QAttention1D: the int32 K^T V sum could overflow; use a 64-bit AccumStorage.");
         static_assert(EmbeddingDim_   > 0, "Embedding dimension must be > 0.");
         static_assert(ProjectionDim_  > 0, "Projection dimension must be > 0.");
     };

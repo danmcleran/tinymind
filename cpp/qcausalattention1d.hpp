@@ -46,7 +46,8 @@
  * Because the causal mask collapses into the prefix accumulator, the decode
  * state is a fixed P x P int32 matrix (QLinearKVState) that is CONSTANT in
  * the sequence length -- there is no growing KV cache. This is the structural
- * advantage of linear attention on a memory-bounded target.
+ * advantage of linear attention on a memory-bounded target. The sum saturates,
+ * so step() can run for any number of tokens; reset() starts a new sequence.
  *
  * Two entry points sharing one token kernel:
  *   step()    -- fold one new token into the cache and emit its output row.
@@ -188,7 +189,7 @@ namespace tinymind
                 for (std::size_t j = 0; j < ProjectionDim_; ++j)
                 {
                     const AccumType v = static_cast<AccumType>(v_row[j]) - v_zp;
-                    state.kv[i * ProjectionDim_ + j] += k * v;
+                    state.add(i * ProjectionDim_ + j, k * v);
                 }
             }
 

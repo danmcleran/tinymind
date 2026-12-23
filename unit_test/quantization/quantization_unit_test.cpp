@@ -8466,6 +8466,74 @@ BOOST_AUTO_TEST_CASE(qcausal_linear_step_equals_forward)
     }
 }
 
+BOOST_AUTO_TEST_CASE(qcausal_linear_sum_saturates_on_a_long_sequence)
+{
+    // Nothing bounds a decoded sequence, so K^T V grows until reset(). With
+    // the projections at their ends it passes int32 after 33,025 tokens,
+    // where it used to wrap and flip the output from 126 to -127. Each case
+    // runs past that and is checked against the sum clamped in 64 bits.
+    typedef tinymind::QCausalAttention1D<int8_t, int8_t, int32_t, int8_t, int8_t, int8_t, 1, 1, 1> Attention;
+    const int8_t weights[3] = {1, 1, 1};
+    for (int direction = -1; direction <= 1; direction += 2)
+    {
+        Attention attn;
+        attn.weights = weights;
+        attn.biases = nullptr;
+        attn.input_zero_point = 0;
+        attn.q_zero_point = 0;
+        attn.k_zero_point = -128;
+        attn.v_zero_point = static_cast<int8_t>((direction > 0) ? -128 : 127);
+        attn.kv_zero_point = 0;
+        // Q' is always 1, K' always 127; V sits at the end away from its
+        // zero point, so every token adds 255 * 255 or takes it away.
+        attn.q_requantizer = makeI8Requant(kQ31One, 0, 0);
+        attn.q_requantizer.qmin = 1;
+        attn.q_requantizer.qmax = 1;
+        attn.k_requantizer = makeI8Requant(kQ31One, 0, 0);
+        attn.k_requantizer.qmin = 127;
+        attn.v_requantizer = makeI8Requant(kQ31One, 0, 0);
+        attn.v_requantizer.qmin = static_cast<int8_t>((direction > 0) ? 127 : -128);
+        attn.v_requantizer.qmax = attn.v_requantizer.qmin;
+        attn.kv_requantizer = makeI8Requant(kQ31One, 24, 0);
+        attn.output_requantizer = makeI8Requant(kQ31One, 0, 0);
+
+        Attention::KVState state;
+        state.reset();
+        const int8_t x = 0;
+        int8_t q, k, v, kv, y = 0;
+        int64_t expected = 0;
+        bool sumsMatch = true;
+        bool signKept = true;
+        for (int step = 0; step < 40000; ++step)
+        {
+            attn.step(&x, state, &q, &k, &v, &kv, &y);
+            expected += static_cast<int64_t>(direction) * 255 * 255;
+            expected = (expected > INT32_MAX) ? INT32_MAX : ((expected < INT32_MIN) ? INT32_MIN : expected);
+            sumsMatch = sumsMatch && (state.kv[0] == static_cast<int32_t>(expected));
+            signKept = signKept && ((y * direction) >= 0);
+        }
+        BOOST_TEST(sumsMatch);
+        BOOST_TEST(signKept);
+        BOOST_TEST(state.kv[0] == ((direction > 0) ? INT32_MAX : INT32_MIN));
+        BOOST_TEST(static_cast<int>(y) == ((direction > 0) ? 127 : -128));
+
+        // The sum still moves back from the end it was held at.
+        state.add(0, -direction);
+        BOOST_TEST(state.kv[0] == ((direction > 0) ? INT32_MAX - 1 : INT32_MIN + 1));
+    }
+
+    // The same rule in 64 bits, and at the very ends of the type.
+    tinymind::QLinearKVState<int64_t, 1> wide;
+    wide.reset();
+    wide.add(0, INT64_MAX);
+    wide.add(0, 1);
+    BOOST_TEST(wide.kv[0] == INT64_MAX);
+    wide.reset();
+    wide.add(0, INT64_MIN);
+    wide.add(0, -1);
+    BOOST_TEST(wide.kv[0] == INT64_MIN);
+}
+
 BOOST_AUTO_TEST_CASE(qcausal_softmax_parity_with_float_reference)
 {
     constexpr std::size_t S = 5, E = 6, P = 4;
