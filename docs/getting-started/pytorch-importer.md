@@ -32,7 +32,7 @@ The four passes:
 3. **Calibration.** `calibrate` streams the calibration dataset through each layer's forward callable and feeds the output into that layer's observer (`MinMaxObserver` / `PercentileObserver` / `KLDivergenceObserver`).
 4. **Quantization + header emission.** `quantize_weights` emits symmetric int8 weights + int32 biases (`bias_scale = input_scale * weight_scale`). `emit_weights_header` writes the `weights.hpp`; the shape matches `examples/pytorch_quant/xor/weights.hpp` so the consuming C++ code is identical.
 
-Top-level `import_pytorch_model(...)` wraps all four passes into one call.
+Top-level `import_pytorch_model(...)` wraps all four passes into one call. It raises `ValueError`, and writes nothing, for a bias that does not fit int32 (which takes weights that are nearly zero next to it) and for a layer, `MoE` router or expert, or `LSTM` gate whose int32 sum some input could overflow.
 
 ## Quick example
 

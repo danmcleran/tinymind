@@ -1157,7 +1157,11 @@ def requantize_int4(layer) -> Int4Dense:
     [KH][KW]) get scale max |w| / 7 and codes round(w / s4) in -7..7 (ties
     away from zero, as quantizeInt4PerChannel). The bias moves to the new
     accumulator scale input_scale * s4, and each requantizer to
-    input_scale * s4 / output_scale. codes keeps the record's weight shape."""
+    input_scale * s4 / output_scale. codes keeps the record's weight shape.
+
+    s4 is finer than s8 in a channel whose int8 codes are all below 7, up to
+    7 times, and its bias grows by as much. Raises when the bias, or the sum
+    it starts, then no longer fits int32."""
     import numpy as np
     w8 = layer.weight.astype(np.float64).reshape(layer.weight.shape[0], -1)
     out_ch = w8.shape[0]
@@ -1172,7 +1176,12 @@ def requantize_int4(layer) -> Int4Dense:
         scales.append(s4)
         codes[o] = [max(-7, min(7, ti.lround(v / s4))) for v in wf.tolist()]
         if biases is not None:
-            biases[o] = max(-(1 << 31), min((1 << 31) - 1, ti.lround(float(layer.bias[o]) * float(s8[o]) / s4)))
+            biases[o] = ti.bias_to_int32(float(layer.bias[o]) * float(s8[o]), s4, f"{layer.name} (int4)", o)
+        reach = int(np.abs(codes[o].astype(np.int64)).sum()) * max(127 - layer.input_zp, 128 + layer.input_zp)
+        reach += 0 if biases is None else abs(int(biases[o]))
+        if reach > 0x7FFFFFFF:
+            raise ValueError(f"{layer.name} (int4): the sum of output channel {o} can reach {reach}, "
+                             "past the int32 accumulator; keep the layer int8")
         m, sh = ti.quantize_multiplier(layer.input_scale * s4 / layer.output_scale)
         multipliers.append(m)
         shifts.append(sh)

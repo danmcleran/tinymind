@@ -26,6 +26,7 @@ Tests for the PyTorch importer (numpy only, no torch).
 
 import math
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -36,7 +37,7 @@ from tinymind_import import (LSTM, LSTM_LUT_INPUT_SCALE, BatchNorm2D, Conv2D,
                              Dense, MinMaxObserver, MoE, ReLU, Softmax,
                              calibrate, fuse_layers, generate_model,
                              import_pytorch_model, lstm_float_forward, lround,
-                             quantize_weights)
+                             quantize_bias_int32, quantize_weights)
 
 try:
     import torch
@@ -504,6 +505,186 @@ class ModelCodegen(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no whole-model code generation for MoE"):
             generate_model([moe], "x", MinMaxObserver(), [rng.normal(0, 1, 4) for _ in range(4)],
                            os.path.join(self.dir, "w.hpp"), os.path.join(self.dir, "m.hpp"), "net")
+
+
+SUM_LIMIT_DRIVER = """
+#include <cstdio>
+#include "qmoe.hpp"
+#include "qlstm.hpp"
+
+static int8_t x[@N@];
+static int8_t w[4 * @N@];
+
+int main()
+{
+    for (std::size_t i = 0; i < @N@; ++i)
+    {
+        x[i] = 127;
+    }
+    for (std::size_t i = 0; i < 4 * @N@; ++i)
+    {
+        w[i] = 127;
+    }
+#if @LSTM@
+    static const int8_t recurrent[4] = {0, 0, 0, 0};
+    static const int32_t biases[4] = {0, 0, 0, 0};
+    static int8_t lut[256];
+    static tinymind::QLSTMCell<int8_t, int8_t, int32_t, int8_t, int8_t, int16_t, @N@, 1> cell;
+    cell.w_input = w;
+    cell.w_recurrent = recurrent;
+    cell.biases = biases;
+    cell.input_zero_point = -128;
+    cell.sigmoid_lut = lut;
+    cell.tanh_lut = lut;
+    cell.tanh_cell_lut = lut;
+    int8_t h[1] = {0};
+    int16_t c[1] = {0};
+    cell.forward(x, h, c);
+    std::printf("%d\\n", static_cast<int>(h[0]));
+#else
+    static const int32_t biases[1] = {@BIAS@};
+    static tinymind::QMixtureOfExperts<int8_t, int8_t, int32_t, int8_t, @N@, 1, 1> moe;
+    moe.router_weights = w;
+    moe.router_biases = biases;
+    moe.input_zero_point = -128;
+    int32_t logits[1];
+    moe.route(x, logits);
+    std::printf("%ld\\n", static_cast<long>(logits[0]));
+#endif
+}
+"""
+
+
+class Int32Limits(unittest.TestCase):
+    """import_pytorch_model refuses a bias that does not fit int32 and a
+    layer whose int32 sum some input overflows, and writes no header."""
+
+    # Weights of 1.0 quantize to 127, and inputs in [0, 1] to zero point -128,
+    # so an input of 1.0 adds 127 * 255 to a sum.
+    PER_INPUT = 127 * 255
+    MOST = 0x7FFFFFFF
+    LIMIT = MOST // PER_INPUT
+    SPARE = MOST - LIMIT * PER_INPUT
+
+    def run_import(self, layer, n):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "w.hpp")
+            samples = [np.zeros(n, np.float32), np.ones(n, np.float32)]
+            if isinstance(layer, LSTM):
+                samples = [s[None] for s in samples]
+            try:
+                import_pytorch_model([layer], "x", MinMaxObserver(), samples, path, "m")
+            except ValueError:
+                self.assertFalse(os.path.exists(path))
+                raise
+            self.assertTrue(os.path.exists(path))
+        return layer
+
+    def dense(self, weight, bias):
+        w = np.array(weight, np.float32)
+        b = None if bias is None else np.array(bias, np.float64)
+        layer = Dense(name="fc", weight=w, bias=b, input_name="x",
+                      forward=lambda x: x @ w.T + (0.0 if b is None else b))
+        return self.run_import(layer, w.shape[1])
+
+    def test_bias_that_does_not_fit_is_refused(self):
+        with self.assertRaisesRegex(ValueError, r"fc: the bias of output 0 \(1\) does not fit int32"):
+            self.dense([[1e-6]], [1.0])
+        # The second output's weights are zero, so its sum stays in range and
+        # only the bias itself shows the loss.
+        with self.assertRaisesRegex(ValueError, "fc: the bias of output 1"):
+            self.dense([[1e-6], [0.0]], [0.0, 1.0])
+
+    def test_bias_limits_are_exact(self):
+        low, high = -(1 << 31), (1 << 31) - 1
+        self.assertEqual(quantize_bias_int32(np.array([low, high], np.float64), 1.0).tolist(), [low, high])
+        for v in (low - 1, high + 1):
+            with self.assertRaisesRegex(ValueError, "does not fit int32"):
+                quantize_bias_int32(np.array([v], np.float64), 1.0)
+
+    def test_dense_and_conv_sums(self):
+        self.dense(np.ones((1, self.LIMIT)), None)
+        with self.assertRaisesRegex(ValueError, "fc: the sum of output 1 can reach"):
+            self.dense(np.concatenate([np.zeros((1, self.LIMIT + 1)), np.ones((1, self.LIMIT + 1))]), None)
+        scale = 1.0 / 255.0 * (1.0 / 127.0)
+        for sign in (-1, 1):
+            layer = self.dense(np.ones((1, self.LIMIT)), [sign * self.SPARE * scale])
+            self.assertEqual(layer.q_bias.tolist(), [sign * self.SPARE])
+            with self.assertRaisesRegex(ValueError, "past the int32 accumulator"):
+                self.dense(np.ones((1, self.LIMIT)), [sign * (self.SPARE + 1) * scale])
+        for n, refused in ((self.LIMIT, False), (self.LIMIT + 1, True)):
+            conv = Conv2D(name="conv", weight=np.ones((1, 1, 1, n), np.float32), input_name="x",
+                          forward=lambda x: x.sum(keepdims=True))
+            if refused:
+                with self.assertRaisesRegex(ValueError, "conv: the sum of output 0"):
+                    self.run_import(conv, n)
+            else:
+                self.run_import(conv, n)
+
+    def moe(self, n, **kwargs):
+        fields = dict(router_weight=np.zeros((2, n), np.float32),
+                      expert_weights=[np.zeros((1, n), np.float32) for _ in range(2)])
+        fields.update(kwargs)
+        return self.run_import(MoE(name="moe", input_name="x", **fields), n)
+
+    def test_moe_router_and_experts(self):
+        one, tiny = np.ones, np.full((2, 1), 1e-6, np.float32)
+        n = self.LIMIT
+        self.moe(n, router_weight=one((2, n), np.float32), expert_weights=[one((1, n), np.float32)] * 2)
+        n += 1
+        with self.assertRaisesRegex(ValueError, "moe router: the sum of output 0"):
+            self.moe(n, router_weight=one((2, n), np.float32))
+        with self.assertRaisesRegex(ValueError, "moe expert 1: the sum of output 0"):
+            self.moe(n, expert_weights=[np.zeros((1, n), np.float32), one((1, n), np.float32)])
+        with self.assertRaisesRegex(ValueError, "moe router: the bias of output 1"):
+            self.moe(1, router_weight=tiny, router_bias=np.array([0.0, 1.0]))
+        with self.assertRaisesRegex(ValueError, "moe expert 1: the bias of output 0"):
+            self.moe(1, expert_weights=[one((1, 1), np.float32), tiny[:1]], expert_biases=[None, np.array([1.0])])
+
+    def lstm(self, n, bias=0.0):
+        weight = np.zeros((4, n), np.float32)
+        weight[2] = 1.0
+        biases = np.array([0.0, 0.0, bias, 0.0], np.float32)
+        return self.run_import(LSTM(name="lstm", input_name="x", weight_ih=weight,
+                                    weight_hh=np.zeros((4, 1), np.float32), bias_ih=biases), n)
+
+    def test_lstm_gates(self):
+        self.lstm(self.LIMIT)
+        with self.assertRaisesRegex(ValueError, r"lstm gate g \(input\): the sum of output 0"):
+            self.lstm(self.LIMIT + 1)
+        # A bias near the limit fits by itself, and overflows once the gate's
+        # rescaled input product is added to it.
+        bias = float(np.nextafter(np.float32(0x7FFFFFFF * LSTM_LUT_INPUT_SCALE), np.float32(0)))
+        self.lstm(1, bias)
+        with self.assertRaisesRegex(ValueError, "lstm gate g: the sum of output 0"):
+            self.lstm(1000, bias)
+
+    @unittest.skipIf(shutil.which("g++") is None, "needs g++")
+    def test_the_bounds_are_the_layers_own(self):
+        """At the limit the C++ layers run clean under UBSan; one past it they
+        overflow, so the bounds above are neither loose nor missing a term."""
+        cases = [(lstm, n, bias, clean)
+                 for lstm, n, bias, clean in ((0, self.LIMIT, self.SPARE, True), (0, self.LIMIT, self.SPARE + 1, False),
+                                              (1, self.LIMIT, 0, True), (1, self.LIMIT + 1, 0, False))]
+        with tempfile.TemporaryDirectory() as d:
+            for i, (lstm, n, bias, clean) in enumerate(cases):
+                src, exe = os.path.join(d, f"t{i}.cpp"), os.path.join(d, f"t{i}")
+                with open(src, "w") as f:
+                    f.write(SUM_LIMIT_DRIVER.replace("@N@", str(n)).replace("@LSTM@", str(lstm))
+                            .replace("@BIAS@", str(bias)))
+                subprocess.run(["g++", "-std=c++14", "-O1", "-Wall", "-Wextra", "-Werror", "-fsanitize=undefined",
+                                "-fno-sanitize-recover=all", "-DTINYMIND_ENABLE_QUANTIZATION=1",
+                                "-I" + os.path.join(REPO, "cpp"), "-I" + os.path.join(REPO, "cpp", "include"),
+                                src, "-o", exe], check=True)
+                run = subprocess.run([exe], capture_output=True, text=True)
+                with self.subTest(lstm=lstm, n=n, bias=bias):
+                    if clean:
+                        self.assertEqual(run.returncode, 0, run.stderr)
+                        if not lstm:
+                            self.assertEqual(int(run.stdout), self.MOST)
+                    else:
+                        self.assertNotEqual(run.returncode, 0)
+                        self.assertIn("signed integer overflow", run.stderr)
 
 
 if __name__ == "__main__":

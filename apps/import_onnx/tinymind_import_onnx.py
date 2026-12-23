@@ -318,6 +318,22 @@ def sanitize(name: str) -> str:
     return text if text else "layer"
 
 
+def bias_to_int32(real: float, scale: float, name: str, channel: int) -> int:
+    """A bias on the accumulator's grid. Raises when it does not fit int32,
+    which takes weights that are nearly zero next to the bias: the scale is
+    input scale * weight scale. Clamping it would import a layer whose output
+    is wrong for every input.
+
+    A bias that the source model stores at the int32 limit can come back a
+    little past it, because a DequantizeLinear's scale is a float32. That
+    much is clamped."""
+    q = lround(real / scale)
+    if abs(q) > (1 << 31) + (1 << 9):
+        raise ValueError(f"{name}: the bias of output channel {channel} ({real:g}) does not fit int32 at scale "
+                         f"{scale:g}; the layer's weights are too small next to it")
+    return max(-(1 << 31), min((1 << 31) - 1, q))
+
+
 def _finish_weight_layer(op_type, name, input_name, input_scale, input_zp,
                          output_name, output_scale, output_zp,
                          weight_q, weight_scales, bias_float, geometry):
@@ -336,9 +352,8 @@ def _finish_weight_layer(op_type, name, input_name, input_scale, input_zp,
         bias_float = np.asarray(bias_float, dtype=np.float64).reshape(-1)
         if bias_float.shape[0] != out_channels:
             raise ValueError(f"{name}: bias has {bias_float.shape[0]} values for {out_channels} outputs")
-        qmin, qmax = -(1 << 31), (1 << 31) - 1
-        bias_q = np.array([max(qmin, min(qmax, lround(b / (input_scale * s))))
-                           for b, s in zip(bias_float.tolist(), channel_scales)], dtype=np.int32)
+        bias_q = np.array([bias_to_int32(b, input_scale * s, name, o)
+                           for o, (b, s) in enumerate(zip(bias_float.tolist(), channel_scales))], dtype=np.int32)
 
     multipliers, shifts = [], []
     for s in (scales if per_channel else scales[:1]):
@@ -2350,9 +2365,14 @@ def import_onnx_model(model_path: str,
                       output_path: str,
                       namespace: str,
                       meta: Optional[dict[str, int]] = None) -> list[OnnxQuantizedLayer]:
-    """Top-level: parse the ONNX model, write the tinymind weights.hpp."""
+    """Top-level: parse the ONNX model, write the tinymind weights.hpp.
+    Refuses a layer whose int32 accumulator some input overflows."""
+    # Imported here because the code generator imports this module.
+    import tinymind_model_codegen as cg
+
     layers = parse_onnx_model(model_path)
     if not layers:
         raise ValueError(f"{model_path}: no quantized layers found")
+    cg.check_weighted_sums(layers)
     emit_weights_header(output_path, namespace, layers, meta)
     return layers

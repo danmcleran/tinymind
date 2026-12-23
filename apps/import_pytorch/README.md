@@ -13,6 +13,15 @@ The C++ side rebuilds the Requantizers at startup via
 `(multiplier, shift, zero_point)` triples in directly for the freestanding
 inference shape.
 
+`import_pytorch_model` raises `ValueError`, and writes no header, for a layer
+whose output could be wrong:
+
+  * A bias that does not fit `int32_t`. This takes weights that are nearly
+    zero next to the bias, as strong regularisation or pruning can leave.
+  * A layer whose `int32_t` sum some input could overflow: a `Dense`, a
+    `Conv2D`, a `MoE` router or expert, or an `LSTM` gate. This takes about
+    66,000 inputs of full-scale weights, or a bias close to the limit.
+
 ## Layout
 
 ```

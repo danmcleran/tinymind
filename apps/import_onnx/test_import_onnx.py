@@ -54,6 +54,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -1782,6 +1783,59 @@ class Emitter(unittest.TestCase):
                        "kfc_NumInputs = 6", "kfc_InputZeroPoint  = 3", "kfc_OutputZeroPoint = -5",
                        "kfc_HasBias = true", "kfc_PerChannel = false"):
             self.assertIn(needle, text)
+
+    @staticmethod
+    def dense(weight, bias, scales=(1.0,), input_zp=-128):
+        weight = np.asarray(weight, dtype=np.int8)
+        return ti._finish_weight_layer("Dense", "fc", "x", 1.0, input_zp, "y", 1.0, 0, weight, list(scales),
+                                       bias, {"NumInputs": weight.shape[1], "NumOutputs": weight.shape[0]})
+
+    def test_bias_that_does_not_fit_int32_is_refused(self):
+        low, high = -(1 << 31), (1 << 31) - 1
+        self.assertEqual(self.dense([[0], [0]], [low, high]).bias.tolist(), [low, high])
+        for bias in ([0.0, 1.0], [0.0, -1.0]):
+            with self.assertRaisesRegex(ValueError, "fc: the bias of output channel 1 .* does not fit int32"):
+                self.dense([[127], [0]], bias, scales=[1e-10])
+        # Per channel, each bias has its own scale.
+        self.dense([[127], [127]], [1.0, 1.0], scales=[1.0, 1e-9])
+        with self.assertRaisesRegex(ValueError, "output channel 1"):
+            self.dense([[127], [127]], [1.0, 1.0], scales=[1.0, 1e-10])
+
+    def test_bias_stored_at_the_limit_survives_a_float32_scale(self):
+        # A QDQ model holds the bias scale as float32(input * weight scale).
+        rng = np.random.default_rng(7)
+        past = 0
+        for scale in rng.uniform(1e-6, 1e-3, 200):
+            real = 0x7FFFFFFF * float(np.float32(scale))
+            past += ti.lround(real / scale) > 0x7FFFFFFF
+            self.assertGreater(ti.bias_to_int32(real, scale, "fc", 0), 0x7FFFFFFF - 512)
+        self.assertGreater(past, 0)
+
+    def test_int4_bias_and_sum_are_bounded(self):
+        # Codes of 1 become codes of 7 on a 7 times finer scale, and the bias
+        # grows with them.
+        most = 0x7FFFFFFF
+        fits = (most - 7 * 255) // 7
+        q4 = cg.requantize_int4(self.dense([[1]], [float(fits)]))
+        self.assertEqual((q4.codes.tolist(), q4.biases.tolist()), ([[7]], [7 * fits]))
+        with self.assertRaisesRegex(ValueError, r"fc \(int4\): the sum of output channel 0"):
+            cg.requantize_int4(self.dense([[1]], [float(fits + 1)]))
+        with self.assertRaisesRegex(ValueError, r"fc \(int4\): the bias of output channel 0"):
+            cg.requantize_int4(self.dense([[1]], [float(most // 7 + 100)]))
+
+    def test_weights_only_import_checks_the_sums(self):
+        limit = 0x7FFFFFFF // (127 * 255)
+        for n, refused in ((limit, False), (limit + 1, True)):
+            layer = self.dense(np.full((1, n), 127), None)
+            with self.subTest(n=n), tempfile.TemporaryDirectory() as d, \
+                    mock.patch.object(ti, "parse_onnx_model", return_value=[layer]):
+                path = os.path.join(d, "w.hpp")
+                if refused:
+                    with self.assertRaisesRegex(ValueError, "past the int32 accumulator"):
+                        ti.import_onnx_model("model.onnx", path, "net")
+                else:
+                    ti.import_onnx_model("model.onnx", path, "net")
+                self.assertEqual(os.path.exists(path), not refused)
 
     def test_add_and_maxpool_fields(self):
         add = ti.OnnxQuantizedLayer(op_type="Add", name="res", input_name="a", input_scale=0.05,

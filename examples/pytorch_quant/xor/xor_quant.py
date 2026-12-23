@@ -134,7 +134,9 @@ def quantize_symmetric_weights(w: np.ndarray, scale: float) -> np.ndarray:
 def quantize_bias_int32(b: np.ndarray, bias_scale: float) -> np.ndarray:
     qmin = -(1 << 31)
     qmax = (1 << 31) - 1
-    q = [max(qmin, min(qmax, lround(v / bias_scale))) for v in b.tolist()]
+    q = [lround(v / bias_scale) for v in b.tolist()]
+    if min(q) < qmin or max(q) > qmax:
+        raise ValueError(f"a bias does not fit int32 at scale {bias_scale:g}; the weights are too small next to it")
     return np.array(q, dtype=np.int32)
 
 

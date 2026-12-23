@@ -101,10 +101,21 @@ def quantize_symmetric_weights(w: np.ndarray, scale: float) -> np.ndarray:
     return np.array(q, dtype=np.int8).reshape(w.shape)
 
 
-def quantize_bias_int32(b: np.ndarray, bias_scale: float) -> np.ndarray:
-    qmin = -(1 << 31)
-    qmax = (1 << 31) - 1
-    q = [max(qmin, min(qmax, lround(v / bias_scale))) for v in b.tolist()]
+INT32_MAX = (1 << 31) - 1
+
+
+def quantize_bias_int32(b: np.ndarray, bias_scale: float,
+                        name: str = "bias") -> np.ndarray:
+    """Biases on the accumulator's grid (input scale * weight scale). Raises
+    when one does not fit int32, which takes weights that are nearly zero next
+    to the bias: clamping it would write a layer whose output is wrong for
+    every input. `name` says whose bias it is in the error."""
+    q = [lround(v / bias_scale) for v in b.tolist()]
+    for o, v in enumerate(q):
+        if not -INT32_MAX - 1 <= v <= INT32_MAX:
+            raise ValueError(
+                f"{name}: the bias of output {o} ({b.tolist()[o]:g}) does not fit int32 "
+                f"at scale {bias_scale:g}; the weights are too small next to it")
     return np.array(q, dtype=np.int32)
 
 
@@ -882,7 +893,7 @@ def quantize_weights(layers: Sequence[Layer],
             if layer.bias is not None:
                 input_scale = ranges[layer.input_name][0]
                 bias_scale = input_scale * layer.weight_scale
-                layer.q_bias = quantize_bias_int32(layer.bias, bias_scale)
+                layer.q_bias = quantize_bias_int32(layer.bias, bias_scale, layer.name)
         elif isinstance(layer, MoE):
             input_scale = ranges[layer.input_name][0]
             # Router: symmetric per-tensor weights; bias at input*router scale.
@@ -892,7 +903,7 @@ def quantize_weights(layers: Sequence[Layer],
             if layer.router_bias is not None:
                 router_bias_scale = input_scale * layer.router_weight_scale
                 layer.q_router_bias = quantize_bias_int32(
-                    layer.router_bias, router_bias_scale)
+                    layer.router_bias, router_bias_scale, f"{layer.name} router")
             # Experts: per-expert weight scale; bias at input*expert scale.
             scales: list[float] = []
             qws: list[np.ndarray] = []
@@ -905,7 +916,8 @@ def quantize_weights(layers: Sequence[Layer],
                 b = (layer.expert_biases[e]
                      if layer.expert_biases is not None else None)
                 if b is not None:
-                    qbs.append(quantize_bias_int32(b, input_scale * ws))
+                    qbs.append(quantize_bias_int32(b, input_scale * ws,
+                                                   f"{layer.name} expert {e}"))
                 else:
                     qbs.append(None)
             layer.expert_weight_scales = scales
@@ -919,6 +931,68 @@ def quantize_weights(layers: Sequence[Layer],
                 layer.q_bias = quantize_qformat_weights(
                     layer.bias, layer.fractional_bits,
                     layer.raw_width_bits, layer.signed)
+
+
+def _sum_reach(q_weight: np.ndarray, zero_point: int) -> np.ndarray:
+    """The largest magnitude each output's sum of weight * (input - zero_point)
+    can reach over all int8 inputs. No partial sum goes further."""
+    w = np.abs(np.asarray(q_weight, dtype=np.int64))
+    return w.reshape(w.shape[0], -1).sum(axis=1) * max(127 - zero_point, 128 + zero_point)
+
+
+def _refuse_past_int32(name: str, reach: np.ndarray) -> None:
+    worst = int(np.argmax(reach))
+    if int(reach[worst]) > INT32_MAX:
+        raise ValueError(
+            f"{name}: the sum of output {worst} can reach {int(reach[worst])}, past the "
+            "int32 accumulator; split the layer or shrink its weights")
+
+
+def check_weighted_sums(layers: Sequence[Layer],
+                        ranges: dict[str, tuple[float, int]]) -> None:
+    """Refuse a layer whose int32 accumulator some input overflows, after
+    quantize_weights. apps/import_onnx's code generator applies the same bound
+    to Dense and Conv2D; this one also covers MoE and LSTM, which it does not
+    generate. Reaching the limit takes about 66,000 inputs of full-scale
+    weights, or a bias close to it."""
+    for layer in layers:
+        if isinstance(layer, (Dense, Conv2D)):
+            sums = [(layer.name, layer.q_weight, layer.q_bias)]
+        elif isinstance(layer, MoE):
+            sums = [(f"{layer.name} router", layer.q_router_weight, layer.q_router_bias)]
+            sums += [(f"{layer.name} expert {e}", w, b) for e, (w, b) in
+                     enumerate(zip(layer.q_expert_weights, layer.q_expert_biases))]
+        elif isinstance(layer, LSTM):
+            _check_lstm_sums(layer, *ranges[layer.input_name], ranges[layer.name][0])
+            continue
+        else:
+            continue
+        zero_point = ranges[layer.input_name][1]
+        for name, weight, bias in sums:
+            reach = _sum_reach(weight, zero_point)
+            if bias is not None:
+                reach = reach + np.abs(np.asarray(bias, dtype=np.int64).reshape(-1))
+            _refuse_past_int32(name, reach)
+
+
+def _check_lstm_sums(layer: "LSTM", input_scale: float, input_zp: int,
+                     hidden_scale: float) -> None:
+    """QLSTMCell sums a gate's input and recurrent products separately,
+    rescales each to the LUT grid (saturating at int32) and adds them and the
+    bias there, so each gate has three int32 sums to bound."""
+    for g, gate in enumerate("ifgo"):
+        name = f"{layer.name} gate {gate}"
+        parts = ((" (input)", layer.q_weight_ih[g], input_zp,
+                  input_scale * layer.input_weight_scales[g]),
+                 (" (recurrent)", layer.q_weight_hh[g], 0,
+                  hidden_scale * layer.recurrent_weight_scales[g]))
+        total = np.abs(np.asarray(layer.q_bias[g], dtype=np.int64)).astype(np.float64)
+        for what, weight, zero_point, scale in parts:
+            reach = _sum_reach(weight, zero_point)
+            _refuse_past_int32(name + what, reach)
+            # One more than the exact ratio covers the rescaling's rounding.
+            total += np.minimum(np.ceil(reach * (scale / LSTM_LUT_INPUT_SCALE)) + 1, 2.0 ** 31)
+        _refuse_past_int32(name, total)
 
 
 # ----------------------------------------------------------------------------
@@ -1175,11 +1249,15 @@ def import_pytorch_model(layers: Sequence[Layer],
     weights so the deployable freestanding shape FLOAT=0 STD=0 QUANT=1
     consumes them as data.
 
+    Raises ValueError, before writing anything, for a bias that does not fit
+    int32 and for a layer whose int32 sum some input overflows.
+
     Returns the activation ranges dict (useful for diagnostics / parity tests).
     """
     fused = fuse_layers(layers)
     ranges = calibrate(fused, input_name, input_observer, dataset)
     quantize_weights(fused, ranges)
+    check_weighted_sums(fused, ranges)
     emit_weights_header(output_path, namespace, fused, ranges, input_name,
                         meta, boundaries)
     return ranges
