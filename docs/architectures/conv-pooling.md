@@ -106,6 +106,8 @@ pool.forward(input, output);
 
 AvgPool1D downsamples by computing the mean within each pooling window. It is **stateless** (1 byte) -- no per-instance storage needed.
 
+The average pools (`AvgPool1D`, `AvgPool2D`, `GlobalAvgPool2D`) sum fixed-point windows in a wider integer than the format, so the mean is right for any input values and any window size.
+
 ```cpp
 tinymind::AvgPool1D<double, 6, 2, 2, 1> pool;
 double input[6] = {1.0, 3.0, 2.0, 6.0, 4.0, 8.0};

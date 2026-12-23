@@ -54,6 +54,6 @@ const tinymind::QBandEnergies<256, 16> bands = {kVibeWindow, kVibeTwiddleCos, kV
 small drivers and checks every function above against it bit for bit, over
 noise, tones, impulses, DC offsets, the int16 rails and constant windows,
 and checks `time_stats` against the float definitions (`scipy.stats.skew`
-and `kurtosis` with their defaults). It is not run in CI, so run it after any
-change to `qfeatures.hpp`, to the log helpers in `qmel.hpp`, or to
+and `kurtosis` with their defaults). CI runs
+it through `make check-host-tools`; run it after any change to `qfeatures.hpp`, to the log helpers in `qmel.hpp`, or to
 `qfft1d.hpp`.

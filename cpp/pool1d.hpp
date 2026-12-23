@@ -22,6 +22,7 @@
 
 #pragma once
 
+#include "include/tinymind_mean.hpp"
 #include "include/tinymind_traits.hpp"
 
 #include <cstddef>
@@ -140,7 +141,8 @@ namespace tinymind {
      *
      * Computes the mean value within each pooling window. Simpler
      * gradient flow than max pooling (uniform distribution to all
-     * positions in the window).
+     * positions in the window). A fixed-point window is summed in a wider
+     * integer, so the mean is right for any input and any window.
      *
      * @tparam ValueType     Numeric type (QValue or float/double)
      * @tparam InputLength   Number of input elements per channel
@@ -177,14 +179,14 @@ namespace tinymind {
                 for (size_t pos = 0; pos < OutputLength; ++pos)
                 {
                     const size_t inputStart = inputOffset + pos * Stride;
-                    ValueType sum = ValueType(0);
+                    detail::MeanSum<ValueType, PoolSize> sum;
 
                     for (size_t k = 0; k < PoolSize; ++k)
                     {
-                        sum += input[inputStart + k];
+                        sum.add(input[inputStart + k]);
                     }
 
-                    output[outputOffset + pos] = sum / divisor();
+                    output[outputOffset + pos] = sum.over(PoolSize);
                 }
             }
         }
@@ -210,7 +212,7 @@ namespace tinymind {
                 for (size_t pos = 0; pos < OutputLength; ++pos)
                 {
                     const size_t inputStart = inputOffset + pos * Stride;
-                    const ValueType grad = outputDeltas[outputOffset + pos] / divisor();
+                    const ValueType grad = detail::divideByCount(outputDeltas[outputOffset + pos], PoolSize);
 
                     for (size_t k = 0; k < PoolSize; ++k)
                     {
@@ -221,23 +223,6 @@ namespace tinymind {
         }
 
     private:
-        // Build the PoolSize divisor as ValueType. For floating-point a cast
-        // is enough; for QValue the (FixedPart, FractionalPart) constructor
-        // is required because QValue(int) treats its argument as raw bits.
-        template<typename T = ValueType>
-        static typename tinymind::enable_if<tinymind::is_floating_point<T>::value, T>::type
-        divisor()
-        {
-            return static_cast<T>(PoolSize);
-        }
-
-        template<typename T = ValueType>
-        static typename tinymind::enable_if<!tinymind::is_floating_point<T>::value, T>::type
-        divisor()
-        {
-            return T(static_cast<typename T::FixedPartFieldType>(PoolSize), 0u);
-        }
-
         static_assert(InputLength >= PoolSize, "Input length must be >= pool size.");
         static_assert(Stride > 0, "Stride must be > 0.");
         static_assert(PoolSize > 0, "Pool size must be > 0.");

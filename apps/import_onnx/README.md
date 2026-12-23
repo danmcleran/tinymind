@@ -115,7 +115,9 @@ the change of grid in one rounding. The weight is 64 rather than 1 so the
 ratio stays below 1/4: at a larger ratio the requantizer's shift is 0 or 1
 and its doubling multiply rounds to half a step first. On the test model a
 weight of 1 left 77% of the 2x2 pool's outputs equal to ONNX Runtime's in
-QOperator form; 64 leaves 98.6%.
+QOperator form; 64 leaves 98.6%. A window of more than 131,586 taps takes a
+smaller power of two, so that its sum fits the layer's `int32_t` for any
+input, and one of more than 8,421,504 taps is refused.
 
 Layout notes:
 

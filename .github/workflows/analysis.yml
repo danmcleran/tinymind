@@ -690,6 +690,29 @@ jobs:
         if: needs.changes.outputs.code == 'true'
         run: make header-selfcheck
 
+  host-tools:
+    name: Host tools (numpy tests)
+    runs-on: ubuntu-latest
+    needs: changes
+    # The importers', code generator's and host tools' tests that need only
+    # numpy and g++. Generated models are compiled nowhere else in CI except
+    # through the examples' committed headers, so a generator change that no
+    # example exercises (a sum too large for its accumulator, for one) would
+    # otherwise reach master unseen. The comparisons with ONNX Runtime and
+    # TFLite Micro need torch or tensorflow and stay out of CI. numpy comes
+    # from PyPI pinned by hash (apps/requirements-host-tests.txt).
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        if: needs.changes.outputs.code == 'true'
+      - name: Install venv
+        if: needs.changes.outputs.code == 'true'
+        uses: ./.github/actions/apt-install
+        with:
+          packages: python3-venv
+      - name: Run the host tools' tests
+        if: needs.changes.outputs.code == 'true'
+        run: make check-host-tools
+
   stack-usage:
     name: Stack-usage report (advisory)
     runs-on: ubuntu-latest

@@ -66,6 +66,7 @@ from __future__ import annotations
 import math
 import os
 import re
+import warnings
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -1113,6 +1114,27 @@ def _pool_accum(g, storage_bits: int) -> str:
     return "int32_t" if taps << (storage_bits - 1) <= 1 << 31 else "int64_t"
 
 
+def _mean_arith(layer, storage_bits: int) -> tuple[str, int, int]:
+    """A Mean layer's accumulator type, multiplier and shift.
+
+    TFLite sums in int32_t, and the generated code computes its result bit
+    for bit wherever that sum fits for any input values: up to 65,536 int16
+    values (zero point 0), or 8,421,504 int8 values (up to 255 each once the
+    zero point is subtracted). Past that TFLite's sum can overflow, so there is
+    no result to match, and the layer sums in int64_t and rescales with
+    Requantizer<int64_t, ...>. That one keeps the multiplier's top 16 bits,
+    so a multiplier that folding in 1 / area left below 2^30 is doubled first
+    to keep its precision."""
+    g = layer.geometry
+    area = g["InputHeight"] * g["InputWidth"]
+    multiplier, shift = int(layer.multipliers[0]), int(layer.shifts[0])
+    if (area * 255 < 1 << 31) if storage_bits == 8 else (area << 15 <= 1 << 31):
+        return "int32_t", multiplier, shift
+    while 0 < multiplier < 1 << 30 and shift < 31:
+        multiplier, shift = 2 * multiplier, shift + 1
+    return "int64_t", multiplier, shift
+
+
 def _rq(m: int, s: int, zp: int, qmin: int = -128, qmax: int = 127) -> str:
     return f"{{{m}, {s}, {zp}, {qmin}, {qmax}}}"
 
@@ -1608,6 +1630,42 @@ def _rows(values, per_row: int, fmt=str) -> str:
     return ",\n            ".join(rows)
 
 
+def check_weighted_sums(layers) -> None:
+    """Refuse a weight layer whose int32 accumulator some input overflows.
+
+    The largest magnitude a channel's sum can reach is the sum of its
+    |weights| times the farthest an input lies from its zero point, plus the
+    |bias|. That takes about 66,000 inputs of full-scale int8 weights, and
+    TFLite Micro's accumulator overflows there too. The bound comes from the
+    layer's own weights, so a larger layer whose weights are small passes.
+
+    A 16x8 layer with an int32 bias also sums in int32, as TFLite Micro does,
+    and 516 full-scale weights reach the limit. Layers past it run correctly
+    on ordinary inputs, so they warn instead."""
+    import numpy as np
+    for layer in layers:
+        if layer.op_type not in ("Conv", "DepthwiseConv", "AveragePool", "Dense", "ConvTranspose", "SVDF"):
+            continue
+        wide = layer.activation_bits == 16
+        if wide and _bias_accumulator(layer) != "int32_t":
+            continue
+        weight = np.asarray(layer.weight, dtype=np.int64)
+        largest = np.abs(weight).reshape(weight.shape[0], -1).sum(axis=1)
+        top = 32768 if wide else 128
+        largest = largest * max(top - 1 - layer.input_zp, top + layer.input_zp)
+        # An SVDF adds its bias later, to the time step's sum.
+        if layer.bias is not None and layer.op_type != "SVDF":
+            largest = largest + np.abs(np.asarray(layer.bias, dtype=np.int64).reshape(-1))
+        if int(largest.max()) <= 0x7FFFFFFF:
+            continue
+        what = (f"{layer.name}: the sum of output channel {int(largest.argmax())} can reach {int(largest.max())}, "
+                "past the int32 accumulator")
+        if not wide:
+            raise ValueError(f"{what}; split the layer or shrink its weights")
+        warnings.warn(f"{what} (TFLite Micro's overflows too); convert the model with int64 biases to be safe",
+                      stacklevel=3)
+
+
 def _bias_accumulator(layer) -> str:
     """The accumulator of a native 16x8 weight record: int64 for an int64
     bias or none (TFLite Micro's default for 16x8), int32 for an int32 bias,
@@ -1687,10 +1745,11 @@ def _emit_layer_16x8_native(p: list, body: list, layer, nm: str, k: str, src: st
     if op == "Mean":
         area = g["InputHeight"] * g["InputWidth"]
         ch = g["InputChannels"]
-        p.append(f"        constexpr tinymind::Requantizer<int32_t, int16_t> {nm}_requantizer = "
-                 f"{_rq(layer.multipliers[0], layer.shifts[0], 0, layer.act_min, layer.act_max)};\n")
+        acc, mult, shift = _mean_arith(layer, 16)
+        p.append(f"        constexpr tinymind::Requantizer<{acc}, int16_t> {nm}_requantizer = "
+                 f"{_rq(mult, shift, 0, layer.act_min, layer.act_max)};\n")
         body.append(f"        for (std::size_t c = 0; c < {ch}; ++c)\n        {{\n"
-                    f"            int32_t sum = 0;\n"
+                    f"            {acc} sum = 0;\n"
                     f"            for (std::size_t j = 0; j < {area}; ++j)\n            {{\n"
                     f"                sum += static_cast<int32_t>({src}[j * {ch} + c]);\n"
                     f"            }}\n"
@@ -1996,15 +2055,22 @@ def _blob_layers(layers, palette_bits: Optional[int] = None, palette_per_channel
             area = g["InputHeight"] * g["InputWidth"]
             ch = g["InputChannels"]
             fields.append(BlobField(f"{nm}_input_zp", "i8", 1, int(layer.input_zp)))
+            acc, mult, shift = _mean_arith(layer, 8)
             fields.append(BlobField(f"{nm}_requantizer", "rq", 1,
-                                    [_rq_tuple(layer.multipliers[0], layer.shifts[0], layer.output_zp,
-                                               layer.act_min, layer.act_max)]))
+                                    [_rq_tuple(mult, shift, layer.output_zp, layer.act_min, layer.act_max)]))
+            wide, rq = "", f"{P}requantizer"
+            if acc == "int64_t":
+                # The blob holds the int32_t form; the 64-bit one has the same fields.
+                wide, rq = (f"            const tinymind::Requantizer<int64_t, int8_t> requantizer = {{\n"
+                            f"                {rq}.multiplier, {rq}.shift,\n"
+                            f"                {rq}.zero_point, {rq}.qmin, {rq}.qmax}};\n"), "requantizer"
             code = (f"        for (std::size_t c = 0; c < {ch}; ++c)\n        {{\n"
-                    f"            int32_t sum = 0;\n"
+                    f"            {acc} sum = 0;\n"
                     f"            for (std::size_t j = 0; j < {area}; ++j)\n            {{\n"
                     f"                sum += static_cast<int32_t>(@SRC@[j * {ch} + c]) - {P}input_zp;\n"
                     f"            }}\n"
-                    f"            @DST@[c] = {P}requantizer.apply(sum);\n"
+                    f"{wide}"
+                    f"            @DST@[c] = {rq}.apply(sum);\n"
                     f"        }}\n")
         elif op == "Add":
             a = qadd_params(layer.input_scale, layer.input_b_scale, layer.output_scale)
@@ -3067,6 +3133,7 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
     for i, layer in enumerate(layers):
         if any(j >= i for j in layer.sources):
             raise ValueError(f"{layer.name}: reads a layer that runs after it")
+    check_weighted_sums(layers)
     detection = layers[-1].op_type == "DetectionPostProcess"
     if any(l.op_type == "DetectionPostProcess" for l in layers[:-1]):
         raise ValueError("a detection post-processing step must be the model's last layer")
@@ -3680,10 +3747,11 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
             # through one requantizer whose multiplier folds in 1 / area.
             area = g["InputHeight"] * g["InputWidth"]
             ch = g["InputChannels"]
-            p.append(f"        constexpr tinymind::Requantizer<int32_t, int8_t> {nm}_requantizer = "
-                     f"{_rq(layer.multipliers[0], layer.shifts[0], layer.output_zp, layer.act_min, layer.act_max)};\n")
+            acc, mult, shift = _mean_arith(layer, 8)
+            p.append(f"        constexpr tinymind::Requantizer<{acc}, int8_t> {nm}_requantizer = "
+                     f"{_rq(mult, shift, layer.output_zp, layer.act_min, layer.act_max)};\n")
             body.append(f"        for (std::size_t c = 0; c < {ch}; ++c)\n        {{\n"
-                        f"            int32_t sum = 0;\n"
+                        f"            {acc} sum = 0;\n"
                         f"            for (std::size_t j = 0; j < {area}; ++j)\n            {{\n"
                         f"                sum += static_cast<int32_t>({src}[j * {ch} + c]) - ({layer.input_zp});\n"
                         f"            }}\n"

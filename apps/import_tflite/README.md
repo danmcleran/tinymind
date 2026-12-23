@@ -249,7 +249,7 @@ apps/import_tflite/
 | `HARD_SWISH` | a 256-entry table of TFLM's int16 fixed-point results |
 | `GELU` (exact or `approximate`) | a 256-entry table from `buildQGeluLUT`'s Python mirror: the table TensorFlow Lite's int8 GELU kernel builds. TFLM has no GELU kernel, so these models are checked against TensorFlow Lite's reference kernels |
 | `MAX_POOL_2D`, `AVERAGE_POOL_2D` (`VALID` or `SAME`) | `QMaxPool2D`, `QAvgPool2D` / `QGlobalAvgPool2D`; a padded window covers its input taps only, and an average divides by their count, as TFLM's do |
-| `MEAN` over H and W (Keras' `GlobalAveragePooling2D`) | a window sum through one `Requantizer`, as TFLM computes it |
+| `MEAN` over H and W (Keras' `GlobalAveragePooling2D`) | a window sum through one `Requantizer`, as TFLM computes it; past 8,421,504 positions (65,536 at 16x8), where TFLM's 32-bit sum can overflow, the sum and the `Requantizer` are 64-bit |
 | `SOFTMAX` (the model's output), over the last axis | `QSoftmaxFixedPoint1D`, one row per position of the other axes: a `[1, H, W, C]` map (a FOMO model's per-cell class scores) is H x W rows; `--fomo N` also writes `ModelFomoDecoder` (`cpp/qfomo.hpp`) for that grid |
 | `LOGISTIC`, `TANH` | 256-entry tables of TFLM's fixed-point results |
 | `RELU` (same grid in and out) | `qrelu` |
@@ -259,6 +259,13 @@ apps/import_tflite/
 
 TFLite flattens in NHWC order, as tinymind does, so a dense layer after a
 convolution needs no column permutation.
+
+A weight layer sums in `int32_t`, as TFLM's does. The generator bounds that sum
+from the layer's own weights, zero point and bias, and refuses a layer whose
+sum some input could overflow (about 66,000 inputs of full-scale weights). A
+16x8 layer with an `int32_t` bias reaches the limit much sooner, from 517
+inputs of full-scale weights; it gets a warning, since ordinary inputs stay
+within it.
 
 TFLiteConverter fuses an LSTM into `UNIDIRECTIONAL_SEQUENCE_LSTM` only when it
 comes from Keras 2 (the `tf_keras` package, with a fixed batch size of 1): a

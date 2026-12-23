@@ -22,6 +22,7 @@
 
 #pragma once
 
+#include "include/tinymind_mean.hpp"
 #include "include/tinymind_traits.hpp"
 
 #include <cstddef>
@@ -161,16 +162,16 @@ namespace tinymind {
 
                     for (size_t c = 0; c < Channels; ++c)
                     {
-                        ValueType sum = ValueType(0);
+                        detail::MeanSum<ValueType, WindowArea> sum;
                         for (size_t kh = 0; kh < PoolH; ++kh)
                         {
                             for (size_t kw = 0; kw < PoolW; ++kw)
                             {
                                 const size_t inIdx = ((ihStart + kh) * W + (iwStart + kw)) * Channels + c;
-                                sum += input[inIdx];
+                                sum.add(input[inIdx]);
                             }
                         }
-                        output[outPixelOffset + c] = sum / divisor();
+                        output[outPixelOffset + c] = sum.over(WindowArea);
                     }
                 }
             }
@@ -193,7 +194,7 @@ namespace tinymind {
 
                     for (size_t c = 0; c < Channels; ++c)
                     {
-                        const ValueType grad = outputDeltas[outPixelOffset + c] / divisor();
+                        const ValueType grad = detail::divideByCount(outputDeltas[outPixelOffset + c], WindowArea);
                         for (size_t kh = 0; kh < PoolH; ++kh)
                         {
                             for (size_t kw = 0; kw < PoolW; ++kw)
@@ -208,23 +209,6 @@ namespace tinymind {
         }
 
     private:
-        // Build the WindowArea divisor as ValueType. Cast for floating-point;
-        // (FixedPart, FractionalPart) constructor for QValue, since QValue(int)
-        // would treat its argument as raw bits instead of a value.
-        template<typename T = ValueType>
-        static typename tinymind::enable_if<tinymind::is_floating_point<T>::value, T>::type
-        divisor()
-        {
-            return static_cast<T>(WindowArea);
-        }
-
-        template<typename T = ValueType>
-        static typename tinymind::enable_if<!tinymind::is_floating_point<T>::value, T>::type
-        divisor()
-        {
-            return T(static_cast<typename T::FixedPartFieldType>(WindowArea), 0u);
-        }
-
         static_assert(H >= PoolH, "Input height must be >= pool height.");
         static_assert(W >= PoolW, "Input width must be >= pool width.");
         static_assert(StrideH > 0 && StrideW > 0, "Strides must be > 0.");
@@ -252,26 +236,24 @@ namespace tinymind {
 
         void forward(ValueType const* const input, ValueType* output) const
         {
-            for (size_t c = 0; c < Channels; ++c)
+            // Up to ChannelBlock channels per pass over the map: neighbouring
+            // channels vectorize, and the wide sums on the stack stay few.
+            for (size_t first = 0; first < Channels; first += ChannelBlock)
             {
-                output[c] = ValueType(0);
-            }
-
-            for (size_t h = 0; h < H; ++h)
-            {
-                for (size_t w = 0; w < W; ++w)
+                const size_t left = Channels - first;
+                const size_t count = (left < ChannelBlock) ? left : ChannelBlock;
+                detail::MeanSum<ValueType, Area> sums[ChannelBlock];
+                for (size_t pixel = first; pixel < InputSize; pixel += Channels)
                 {
-                    const size_t pixelOffset = (h * W + w) * Channels;
-                    for (size_t c = 0; c < Channels; ++c)
+                    for (size_t c = 0; c < count; ++c)
                     {
-                        output[c] += input[pixelOffset + c];
+                        sums[c].add(input[pixel + c]);
                     }
                 }
-            }
-
-            for (size_t c = 0; c < Channels; ++c)
-            {
-                output[c] = output[c] / divisor();
+                for (size_t c = 0; c < count; ++c)
+                {
+                    output[first + c] = sums[c].over(Area);
+                }
             }
         }
 
@@ -279,7 +261,7 @@ namespace tinymind {
         {
             for (size_t c = 0; c < Channels; ++c)
             {
-                const ValueType grad = outputDeltas[c] / divisor();
+                const ValueType grad = detail::divideByCount(outputDeltas[c], Area);
                 for (size_t h = 0; h < H; ++h)
                 {
                     for (size_t w = 0; w < W; ++w)
@@ -291,20 +273,7 @@ namespace tinymind {
         }
 
     private:
-        // See pool1d.hpp / pool2d.hpp::AvgPool2D::divisor for rationale.
-        template<typename T = ValueType>
-        static typename tinymind::enable_if<tinymind::is_floating_point<T>::value, T>::type
-        divisor()
-        {
-            return static_cast<T>(Area);
-        }
-
-        template<typename T = ValueType>
-        static typename tinymind::enable_if<!tinymind::is_floating_point<T>::value, T>::type
-        divisor()
-        {
-            return T(static_cast<typename T::FixedPartFieldType>(Area), 0u);
-        }
+        static const size_t ChannelBlock = (Channels < 16) ? Channels : 16;
 
         static_assert(H > 0 && W > 0, "Spatial dimensions must be > 0.");
         static_assert(Channels > 0, "Channels must be > 0.");
