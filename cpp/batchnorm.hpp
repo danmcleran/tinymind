@@ -22,6 +22,7 @@
 
 #pragma once
 
+#include "include/tinymind_mean.hpp"
 #include "include/tinymind_traits.hpp"
 #include "include/tinymind_rounding.hpp"
 
@@ -168,26 +169,22 @@ namespace tinymind {
                 return;
             }
 
-            const ValueType n = fromInteger(static_cast<int>(batchSize));
-            const ValueType nMinusOne = fromInteger(static_cast<int>(batchSize) - 1);
-
             for (size_t i = 0; i < Size; ++i)
             {
-                ValueType mean = zero();
+                detail::MeanSum<ValueType, MaxBatchSize> sum;
                 for (size_t sample = 0; sample < batchSize; ++sample)
                 {
-                    mean += input[sample * Size + i];
+                    sum.add(input[sample * Size + i]);
                 }
-                mean = mean / n;
+                const ValueType mean = sum.over(batchSize);
 
-                ValueType variance = zero();
+                detail::MeanSum<ValueType, MaxBatchSize> sumOfSquares;
                 for (size_t sample = 0; sample < batchSize; ++sample)
                 {
                     const ValueType diff = input[sample * Size + i] - mean;
-                    variance += diff * diff;
+                    sumOfSquares.add(diff * diff);
                 }
-                const ValueType sumOfSquares = variance;
-                variance = variance / n;
+                const ValueType variance = sumOfSquares.over(batchSize);
 
                 const ValueType invStd = one() / SquareRootApproximation<ValueType>::sqrt(variance + epsilon());
                 mInvStd[i] = invStd;
@@ -200,7 +197,7 @@ namespace tinymind {
                 }
 
                 mRunningMean[i] = oneMinusAlpha * mRunningMean[i] + alpha * mean;
-                mRunningVariance[i] = oneMinusAlpha * mRunningVariance[i] + alpha * (sumOfSquares / nMinusOne);
+                mRunningVariance[i] = oneMinusAlpha * mRunningVariance[i] + alpha * sumOfSquares.over(batchSize - 1);
             }
 
             mUsedBatchStatistics = true;
@@ -254,12 +251,12 @@ namespace tinymind {
 
                 if (mUsedBatchStatistics)
                 {
-                    const ValueType n = fromInteger(static_cast<int>(batchSize));
-                    const ValueType scale = mGamma[i] * mInvStd[i] / n;
+                    const int n = static_cast<int>(batchSize);
+                    const ValueType scale = detail::divideByCount(mGamma[i] * mInvStd[i], batchSize);
                     for (size_t sample = 0; sample < batchSize; ++sample)
                     {
                         const size_t index = sample * Size + i;
-                        inputDeltas[index] = scale * (n * outputDeltas[index] - sumDelta - mNormalized[index] * sumDeltaXhat);
+                        inputDeltas[index] = scale * (outputDeltas[index] * n - sumDelta - mNormalized[index] * sumDeltaXhat);
                     }
                 }
                 else

@@ -22,6 +22,7 @@
 
 #pragma once
 
+#include "include/tinymind_mean.hpp"
 #include "include/tinymind_traits.hpp"
 #include "include/tinymind_rounding.hpp"
 
@@ -236,13 +237,13 @@ namespace tinymind {
         void ternarizeWeights()
         {
             // Compute mean absolute weight
-            ValueType sumAbs = zero();
+            detail::MeanSum<ValueType, TotalTernaryWeights> sumAbs;
             for (size_t i = 0; i < TotalTernaryWeights; ++i)
             {
                 const ValueType& w = mLatentWeights[i];
-                sumAbs += (w < zero()) ? (zero() - w) : w;
+                sumAbs.add((w < zero()) ? (zero() - w) : w);
             }
-            const ValueType meanAbs = sumAbs / totalWeightsValue();
+            const ValueType meanAbs = sumAbs.over(TotalTernaryWeights);
             const ValueType thresh = meanAbs * thresholdFraction();
 
             for (size_t i = 0; i < PackedWeightWords; ++i)
@@ -368,12 +369,6 @@ namespace tinymind {
         {
             static const ValueType n = fromInteger(-1);
             return n;
-        }
-
-        static ValueType totalWeightsValue()
-        {
-            static const ValueType t = fromInteger(static_cast<int>(TotalTernaryWeights));
-            return t;
         }
 
         static ValueType thresholdFraction()
