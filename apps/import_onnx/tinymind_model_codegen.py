@@ -66,6 +66,7 @@ from __future__ import annotations
 import math
 import os
 import re
+import warnings
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -1629,6 +1630,42 @@ def _rows(values, per_row: int, fmt=str) -> str:
     return ",\n            ".join(rows)
 
 
+def check_weighted_sums(layers) -> None:
+    """Refuse a weight layer whose int32 accumulator some input overflows.
+
+    The largest magnitude a channel's sum can reach is the sum of its
+    |weights| times the farthest an input lies from its zero point, plus the
+    |bias|. That takes about 66,000 inputs of full-scale int8 weights, and
+    TFLite Micro's accumulator overflows there too. The bound comes from the
+    layer's own weights, so a larger layer whose weights are small passes.
+
+    A 16x8 layer with an int32 bias also sums in int32, as TFLite Micro does,
+    and 516 full-scale weights reach the limit. Layers past it run correctly
+    on ordinary inputs, so they warn instead."""
+    import numpy as np
+    for layer in layers:
+        if layer.op_type not in ("Conv", "DepthwiseConv", "AveragePool", "Dense", "ConvTranspose", "SVDF"):
+            continue
+        wide = layer.activation_bits == 16
+        if wide and _bias_accumulator(layer) != "int32_t":
+            continue
+        weight = np.asarray(layer.weight, dtype=np.int64)
+        largest = np.abs(weight).reshape(weight.shape[0], -1).sum(axis=1)
+        top = 32768 if wide else 128
+        largest = largest * max(top - 1 - layer.input_zp, top + layer.input_zp)
+        # An SVDF adds its bias later, to the time step's sum.
+        if layer.bias is not None and layer.op_type != "SVDF":
+            largest = largest + np.abs(np.asarray(layer.bias, dtype=np.int64).reshape(-1))
+        if int(largest.max()) <= 0x7FFFFFFF:
+            continue
+        what = (f"{layer.name}: the sum of output channel {int(largest.argmax())} can reach {int(largest.max())}, "
+                "past the int32 accumulator")
+        if not wide:
+            raise ValueError(f"{what}; split the layer or shrink its weights")
+        warnings.warn(f"{what} (TFLite Micro's overflows too); convert the model with int64 biases to be safe",
+                      stacklevel=3)
+
+
 def _bias_accumulator(layer) -> str:
     """The accumulator of a native 16x8 weight record: int64 for an int64
     bias or none (TFLite Micro's default for 16x8), int32 for an int32 bias,
@@ -3096,6 +3133,7 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
     for i, layer in enumerate(layers):
         if any(j >= i for j in layer.sources):
             raise ValueError(f"{layer.name}: reads a layer that runs after it")
+    check_weighted_sums(layers)
     detection = layers[-1].op_type == "DetectionPostProcess"
     if any(l.op_type == "DetectionPostProcess" for l in layers[:-1]):
         raise ValueError("a detection post-processing step must be the model's last layer")
