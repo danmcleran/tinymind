@@ -66,6 +66,11 @@ namespace tinymind
      * token's outer product; the output read requantizes this accumulator to
      * the intermediate grid before the Q' * KV product. reset() zeroes the
      * accumulator to start a fresh sequence.
+     *
+     * A sequence has no fixed end, so the sum has no bound: int8 projections
+     * at their extremes fill an int32 after 33,025 tokens. add() therefore
+     * holds an entry at the end of its range instead of overflowing, which
+     * would flip the sign of the attention output.
      */
     template<typename AccumStorage_, std::size_t ProjectionDim_>
     struct QLinearKVState
@@ -83,6 +88,35 @@ namespace tinymind
             {
                 kv[i] = static_cast<AccumType>(0);
             }
+        }
+
+        /** kv[index] += product, saturating at the ends of AccumType. */
+        void add(const std::size_t index, const AccumType product)
+        {
+            const AccumType sum = kv[index];
+            if ((product > 0) && (sum > static_cast<AccumType>(highest() - product)))
+            {
+                kv[index] = highest();
+            }
+            else if ((product < 0) && (sum < static_cast<AccumType>(lowest() - product)))
+            {
+                kv[index] = lowest();
+            }
+            else
+            {
+                kv[index] = static_cast<AccumType>(sum + product);
+            }
+        }
+
+        static constexpr AccumType highest()
+        {
+            return static_cast<AccumType>(
+                (((static_cast<AccumType>(1) << (8u * sizeof(AccumType) - 2u)) - 1) * 2) + 1);
+        }
+
+        static constexpr AccumType lowest()
+        {
+            return static_cast<AccumType>(-highest() - 1);
         }
 
         static_assert(ProjectionDim_ > 0, "Projection dimension must be > 0.");

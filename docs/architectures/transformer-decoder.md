@@ -44,6 +44,8 @@ The bracketed term is a running prefix sum — a fixed `P × P` matrix that simp
 accumulates one outer product per step. So the entire attended history
 collapses into a constant-size `E × E` int32 state (`QLinearKVState`), and
 autoregressive decode is **O(1) memory per token**: there is no growing cache.
+Each entry saturates at the ends of int32, so a stream may run without a
+`reset()` for any number of tokens.
 On a target with kilobytes of SRAM that is the difference between a decoder
 that fits and one that does not.
 
