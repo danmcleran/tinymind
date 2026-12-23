@@ -105,6 +105,10 @@ def main():
         f"[GitHub Releases](https://github.com/{repo}/releases) each time the "
         "site is built; each release there also carries the source archives.",
         "",
+        "To hear about new releases, open the **Watch** menu at the top of the "
+        f"[GitHub repository](https://github.com/{repo}), choose **Custom** and "
+        f"tick **Releases**, or subscribe to the [release feed](https://github.com/{repo}/releases.atom).",
+        "",
     ]
     for r in releases:
         tag = r["tag_name"]

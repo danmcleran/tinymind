@@ -15,6 +15,8 @@ A header-only C++ template library for neural networks, Kolmogorov-Arnold Networ
 
 Inspired by Andrei Alexandrescu's policy-based design from [Modern C++ Design](https://en.wikipedia.org/wiki/Modern_C%2B%2B_Design), tinymind uses template metaprogramming to produce zero-overhead abstractions where network topology, value type, activation functions, and training policies are all compile-time parameters.
 
+To hear about new releases, open the **Watch** menu at the top of this page on GitHub, choose **Custom** and tick **Releases**, or subscribe to the [release feed](https://github.com/danmcleran/tinymind/releases.atom).
+
 ## Features
 
 ### Neural Networks
