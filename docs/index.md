@@ -16,6 +16,8 @@ nav_order: 1
 [View on GitHub](https://github.com/danmcleran/tinymind){: .btn .fs-5 .mb-4 .mb-md-0 }
 [Example Gallery]({{ site.baseurl }}/gallery){: .btn .fs-5 .mb-4 .mb-md-0 }
 
+To hear about new releases, open the **Watch** menu at the top of the [GitHub repository](https://github.com/danmcleran/tinymind), choose **Custom** and tick **Releases**, or subscribe to the [release feed](https://github.com/danmcleran/tinymind/releases.atom).
+
 ---
 
 ## Why tinymind?
