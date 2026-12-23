@@ -133,6 +133,9 @@ Layout notes:
     quantizes the `MatMul` result to its own calibrated range and then adds
     the bias, so the two can differ when an input drives the `MatMul` result
     outside that range.
+  * A weight layer sums in `int32_t`. A bias that does not fit it, or a layer
+    whose sum some input could overflow (about 66,000 inputs of full-scale
+    weights), is refused, with or without `model.hpp`.
 
 For every weight layer `k<name>_...` the header carries the input and
 output scale / zero point, the geometry (`InputHeight` ... `OutputWidth`
@@ -253,7 +256,9 @@ layers' weight bytes; `int4_conv=True` does the same for every convolution
 weights are dequantized, given one symmetric int4 scale per output channel
 (max |w| / 7 over a dense row, a filter or a depthwise channel), and rounded
 to codes in -7..7. Each bias moves to the new accumulator scale, and each
-requantizer to `input_scale * s4 / output_scale` (`requantize_int4`). This
+requantizer to `input_scale * s4 / output_scale` (`requantize_int4`). A
+channel whose int8 codes are all below 7 gets a finer scale and so a larger
+bias; the layer is refused if that no longer fits `int32_t`. This
 is post-training requantization with no retraining, so it costs some
 accuracy. On `examples/onnx_digits_int8` the model's weights drop from 3,408
 to 2,128 bytes with `int4_dense` (97.0% to 96.8% accuracy) and to 1,704

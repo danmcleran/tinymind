@@ -1957,8 +1957,11 @@ def model_io(model) -> dict:
 
 def import_tflite_model(model_path: str, weights_path: str, namespace: str,
                         meta: Optional[dict] = None) -> list:
-    """Parse a .tflite model and write its weights.hpp. Returns the records."""
+    """Parse a .tflite model and write its weights.hpp. Returns the records.
+    Refuses, or for a 16x8 layer or an SVDF warns about, a layer whose int32
+    accumulator some input overflows, as the code generator does."""
     layers = parse_tflite_model(model_path)
+    cg.check_weighted_sums(layers)
     ti.emit_weights_header(weights_path, namespace, layers, meta, generator=GENERATOR)
     return layers
 
@@ -2003,7 +2006,10 @@ def import_tflite_model_with_code(model_path: str, weights_path: str, model_head
     emit_model_header and cpp/qrowband.hpp). reconstruction: the model is an
     autoencoder; also write modelReconstructionError(), the root mean squared
     error between its input and its output (cpp/qanomaly.hpp)."""
-    layers = import_tflite_model(model_path, weights_path, namespace)
+    # Not import_tflite_model(): emit_model_header() checks the sums too, and
+    # one import should warn once.
+    layers = parse_tflite_model(model_path)
+    ti.emit_weights_header(weights_path, namespace, layers, generator=GENERATOR)
     # A 16x8 model's records carry their int16 grids; generate them as such.
     bits = 16 if layers[0].activation_bits == 16 else 8
     generated = cg.emit_model_header(model_header_path, namespace, layers, os.path.basename(weights_path),

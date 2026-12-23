@@ -55,6 +55,7 @@ import sys
 import tempfile
 import unittest
 import warnings
+from unittest import mock
 
 import numpy as np
 
@@ -1484,6 +1485,26 @@ class WeightedSumLimit(unittest.TestCase):
                 warnings.simplefilter("always")
                 tt.cg.check_weighted_sums([layer])
                 self.assertEqual(len(caught), int(warns))
+
+    def test_weights_only_import_checks_the_sums(self):
+        with tempfile.TemporaryDirectory() as d:
+            path, model = os.path.join(d, "w.hpp"), os.path.join(d, "m.hpp")
+            full = self.record("Dense", np.full((1, self.LIMIT + 1), 127, dtype=np.int8))
+            with mock.patch.object(tt, "parse_tflite_model", return_value=[full]), \
+                    self.assertRaisesRegex(ValueError, "past the int32 accumulator"):
+                tt.import_tflite_model("m.tflite", path, "net")
+            self.assertFalse(os.path.exists(path))
+            # A 16x8 layer warns, once whichever way it is imported.
+            wide = self.record("Dense", np.full((1, 517), 127, dtype=np.int8), zp=0, bits=16,
+                               bias=np.zeros(1, dtype=np.int32))
+            for run in (lambda: tt.import_tflite_model("m.tflite", path, "net"),
+                        lambda: tt.import_tflite_model_with_code("m.tflite", path, model, "net")):
+                with mock.patch.object(tt, "parse_tflite_model", return_value=[wide]), \
+                        warnings.catch_warnings(record=True) as caught:
+                    warnings.simplefilter("always")
+                    run()
+                self.assertEqual(len(caught), 1)
+                self.assertTrue(os.path.exists(path))
 
     @staticmethod
     def svdf(bits, memory, time, bias=0):
