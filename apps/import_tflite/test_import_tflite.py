@@ -54,6 +54,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import warnings
 
 import numpy as np
 
@@ -1427,6 +1428,97 @@ class ExhaustiveOps(unittest.TestCase):
 
 
 @unittest.skipIf(GXX is None, "needs g++")
+class WeightedSumLimit(unittest.TestCase):
+    """Runs without tensorflow: the generator refuses a layer whose int32
+    accumulator some input overflows, and one at the limit runs clean."""
+
+    # 127 * 255 per input: the most int32 holds, and what is left for a bias.
+    PER_INPUT = 127 * 255
+    LIMIT = 0x7FFFFFFF // PER_INPUT
+
+    @staticmethod
+    def record(op_type, weight, zp=-128, bias=None, bits=8, geometry=None):
+        ratio = 1.0 / (1 << 24)
+        mult, shift = tt.ti.quantize_multiplier(ratio)
+        n = int(np.prod(weight.shape[1:]))
+        return tt.ti.OnnxQuantizedLayer(
+            op_type=op_type, name="layer", input_name="x", input_scale=1.0, input_zp=zp, output_name="y",
+            output_scale=float(1 << 24), output_zp=0, weight=weight, weight_scale=1.0, weight_scales=[1.0],
+            bias=bias, bias_scale=1.0, multipliers=[mult], shifts=[shift],
+            geometry=geometry or {"NumInputs": n, "NumOutputs": weight.shape[0]}, sources=[-1],
+            act_min=-(1 << (bits - 1)), act_max=(1 << (bits - 1)) - 1, activation_bits=bits)
+
+    def test_refused_past_the_limit(self):
+        full = np.full((2, self.LIMIT + 1), 127, dtype=np.int8)
+        full[0] = 1
+        with self.assertRaisesRegex(ValueError, "layer: the sum of output channel 1 can reach"):
+            tt.cg.check_weighted_sums([self.record("Dense", full)])
+        for op, shape in (("Conv", (1, 67, 33, 32)), ("ConvTranspose", (1, 67, 33, 32)), ("DepthwiseConv", (1, 266, 266)),
+                          ("SVDF", (1, 70000))):
+            with self.subTest(op=op), self.assertRaisesRegex(ValueError, "past the int32 accumulator"):
+                tt.cg.check_weighted_sums([self.record(op, np.full(shape, -127, dtype=np.int8))])
+        # The model's header generation runs the check.
+        with tempfile.TemporaryDirectory() as d, self.assertRaisesRegex(ValueError, "past the int32 accumulator"):
+            tt.cg.emit_model_header(os.path.join(d, "m.hpp"), "net", [self.record("Dense", full)], "w.hpp")
+
+    def test_bound_uses_the_weights_zero_point_and_bias(self):
+        # Small weights, or a centered zero point, let a larger layer through.
+        tt.cg.check_weighted_sums([self.record("Dense", np.full((1, 1000000), 8, dtype=np.int8))])
+        n = 0x7FFFFFFF // (127 * 128)
+        tt.cg.check_weighted_sums([self.record("Dense", np.full((1, n), 127, dtype=np.int8), zp=0)])
+        with self.assertRaises(ValueError):
+            tt.cg.check_weighted_sums([self.record("Dense", np.full((1, n + 1), 127, dtype=np.int8), zp=0)])
+        weight = np.full((1, self.LIMIT), 127, dtype=np.int8)
+        spare = 0x7FFFFFFF - self.LIMIT * self.PER_INPUT
+        for sign in (-1, 1):
+            tt.cg.check_weighted_sums([self.record("Dense", weight, bias=np.array([sign * spare], dtype=np.int32))])
+            with self.assertRaises(ValueError):
+                tt.cg.check_weighted_sums(
+                    [self.record("Dense", weight, bias=np.array([sign * (spare + 1)], dtype=np.int32))])
+
+    def test_16x8_int32_bias_warns(self):
+        for n, dtype, warns in ((516, np.int32, False), (517, np.int32, True), (5000, np.int64, False)):
+            layer = self.record("Dense", np.full((1, n), 127, dtype=np.int8), zp=0, bits=16,
+                                bias=np.zeros(1, dtype=dtype))
+            with self.subTest(n=n, dtype=dtype.__name__), warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                tt.cg.check_weighted_sums([layer])
+                self.assertEqual(len(caught), int(warns))
+
+    def test_a_layer_at_the_limit_does_not_overflow(self):
+        weight = np.full((1, self.LIMIT), 127, dtype=np.int8)
+        spare = 0x7FFFFFFF - self.LIMIT * self.PER_INPUT
+        layer = self.record("Dense", weight, bias=np.array([spare], dtype=np.int32))
+        main = """
+#include "m.hpp"
+#include <cstdio>
+#include <vector>
+int main()
+{
+    for (int v : {-128, 127, 0})
+    {
+        std::vector<int8_t> x(@N@, static_cast<int8_t>(v));
+        int8_t y = 0;
+        net::forward(x.data(), &y, nullptr);
+        std::printf("%d\\n", static_cast<int>(y));
+    }
+}
+""".replace("@N@", str(self.LIMIT))
+        with tempfile.TemporaryDirectory() as d:
+            tt.ti.emit_weights_header(os.path.join(d, "w.hpp"), "net", [layer])
+            tt.cg.emit_model_header(os.path.join(d, "m.hpp"), "net", [layer], "w.hpp")
+            src, exe = os.path.join(d, "m.cpp"), os.path.join(d, "m")
+            with open(src, "w") as f:
+                f.write(main)
+            subprocess.run([GXX, "-std=c++14", "-O1", "-Wall", "-Wextra", "-Werror", "-fsanitize=undefined",
+                            "-fno-sanitize-recover=all", "-DTINYMIND_ENABLE_QUANTIZATION=1", "-I",
+                            os.path.join(REPO, "cpp"), "-I", os.path.join(REPO, "cpp", "include"), src, "-o", exe],
+                           check=True)
+            out = subprocess.run([exe], check=True, capture_output=True, text=True).stdout
+        sums = [spare + 127 * self.LIMIT * (v + 128) for v in (-128, 127, 0)]
+        self.assertEqual([int(v) for v in out.split()], [min(127, (s + (1 << 23)) >> 24) for s in sums])
+
+
 class MeanAccumulator(unittest.TestCase):
     """Runs without tensorflow: a generated Mean over a map whose sum can pass
     32 bits sums in int64_t. TFLite's own sum can overflow there, so the outputs
