@@ -125,3 +125,75 @@ BOOST_AUTO_TEST_CASE(qsvdf_reset_writes_tflite_initial_state)
         BOOST_TEST(static_cast<int>(state16[k]) == 0);
     }
 }
+
+BOOST_AUTO_TEST_CASE(qsvdf_int16_state_full_scale_history)
+{
+    // An int16 state times int16 time weights passes int32 on the third
+    // full-scale entry. The sum then wraps to 32 bits, as TFLite Micro's
+    // does, and the undefined-behavior sanitizer must have nothing to say.
+    typedef tinymind::QSVDF<int8_t, int16_t, 1, 2, 3, 40> Layer;
+    static int16_t time_weights[Layer::StateSize];
+    static int16_t state[Layer::StateSize];
+    const int8_t feature_weights[Layer::NumFilters] = {127, 127, 127, 127, 127, 127};
+    const int32_t biases[2] = {INT32_MAX, INT32_MIN};
+    for (std::size_t k = 0; k < Layer::StateSize; ++k)
+    {
+        // The first unit's sum grows upwards, the second's downwards.
+        time_weights[k] = static_cast<int16_t>((k < Layer::StateSize / 2) ? 32767 : -32768);
+    }
+
+    const int32_t multiplier = 1801439851;
+    for (int32_t right = 25; right <= 31; right += 2)
+    {
+        const Layer layer = {feature_weights, time_weights, biases, 0, 0, 5, 1 << 30, -7, multiplier, right};
+        layer.reset(state);
+        bool sawWrap = false;
+        for (int frame = 0; frame < 45; ++frame)
+        {
+            // Every entry is stored at the top of int16, so the exact sums
+            // are known from the number of frames seen.
+            const int8_t x = 127;
+            int8_t out[2];
+            layer.forward(&x, state, out);
+            BOOST_TEST(state[Layer::StateSize - 1] == 32767);
+            for (std::size_t u = 0; u < 2; ++u)
+            {
+                int64_t sum = biases[u];
+                for (std::size_t k = u * 120; k < (u + 1) * 120; ++k)
+                {
+                    sum += static_cast<int64_t>(time_weights[k]) * state[k];
+                }
+                const int32_t wrapped = static_cast<int32_t>(static_cast<uint32_t>(sum));
+                sawWrap = sawWrap || (static_cast<int64_t>(wrapped) != sum);
+                const int32_t y = tinymind::multiplyByQuantizedMultiplier(wrapped, multiplier, right) + 5;
+                BOOST_TEST(static_cast<int>(out[u]) == ((y < -128) ? -128 : ((y > 127) ? 127 : y)));
+            }
+        }
+        BOOST_TEST(sawWrap);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(qsvdf_output_rescale_saturates)
+{
+    // A left-shifting output scale takes the sum to the int32 rails; adding
+    // the output zero point there must not overflow. Two frames, whose sum
+    // still fits int32.
+    typedef tinymind::QSVDF<int8_t, int16_t, 1, 1, 1, 4> Layer;
+    const int8_t feature_weight = 127;
+    for (int sign = -1; sign <= 1; sign += 2)
+    {
+        const int16_t w = static_cast<int16_t>(sign * 32767);
+        const int16_t time_weights[4] = {w, w, w, w};
+        const int32_t bias = 0;
+        const Layer layer = {&feature_weight, time_weights, &bias, 0, 0, static_cast<int32_t>(sign * 100), 1 << 30, -7, INT32_MAX, -4};
+        int16_t state[4];
+        layer.reset(state);
+        const int8_t x = 127;
+        int8_t out = 0;
+        for (int frame = 0; frame < 2; ++frame)
+        {
+            layer.forward(&x, state, &out);
+            BOOST_TEST(static_cast<int>(out) == ((sign > 0) ? 127 : -128));
+        }
+    }
+}

@@ -265,7 +265,9 @@ from the layer's own weights, zero point and bias, and refuses a layer whose
 sum some input could overflow (about 66,000 inputs of full-scale weights). A
 16x8 layer with an `int32_t` bias reaches the limit much sooner, from 517
 inputs of full-scale weights; it gets a warning, since ordinary inputs stay
-within it.
+within it. An `SVDF` with an int16 state multiplies it by int16 time weights,
+so three full-scale frames of history can pass `int32_t`. The sum then wraps
+and the output is wrong, exactly as in TFLM; the generator warns once per model.
 
 TFLiteConverter fuses an LSTM into `UNIDIRECTIONAL_SEQUENCE_LSTM` only when it
 comes from Keras 2 (the `tf_keras` package, with a fixed batch size of 1): a

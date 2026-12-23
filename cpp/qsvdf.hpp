@@ -60,8 +60,13 @@
  * Layout: feature_weights[f][j] (int8), time_weights[f][m] (the state's
  * type, oldest entry first), biases[u] (int32), state[f][m] (oldest first).
  * reset() writes TFLite Micro's initial state: the zero point for an int8
- * state, 0 for an int16 state. Scratch is NumFilters int32 values on the
- * stack.
+ * state, 0 for an int16 state.
+ *
+ * Steps 3 and 4 sum in 32 bits, as TFLite Micro does. With an int16 state
+ * three full-scale entries of history pass that, and the sum then wraps: the
+ * output is TFLite Micro's, but not the exact one. The code generator warns
+ * about a model whose weights allow it. A larger time weight or state scale
+ * at conversion keeps the sum in range.
  *
  * Pure integer at runtime; freestanding-safe.
  */
@@ -134,29 +139,21 @@ namespace tinymind {
                 state[f * MemorySize_ + MemorySize_ - 1] = static_cast<StateStorage_>(state_zero_point + v);
             }
 
-            int32_t filtered[NumFilters];
-            for (std::size_t f = 0; f < NumFilters; ++f)
-            {
-                const StateStorage_* w = time_weights + f * MemorySize_;
-                const StateStorage_* s = state + f * MemorySize_;
-                int32_t acc = 0;
-                for (std::size_t m = 0; m < MemorySize_; ++m)
-                {
-                    acc += static_cast<int32_t>(w[m]) * (static_cast<int32_t>(s[m]) - state_zero_point);
-                }
-                filtered[f] = acc;
-            }
-
             for (std::size_t u = 0; u < NumUnits_; ++u)
             {
-                int32_t acc = biases[u];
-                for (std::size_t r = 0; r < Rank_; ++r)
+                // Unsigned, so that a sum past int32 wraps as TFLite Micro's
+                // does instead of being undefined.
+                const std::size_t first = u * Rank_ * MemorySize_;
+                uint32_t acc = static_cast<uint32_t>(biases[u]);
+                for (std::size_t k = first; k < first + Rank_ * MemorySize_; ++k)
                 {
-                    acc += filtered[u * Rank_ + r];
+                    acc += static_cast<uint32_t>(static_cast<int32_t>(time_weights[k]) *
+                                                 (static_cast<int32_t>(state[k]) - state_zero_point));
                 }
-                int32_t y = multiplyByQuantizedMultiplier(acc, output_multiplier, output_shift) + output_zero_point;
-                y = (y < -128) ? -128 : ((y > 127) ? 127 : y);
-                out[u] = static_cast<Storage_>(y);
+                const int32_t y = multiplyByQuantizedMultiplier(static_cast<int32_t>(acc), output_multiplier, output_shift);
+                const int32_t lowest = -128 - output_zero_point;
+                const int32_t highest = 127 - output_zero_point;
+                out[u] = static_cast<Storage_>(((y < lowest) ? lowest : ((y > highest) ? highest : y)) + output_zero_point);
             }
         }
     };
