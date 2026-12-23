@@ -1426,6 +1426,107 @@ class ExhaustiveOps(unittest.TestCase):
                     self.assertEqual(got, want.tolist(), (shape, spread))
 
 
+@unittest.skipIf(GXX is None, "needs g++")
+class MeanAccumulator(unittest.TestCase):
+    """Runs without tensorflow: a generated Mean over a map whose sum can pass
+    32 bits sums in int64_t. TFLite's own sum can overflow there, so the outputs
+    are compared with the exact average."""
+
+    DRIVER = """
+#include "m.hpp"
+#include <cstdio>
+#include <vector>
+template<typename T, typename Forward>
+void runAll(long area, Forward forward)
+{
+    const long lo = -(1L << (8 * sizeof(T) - 1)), hi = -lo - 1;
+    std::vector<T> x(area);
+    for (int k = 0; k < 4; ++k)
+    {
+        for (long i = 0; i < area; ++i)
+        {
+            x[i] = static_cast<T>((k == 0) ? lo : ((k == 1) ? hi : ((k == 2) ? hi / 3 : ((i % 4) ? hi : lo))));
+        }
+        T y = 0;
+        forward(x.data(), &y);
+        std::printf("%d\\n", static_cast<int>(y));
+    }
+}
+"""
+    MAIN = """
+int main()
+{
+    runAll<@T@>(@AREA@, [](const @T@* x, @T@* y) { net::forward(x, y, nullptr); });
+}
+"""
+    BLOB_MAIN = """
+alignas(4) const uint8_t kBlob[] = {@BLOB@};
+static net::ModelParams params;
+int main()
+{
+    if (net::bindWeights(kBlob, sizeof(kBlob), params) != tinymind::WeightBlobStatus::Ok) return 1;
+    runAll<@T@>(@AREA@, [](const @T@* x, @T@* y) { net::forward(params, x, y, nullptr); });
+}
+"""
+
+    @staticmethod
+    def record(bits, h, w, zp, s_out, z_out):
+        mult, shift = tt.mean_requantizer(1.0, s_out, h * w)
+        top = 1 << (bits - 1)
+        return tt.ti.OnnxQuantizedLayer(
+            op_type="Mean", name="mean", input_name="x", input_scale=1.0, input_zp=zp, output_name="y",
+            output_scale=s_out, output_zp=z_out, multipliers=[mult], shifts=[shift],
+            geometry={"InputHeight": h, "InputWidth": w, "InputChannels": 1}, sources=[-1],
+            act_min=-top, act_max=top - 1, activation_bits=bits)
+
+    def run_model(self, layer, bits, blob):
+        with tempfile.TemporaryDirectory() as d:
+            tt.ti.emit_weights_header(os.path.join(d, "w.hpp"), "net", [layer])
+            gen = tt.cg.emit_model_header(os.path.join(d, "m.hpp"), "net", [layer], "w.hpp", activation_bits=bits,
+                                          weights_blob=blob)
+            with open(os.path.join(d, "m.hpp")) as f:
+                header = f.read()
+            main = self.MAIN
+            if blob:
+                main = self.BLOB_MAIN.replace("@BLOB@", ", ".join(str(b) for b in gen.blob.data))
+            g = layer.geometry
+            main = main.replace("@T@", f"int{bits}_t").replace("@AREA@", str(g["InputHeight"] * g["InputWidth"]))
+            src, exe = os.path.join(d, "m.cpp"), os.path.join(d, "m")
+            with open(src, "w") as f:
+                f.write(self.DRIVER + main)
+            subprocess.run([GXX, "-std=c++14", "-O1", "-Wall", "-Wextra", "-Werror", "-fsanitize=undefined",
+                            "-fno-sanitize-recover=all", "-DTINYMIND_ENABLE_QUANTIZATION=1", "-I",
+                            os.path.join(REPO, "cpp"), "-I", os.path.join(REPO, "cpp", "include"), src, "-o", exe],
+                           check=True)
+            out = subprocess.run([exe], check=True, capture_output=True, text=True).stdout
+        return header, [int(v) for v in out.split()]
+
+    def test_large_maps(self):
+        # The largest map an int32_t sum holds in each storage type, then
+        # larger ones. An output scale of 1.5 leaves a multiplier that the
+        # division by the area takes below 2^30.
+        for bits, h, w, zp, z_out, blob, want in (
+                (16, 256, 256, 0, 0, False, "int32_t"), (16, 1, 65537, 0, 0, False, "int64_t"),
+                (16, 512, 511, 0, 0, False, "int64_t"),
+                (8, 8421504, 1, -128, -128, False, "int32_t"), (8, 8421505, 1, -128, -128, False, "int64_t"),
+                (8, 8421504, 1, 127, 127, True, "int32_t"), (8, 4096, 4095, 127, 127, True, "int64_t")):
+            for s_out in (1.0, 1.5):
+                with self.subTest(bits=bits, h=h, w=w, blob=blob, s_out=s_out):
+                    header, got = self.run_model(self.record(bits, h, w, zp, s_out, z_out), bits, blob)
+                    self.assertIn(f"{want} sum = 0;", header)
+                    self.assertEqual("Requantizer<int64_t" in header, want == "int64_t")
+                    area = h * w
+                    lo, hi = -(1 << (bits - 1)), (1 << (bits - 1)) - 1
+                    low = (area + 3) // 4       # how many of the mixed map's values are lo
+                    means = [lo, hi, hi // 3, (low * lo + (area - low) * hi) / area]
+                    for m, y in zip(means, got):
+                        exact = min(max((m - zp) / s_out + z_out, lo), hi)
+                        # Rounded to nearest, plus what a multiplier cut to 16
+                        # bits is off by at int16's full scale.
+                        bound = 0.51 if want == "int32_t" or bits == 8 else 1.01
+                        self.assertLessEqual(abs(y - exact), bound, (m, y, exact))
+
+
 @unittest.skipUnless(HAVE_STACK, "needs tensorflow and tflite-micro")
 @unittest.skipIf(GXX is None, "needs g++")
 class EndToEnd(unittest.TestCase):

@@ -1851,6 +1851,45 @@ class AveragePoolAccumulator(unittest.TestCase):
                                     src], check=True)
 
 
+class AveragePoolWeight(unittest.TestCase):
+    """The tap weight of a depthwise average pool keeps the window sum inside
+    int32 for any input."""
+
+    def test_limits(self):
+        for area, want in ((1, 64), (131586, 64), (131587, 32), (263172, 32), (263173, 16), (8421504, 1)):
+            self.assertEqual(ti.avg_pool_weight(area), want, area)
+            self.assertLess(area * 255 * want, 1 << 31)
+        with self.assertRaisesRegex(ValueError, "can overflow int32"):
+            ti.avg_pool_weight(8421505)
+
+    @unittest.skipUnless(HAVE_STACK and GXX, "needs torch, onnx, onnxruntime and g++")
+    def test_large_global_pool(self):
+        """A 364 x 364 global average pool (132,496 taps) of a map at the top
+        of its range, against ONNX Runtime. With a weight of 64 its sum is
+        past int32."""
+        n = 364
+        h, tp = onnx.helper, onnx.TensorProto
+        nodes = [h.make_node("DequantizeLinear", ["xq", "sx", "zx"], ["x"]),
+                 h.make_node("GlobalAveragePool", ["x"], ["y"], name="pool"),
+                 h.make_node("QuantizeLinear", ["y", "sy", "zy"], ["yq"])]
+        graph = h.make_graph(nodes, "g", [h.make_tensor_value_info("xq", tp.INT8, [1, 2, n, n])],
+                             [h.make_tensor_value_info("yq", tp.INT8, [1, 2, 1, 1])],
+                             [h.make_tensor("sx", tp.FLOAT, [], [0.02]), h.make_tensor("zx", tp.INT8, [], [-128]),
+                              h.make_tensor("sy", tp.FLOAT, [], [0.025]), h.make_tensor("zy", tp.INT8, [], [-100])])
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "pool.onnx")
+            onnx.save(h.make_model(graph, opset_imports=[h.make_opsetid("", 13)], ir_version=8), path)
+            layers = ti.parse_onnx_model(path)
+            self.assertEqual([l.op_type for l in layers], ["AveragePool"])
+            self.assertEqual(set(np.unique(layers[0].weight)), {32})
+            q = np.full((1, 2, n, n), 127, dtype=np.int8)
+            q[0, 1, ::3] = 50
+            want = ort.InferenceSession(path, providers=["CPUExecutionProvider"]).run(None, {"xq": q})[0]
+            exe, _ = compile_model(layers, d, "bigpool", extra=["-fsanitize=undefined", "-fno-sanitize-recover=all"])
+            got, = run_exes([exe], [q.transpose(0, 2, 3, 1)])
+            self.assertEqual(np.asarray(got).reshape(-1).tolist(), want.reshape(-1).tolist())
+
+
 def simulate_plan(layers, sizes, plan, overlap=None):
     """Run the plan on a byte-tagged arena, independently of the planner's
     own bookkeeping: each layer checks that every arena input still holds the
