@@ -1485,6 +1485,32 @@ class WeightedSumLimit(unittest.TestCase):
                 tt.cg.check_weighted_sums([layer])
                 self.assertEqual(len(caught), int(warns))
 
+    @staticmethod
+    def svdf(bits, memory, time, bias=0):
+        # Every feature product saturates the state at both ends.
+        return tt.ti.OnnxQuantizedLayer(
+            op_type="SVDF", name="svdf", input_name="x", input_scale=1.0, input_zp=0, output_name="y",
+            output_scale=1.0, output_zp=0, weight=np.full((1, 4), 127, dtype=np.int8), weight_scale=1.0,
+            weight_scales=[1.0], bias=np.array([bias], dtype=np.int32), multipliers=[1 << 30], shifts=[20],
+            time_weight=np.full((1, memory), time, dtype=np.int16 if bits == 16 else np.int8),
+            geometry={"NumInputs": 4, "NumUnits": 1, "Rank": 1, "MemorySize": memory, "StateBits": bits,
+                      "StateZeroPoint": 0, "FeatureMultiplier": 1 << 30, "FeatureShift": -1}, sources=[-1])
+
+    def test_svdf_history_warns(self):
+        # 32767 * 32768 twice, plus a bias, is the most int32 holds.
+        spare = 0x7FFFFFFF - 2 * 32767 * 32768
+        for bits, memory, time, bias, warns in ((16, 2, 32767, 0, False), (16, 2, 32767, -spare, False),
+                                                (16, 2, 32767, -spare - 1, True), (16, 3, 32767, 0, True),
+                                                (16, 32, 1000, 0, False), (8, 32, 127, 0, False)):
+            layer = self.svdf(bits, memory, time, bias)
+            with self.subTest(bits=bits, memory=memory, bias=bias), warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                tt.cg.check_weighted_sums([layer, layer])
+                self.assertEqual(len(caught), int(warns))
+                if warns:
+                    self.assertIn("svdf: an SVDF whose 32-bit sum", str(caught[0].message))
+        self.assertEqual(tt.cg.svdf_time_sum_bound(self.svdf(16, 3, 32767)), 3 * 32767 * 32768)
+
     def test_a_layer_at_the_limit_does_not_overflow(self):
         weight = np.full((1, self.LIMIT), 127, dtype=np.int8)
         spare = 0x7FFFFFFF - self.LIMIT * self.PER_INPUT

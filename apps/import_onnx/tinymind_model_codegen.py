@@ -1630,6 +1630,30 @@ def _rows(values, per_row: int, fmt=str) -> str:
     return ",\n            ".join(rows)
 
 
+def svdf_time_sum_bound(layer) -> int:
+    """The largest magnitude an SVDF's time step can sum to: each history
+    entry at whichever end its filter's feature product can reach, plus the
+    bias. Frames are independent, so some stream comes close to it."""
+    import numpy as np
+    g = layer.geometry
+    filters = g["NumUnits"] * g["Rank"]
+    top = 1 << (g["StateBits"] - 1)
+    if g["StateBits"] == 8:
+        low = np.full(filters, -top - g["StateZeroPoint"], dtype=np.int64)
+        high = np.full(filters, top - 1 - g["StateZeroPoint"], dtype=np.int64)
+    else:
+        feature = np.asarray(layer.weight, dtype=np.int64).reshape(filters, -1)
+        x_low, x_high = -128 - layer.input_zp, 127 - layer.input_zp
+        ratio = g["FeatureMultiplier"] / 2.0 ** (31 + g["FeatureShift"])
+        reach = lambda a, b: np.where(feature > 0, feature * a, feature * b).sum(axis=1) * ratio
+        low = np.maximum(-top, np.floor(reach(x_low, x_high))).astype(np.int64)
+        high = np.minimum(top - 1, np.ceil(reach(x_high, x_low))).astype(np.int64)
+    time = np.asarray(layer.time_weight, dtype=np.int64).reshape(filters, -1)
+    a, b = time * low[:, None], time * high[:, None]
+    units = lambda v: v.sum(axis=1).reshape(g["NumUnits"], -1).sum(axis=1) + np.asarray(layer.bias, dtype=np.int64)
+    return max(int(units(np.maximum(a, b)).max()), -int(units(np.minimum(a, b)).min()))
+
+
 def check_weighted_sums(layers) -> None:
     """Refuse a weight layer whose int32 accumulator some input overflows.
 
@@ -1641,7 +1665,11 @@ def check_weighted_sums(layers) -> None:
 
     A 16x8 layer with an int32 bias also sums in int32, as TFLite Micro does,
     and 516 full-scale weights reach the limit. Layers past it run correctly
-    on ordinary inputs, so they warn instead."""
+    on ordinary inputs, so they warn instead.
+
+    An SVDF's time step wraps in int32, as TFLite Micro's does. Any SVDF with
+    an int16 state can get there on some stream, so a model with one warns
+    once, for the layer that can go furthest past."""
     import numpy as np
     for layer in layers:
         if layer.op_type not in ("Conv", "DepthwiseConv", "AveragePool", "Dense", "ConvTranspose", "SVDF"):
@@ -1664,6 +1692,12 @@ def check_weighted_sums(layers) -> None:
             raise ValueError(f"{what}; split the layer or shrink its weights")
         warnings.warn(f"{what} (TFLite Micro's overflows too); convert the model with int64 biases to be safe",
                       stacklevel=3)
+    bounds = [(svdf_time_sum_bound(l), l.name) for l in layers if l.op_type == "SVDF"]
+    if bounds and max(bounds)[0] > 0x7FFFFFFF:
+        reach, name = max(bounds)
+        warnings.warn(f"{name}: an SVDF whose 32-bit sum over its history can reach {reach / 2.0 ** 31:.1f} times "
+                      "the int32 limit; past it the sum wraps and the output is wrong, as in TFLite Micro. Check "
+                      "the model's outputs on real streams, or convert it with an int8 state", stacklevel=3)
 
 
 def _bias_accumulator(layer) -> str:
