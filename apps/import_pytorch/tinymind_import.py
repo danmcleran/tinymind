@@ -28,9 +28,9 @@ PyTorch -> tinymind int8 importer (Phase 15).
 Generalizes the pattern from examples/pytorch_quant/xor/xor_quant.py. The
 caller assembles a sequenced list of `Layer` descriptors that mirror the
 tinymind q*.hpp shapes (QDense / QConv2D / QBatchNorm2D / QReLU / QSigmoid /
-QTanh / QSoftmax1D, and QLSTMCell for a model that starts with one nn.LSTM)
-and supplies a calibration callback that streams a representative dataset
-through the float reference model. The importer:
+QTanh / QSoftmax1D, a table for ELU, and QLSTMCell for a model that starts with
+one nn.LSTM) and supplies a calibration callback that streams a representative
+dataset through the float reference model. The importer:
 
   1. Detects Conv2D-followed-by-BatchNorm and folds the BN parameters into
      the conv weights/bias via foldBatchNorm semantics.
@@ -371,6 +371,16 @@ class Sigmoid(Layer):
 @dataclass
 class Tanh(Layer):
     input_name: str = ""
+
+
+@dataclass
+class ELU(Layer):
+    """torch.nn.ELU: x above zero, alpha * (exp(x) - 1) below. The output
+    grid is calibrated. generate_model() writes the 256-entry table; with
+    import_pytorch_model, build it with buildQEluLUT (cpp/qactivations.hpp)
+    from the emitted scales and zero points."""
+    input_name: str = ""
+    alpha: float = 1.0
 
 
 @dataclass
@@ -777,7 +787,7 @@ def calibrate(layers: Sequence[Layer],
 
     Each layer must carry a `forward` callable for layers that produce a
     new tensor (Dense / Conv2D). Activation-only layers (ReLU / Sigmoid /
-    Tanh / Softmax / BatchNorm) compute their output from the parent
+    Tanh / ELU / Softmax / BatchNorm) compute their output from the parent
     tensor via numpy directly.
 
     An LSTM (only as the first layer, reading `input_name`) takes each
@@ -813,6 +823,8 @@ def calibrate(layers: Sequence[Layer],
                 y = 1.0 / (1.0 + np.exp(-parent))
             elif isinstance(layer, Tanh):
                 y = np.tanh(parent)
+            elif isinstance(layer, ELU):
+                y = np.where(parent > 0.0, parent, layer.alpha * np.expm1(np.minimum(parent, 0.0)))
             elif isinstance(layer, Softmax):
                 shifted = parent - np.max(parent, axis=layer.axis, keepdims=True)
                 ex = np.exp(shifted)
@@ -1281,14 +1293,14 @@ def _onnx_tools():
     return ti, cg
 
 
-_ACTIVATION_OPS = {ReLU: "Relu", Sigmoid: "Sigmoid", Tanh: "Tanh", Softmax: "Softmax"}
+_ACTIVATION_OPS = {ReLU: "Relu", Sigmoid: "Sigmoid", Tanh: "Tanh", ELU: "Elu", Softmax: "Softmax"}
 
 
 def model_records(layers: Sequence[Layer], input_name: str,
                   ranges: dict[str, tuple[float, int]]) -> list:
     """Turn calibrated, quantized descriptors (after fuse_layers, calibrate
     and quantize_weights) into the records apps/import_onnx's code generator
-    reads: one per Dense, Conv2D, Sigmoid, Tanh and Softmax.
+    reads: one per Dense, Conv2D, Sigmoid, Tanh, ELU and Softmax.
 
     A ReLU that is the only reader of a Dense or Conv2D output is folded into
     that layer: the layer writes the ReLU's grid, whose zero point is -128
@@ -1349,6 +1361,8 @@ def model_records(layers: Sequence[Layer], input_name: str,
             record = ti.OnnxQuantizedLayer(op_type=_ACTIVATION_OPS[type(layer)], name=ti.sanitize(layer.name),
                                            input_name=in_name, input_scale=in_scale, input_zp=in_zp,
                                            output_scale=out_scale, output_zp=out_zp, output_name=out_name)
+            if isinstance(layer, ELU):
+                record.lut = ti.elu_lut_tflite(in_scale, in_zp, out_scale, out_zp, layer.alpha)
         else:
             raise ValueError(f"{layer.name}: no whole-model code generation for {type(layer).__name__}; "
                              "use import_pytorch_model and wire the layers by hand")

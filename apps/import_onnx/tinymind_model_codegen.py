@@ -36,7 +36,7 @@ a second header, model.hpp, holding
     its weights, biases and requantizers bound at compile time, so the object
     sits in flash and the compiler folds its fields into the kernels;
   * the 256-entry lookup tables for Sigmoid and Tanh records (HardSigmoid,
-    HardSwish and Gelu records carry the importer's table) and the QAdd and
+    HardSwish, Gelu and Elu records carry the importer's table) and the QAdd and
     softmax parameters, computed here rather than by the host-only builders in
     qcalibration.hpp / qactivations.hpp, so the generated model compiles with
     TINYMIND_ENABLE_FLOAT=0 and TINYMIND_ENABLE_STD=0;
@@ -107,10 +107,10 @@ def _align(n: int, alignment: int) -> int:
 # Records whose kernel reads element j before it writes element j and touches
 # no other element, so the output may overwrite an input of the same size.
 IN_PLACE_OPS = ("Relu", "Sigmoid", "Tanh", "HardSwish", "HardSigmoid", "Gelu", "Add", "Mul", "Sub", "Maximum",
-                "Minimum", "LeakyRelu", "PRelu", "Lookup")
+                "Minimum", "LeakyRelu", "Elu", "PRelu", "Lookup")
 
 # Element-wise activations a 256-entry int8 table computes (layer.lut).
-LUT_OPS = ("Sigmoid", "Tanh", "HardSwish", "HardSigmoid", "Gelu", "LeakyRelu", "Lookup")
+LUT_OPS = ("Sigmoid", "Tanh", "HardSwish", "HardSigmoid", "Gelu", "LeakyRelu", "Elu", "Lookup")
 
 
 def _place_first_fit(buffers) -> None:
@@ -1370,7 +1370,7 @@ class GeneratedModel:
 # Records that slide a window over their input; along the time axis the
 # window is what a streaming model keeps a history for.
 WINDOWED_OPS = ("Conv", "DepthwiseConv", "AveragePool", "MaxPool", "AvgPool2D")
-PER_FRAME_OPS = ("Relu", "Sigmoid", "Tanh", "Add", "LeakyRelu", "Lookup")
+PER_FRAME_OPS = ("Relu", "Sigmoid", "Tanh", "Add", "LeakyRelu", "Elu", "Lookup")
 
 
 @dataclass
@@ -3338,7 +3338,7 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
                     ("Softmax", "qsoftmax_fixedpoint.hpp"), ("Relu", "qactivations.hpp"),
                     ("Sigmoid", "qactivations.hpp"), ("Tanh", "qactivations.hpp"),
                     ("HardSwish", "qactivations.hpp"), ("HardSigmoid", "qactivations.hpp"),
-                    ("Gelu", "qactivations.hpp"),
+                    ("Gelu", "qactivations.hpp"), ("Elu", "qactivations.hpp"),
                     ("Mul", "qmul.hpp"), ("Concat", "qconcat.hpp"), ("Sub", "qadd.hpp"),
                     ("Maximum", "qminmax.hpp"), ("Minimum", "qminmax.hpp"), ("ReduceMax", "qminmax.hpp"),
                     ("ArgMax", "qminmax.hpp"), ("PRelu", "qprelu.hpp"), ("Pad", "qpad.hpp"),

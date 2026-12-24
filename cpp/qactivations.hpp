@@ -54,7 +54,8 @@
  * and requantize into the destination tensor's grid; the resulting int8
  * table is embedded as a constant for the deployable build. buildQGeluLUT
  * fills one for GELU (exact or the tanh approximation) as TensorFlow
- * Lite's int8 GELU kernel does, so imported GELU layers match it.
+ * Lite's int8 GELU kernel does, so imported GELU layers match it, and
+ * buildQEluLUT one for ELU with TFLite Micro's results.
  *
  * int16 activations use TFLite's 513-entry interpolated table instead of
  * one entry per input: qApplyLUT16 indexes it with the top 9 bits of the
@@ -504,6 +505,48 @@ namespace tinymind {
             const float y_f = approximate ? detail::geluTanhTransform(x_f)
                                           : detail::geluErfTransform(x_f);
             float q = std::round(y_f * inverse_scale) +
+                      static_cast<float>(output_zero_point);
+            if (q < -128.0f)
+            {
+                q = -128.0f;
+            }
+            else if (q > 127.0f)
+            {
+                q = 127.0f;
+            }
+            lut_out[idx] = static_cast<int8_t>(q);
+        }
+    }
+
+    /**
+     * Build a 256-entry int8 lookup table for ELU, x above zero and
+     * alpha * (exp(x) - 1) below. TFLiteConverter keeps ELU in float, between
+     * a DEQUANTIZE and a QUANTIZE, and with alpha 1 (the only one TensorFlow
+     * Lite's operator has) the table holds what TFLite Micro computes for the
+     * three: each int8 input is dequantized in float, the function evaluated
+     * in float (expm1 is taken in double and rounded to float), and the
+     * result divided by output_scale and rounded half away from zero onto the
+     * output grid. The output range is [-alpha, max input], so the output
+     * grid is calibrated rather than fixed.
+     *
+     * lut_out must point to a buffer of kQActivationLUTSize int8 entries,
+     * indexed as qApplyLUT indexes it (the int8 input plus 128).
+     */
+    inline void buildQEluLUT(float input_scale, int32_t input_zero_point,
+                             float output_scale, int32_t output_zero_point,
+                             float alpha, int8_t* lut_out)
+    {
+        for (std::size_t idx = 0; idx < kQActivationLUTSize; ++idx)
+        {
+            const int32_t x_i8 = static_cast<int32_t>(idx) - 128;
+            const float x_f = input_scale *
+                              static_cast<float>(x_i8 - input_zero_point);
+            float y_f = x_f;
+            if (x_f < 0.0f)
+            {
+                y_f = alpha * static_cast<float>(std::expm1(static_cast<double>(x_f)));
+            }
+            float q = std::round(y_f / output_scale) +
                       static_cast<float>(output_zero_point);
             if (q < -128.0f)
             {

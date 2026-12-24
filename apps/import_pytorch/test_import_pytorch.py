@@ -33,8 +33,8 @@ import unittest
 
 import numpy as np
 
-from tinymind_import import (LSTM, LSTM_LUT_INPUT_SCALE, BatchNorm2D, Conv2D,
-                             Dense, MinMaxObserver, MoE, ReLU, Softmax,
+from tinymind_import import (ELU, LSTM, LSTM_LUT_INPUT_SCALE, BatchNorm2D,
+                             Conv2D, Dense, MinMaxObserver, MoE, ReLU, Softmax,
                              calibrate, fuse_layers, generate_model,
                              import_pytorch_model, lstm_float_forward, lround,
                              quantize_bias_int32, quantize_weights)
@@ -492,6 +492,40 @@ class ModelCodegen(unittest.TestCase):
               f"against {gen.weight_bytes} B")
         self.assertLess(err4.mean(), 0.05)
         self.assertLess(gen4.weight_bytes, gen.weight_bytes * 0.55)
+
+    def test_elu_tracks_float(self):
+        """An MLP with ELUs of alpha 1 and 0.5: the generated model follows
+        the float one, and its tables reach -alpha, which a ReLU would cut."""
+        rng = np.random.default_rng(14)
+        w1, b1 = rng.normal(0, 0.8, (16, 4)), rng.normal(0, 0.2, 16)
+        w2, b2 = rng.normal(0, 0.5, (8, 16)), rng.normal(0, 0.2, 8)
+        w3, b3 = rng.normal(0, 0.5, (3, 8)), rng.normal(0, 0.1, 3)
+        layers = [Dense(name="fc1", weight=w1, bias=b1, input_name="x", forward=lambda x: x @ w1.T + b1),
+                  ELU(name="e1", input_name="fc1"),
+                  Dense(name="fc2", weight=w2, bias=b2, input_name="e1", forward=lambda x: x @ w2.T + b2),
+                  ELU(name="e2", input_name="fc2", alpha=0.5),
+                  Dense(name="fc3", weight=w3, bias=b3, input_name="e2", forward=lambda x: x @ w3.T + b3)]
+
+        def elu(x, alpha):
+            return np.where(x > 0, x, alpha * (np.exp(np.minimum(x, 0)) - 1))
+
+        def reference(x):
+            return elu(elu(x @ w1.T + b1, 1.0) @ w2.T + b2, 0.5) @ w3.T + b3
+        data = [rng.normal(0, 1, 4) for _ in range(256)]
+        test = data[:200]   # inside every calibrated range, so nothing saturates
+        records, _, out = self.build_and_run(layers, data, "elu", test)
+        self.assertEqual([r.op_type for r in records], ["Dense", "Elu", "Dense", "Elu", "Dense"])
+        for r, alpha in ((records[1], 1.0), (records[3], 0.5)):
+            floor = (min(r.lut) - r.output_zp) * r.output_scale
+            self.assertLess(abs(floor + alpha), 0.05 * alpha)
+        last = records[-1]
+        want = np.array([reference(x) for x in test])
+        err = np.abs((out - last.output_zp) * last.output_scale - want) / (255 * last.output_scale)
+        print(f"\n  generated ELU MLP: mean |y - float| {err.mean():.4f} of the output range, max {err.max():.4f}")
+        self.assertLess(err.mean(), 0.01)
+        self.assertLess(err.max(), 0.05)
+        with self.assertRaisesRegex(ValueError, "activation_bits=16 does not cover"):
+            self.build_and_run(layers, data, "elu16", test, activation_bits=16)
 
     def test_refuses_what_it_cannot_generate(self):
         layers, _, data, _ = self.cnn()

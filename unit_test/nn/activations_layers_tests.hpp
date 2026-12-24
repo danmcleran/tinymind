@@ -430,6 +430,58 @@ BOOST_AUTO_TEST_CASE(test_case_gelu_q16_derivative_matches_reference)
 }
 
 // ---------------------------------------------------------------------------
+// ELU
+// ---------------------------------------------------------------------------
+
+BOOST_AUTO_TEST_CASE(test_case_elu_floating_point_values)
+{
+    for (int i = -80; i <= 80; ++i)
+    {
+        const double x = i / 10.0;
+        const double expected = (x > 0.0) ? x : std::expm1(x);
+        const double y = tinymind::EluActivationPolicy<double>::activationFunction(x);
+        BOOST_TEST(std::fabs(y - expected) < 1e-12);
+        const float yf = tinymind::EluActivationPolicy<float>::activationFunction(static_cast<float>(x));
+        BOOST_TEST(std::fabs(static_cast<double>(yf) - expected) < 1e-6);
+        // The derivative takes the output.
+        BOOST_TEST(std::fabs(tinymind::EluActivationPolicy<double>::activationFunctionDerivative(y)
+                             - ((x > 0.0) ? 1.0 : std::exp(x))) < 1e-12);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(test_case_elu_hidden_gradients_match_finite_differences)
+{
+    using namespace activations_layers_tests;
+    typedef TransferFunctions<tinymind::EluActivationPolicy<double>, tinymind::EluActivationPolicy<double>, 2>::type TF;
+    typedef tinymind::NeuralNetwork<double, 3, tinymind::HiddenLayers<5, 4>, 2, TF> NetworkType;
+    srand(RANDOM_SEED);
+    static NetworkType nn;
+    // Larger weights put many pre-activations well below zero.
+    FeedForwardParameters<NetworkType> params(nn, { 3, 5, 4, 2 });
+    for (size_t p = 0; p < params.refs.size(); ++p)
+    {
+        params.set(params.refs[p], 4.0 * params.get(params.refs[p]));
+    }
+    size_t nonZero = 0;
+    size_t total = 0;
+    const double worst = gradientCheck<NetworkType, 3, 2>(nn, { 3, 5, 4, 2 }, HalfSquaredError, nonZero, total);
+    BOOST_TEST(worst < 1e-6);
+    BOOST_TEST(nonZero == total);
+}
+
+BOOST_AUTO_TEST_CASE(test_case_elu_q16_tracks_reference)
+{
+    typedef tinymind::QValue<16, 16, true> Q;
+    for (int i = -80; i <= 80; ++i)
+    {
+        const double x = i / 10.0;
+        const double actual = activations_layers_tests::qToDouble(
+            tinymind::EluActivationPolicy<Q>::activationFunction(activations_layers_tests::doubleToQ(x)));
+        BOOST_TEST(std::fabs(actual - ((x > 0.0) ? x : std::expm1(x))) < 0.003);
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Capped ReLU
 // ---------------------------------------------------------------------------
 
