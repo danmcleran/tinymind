@@ -94,12 +94,54 @@ namespace tinymind {
                 return ActivationExp<ValueType>::exp(value);
             }
         };
+
+        // The largest number of classes whose softmax sum fits ValueType.
+        // Each exp is at most 1, so the sum is at most the number of classes:
+        // 127 in Q8.8, 32,767 in Q16.16.
+        template<typename ValueType, bool IsFloat = tinymind::is_floating_point<ValueType>::value>
+        struct HeadSoftmaxClasses
+        {
+            static constexpr unsigned ValueBits = ValueType::NumberOfFixedBits - (ValueType::IsSigned ? 1 : 0);
+            static constexpr unsigned SizeBits = 8 * sizeof(size_t);
+            static constexpr size_t maximum = (ValueBits >= SizeBits)
+                                                  ? ~static_cast<size_t>(0)
+                                                  : ((static_cast<size_t>(1) << (ValueBits % SizeBits)) - 1);
+        };
+
+        template<typename ValueType>
+        struct HeadSoftmaxClasses<ValueType, true>
+        {
+            static constexpr size_t maximum = ~static_cast<size_t>(0);
+        };
+
+        // LossPolicy::MaximumNumberOfClasses, or no limit for a policy
+        // without one.
+        template<typename LossPolicy>
+        struct HeadLossClasses
+        {
+            template<size_t Maximum>
+            struct Constant
+            {
+                static constexpr size_t value = Maximum;
+            };
+
+            template<typename Policy>
+            static Constant<Policy::MaximumNumberOfClasses> test(int);
+
+            template<typename Policy>
+            static Constant<~static_cast<size_t>(0)> test(...);
+
+            static constexpr size_t maximum = decltype(test<LossPolicy>(0))::value;
+        };
     }
 
     /**
      * Loss policies for DenseHead. Each turns the head's logits and a target
      * into output deltas, following the library's convention delta = -dL/dz:
-     * a parameter moves by +learningRate x delta x input.
+     * a parameter moves by +learningRate x delta x input. A policy that works
+     * only up to some number of classes says so in a static constexpr size_t
+     * MaximumNumberOfClasses, and a DenseHead with more does not compile when
+     * it is trained.
      */
 
     /**
@@ -111,6 +153,11 @@ namespace tinymind {
      * the exp table, gets probability 0 (its true value is under 0.0025),
      * and so does one so far behind that the difference does not fit the
      * format.
+     * The exps are summed in ValueType, so in fixed point the number of
+     * classes must not exceed MaximumNumberOfClasses: 127 in Q8.8, 32,767 in
+     * Q16.16. DenseHead checks this at compile time. A direct call to
+     * probabilities() or outputDeltas() must keep count within it: past it
+     * the sum can overflow, and the results are then wrong.
      * QValue types use the exp lookup table (define TINYMIND_USE_EXP_<I>_<F>
      * and link lookupTables.cpp); float and double need TINYMIND_ENABLE_FLOAT
      * and TINYMIND_ENABLE_STD.
@@ -118,6 +165,11 @@ namespace tinymind {
     template<typename ValueType>
     struct SoftmaxCrossEntropyHeadLoss
     {
+        static constexpr size_t MaximumNumberOfClasses = detail::HeadSoftmaxClasses<ValueType>::maximum;
+
+        /**
+         * @param count Number of classes, at most MaximumNumberOfClasses
+         */
         static void probabilities(ValueType const* const logits, ValueType* probabilities, const size_t count)
         {
             ValueType largest = logits[0];
@@ -201,7 +253,9 @@ namespace tinymind {
      * the library does (see tinymind_rounding.hpp). There is no momentum.
      * Overflow follows ValueType: QValue wraps by default, so keep the
      * embedding and the logits well inside the format's range (z-scored
-     * inputs and a Q16.16 head are the working recipe).
+     * inputs and a Q16.16 head are the working recipe). Training with the
+     * softmax loss needs NumberOfOutputs <= 127 in Q8.8 and <= 32,767 in
+     * Q16.16, checked at compile time; a head that only predicts has no limit.
      *
      * backward() returns dL/d(embedding) x -1 (the same delta convention), for
      * a caller that also wants to adapt something in front of the head, such
@@ -309,6 +363,8 @@ namespace tinymind {
          */
         void outputDeltas(ValueType const* const logits, ValueType const* const targets, ValueType* deltas) const
         {
+            static_assert(NumberOfOutputs <= detail::HeadLossClasses<LossPolicy>::maximum,
+                          "DenseHead: too many outputs for this loss in this ValueType. The softmax sums one value of up to 1 per class; use a type with more fixed bits.");
             LossPolicy::outputDeltas(logits, targets, deltas, NumberOfOutputs);
         }
 
@@ -366,7 +422,7 @@ namespace tinymind {
 
             forward(input, &logits[0]);
             const size_t predicted = argmax(&logits[0]);
-            LossPolicy::outputDeltas(&logits[0], targets, &deltas[0], NumberOfOutputs);
+            outputDeltas(&logits[0], targets, &deltas[0]);
             if (inputDeltas != nullptr)
             {
                 backward(&deltas[0], inputDeltas);
