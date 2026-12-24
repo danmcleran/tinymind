@@ -150,6 +150,52 @@ namespace tinymind {
             }
         };
 
+        template<bool>
+        struct DepthwiseLineTag
+        {
+        };
+
+        /**
+         * Whether a one-dimensional kernel, such as a filter along time, goes
+         * through QDepthwiseConv2D's line path, from cycle counts on the
+         * Cortex-M0+, M4 and M7 with 24 outputs per line. Padded and down
+         * the rows it does at any length, since the row band looks up the
+         * row of every tap: 40 to 55% of the cycles at 3 taps, 13 to 20% at
+         * 43. The other paths are as fast for short kernels, up to about 12
+         * taps down the rows and 8 along them, and for a few outputs. The
+         * line path holds up to 2 * (Taps + 32) bytes of samples, so a
+         * kernel too long for TINYMIND_CONV_PAD_BAND_MAX_BYTES keeps the
+         * other paths.
+         */
+        template<std::size_t Taps, std::size_t Outputs, bool DownRows, bool Padded>
+        struct DepthwiseUsesLines
+        {
+            static constexpr bool value =
+                (2 * (Taps + 32) <= TINYMIND_CONV_PAD_BAND_MAX_BYTES) &&
+                ((DownRows && Padded) ? ((Taps > 1) && (Outputs > 1))
+                                      : ((Taps >= (DownRows ? 16 : 10)) && (Outputs >= 8)));
+        };
+
+        // Types the line path handles: int8 or int16 inputs, weights that
+        // decode to int8, and windows summed in int32.
+        template<typename Input, typename Weight, typename WindowSum>
+        struct DepthwiseLineTypes
+        {
+            static constexpr bool value = false;
+        };
+
+        template<>
+        struct DepthwiseLineTypes<int8_t, int8_t, int32_t>
+        {
+            static constexpr bool value = true;
+        };
+
+        template<>
+        struct DepthwiseLineTypes<int16_t, int8_t, int32_t>
+        {
+            static constexpr bool value = true;
+        };
+
     } // namespace detail
 
     template<
@@ -213,8 +259,7 @@ namespace tinymind {
 
         void forward(const InputType* input, OutputType* output) const
         {
-            forwardImpl(input, output, detail::DepthwisePadTag<Padded>(),
-                        detail::DepthwiseOneOutputTag<!Padded && (OutputHeight * OutputWidth == 1)>());
+            forwardShape(input, output, detail::DepthwiseLineTag<AlongHeight || AlongWidth>());
         }
 
     private:
@@ -230,6 +275,135 @@ namespace tinymind {
         // less than a second pass over the weights to fold it into the bias.
         // Not for the int16 window, whose bound assumes the raw inputs.
         static constexpr bool FoldZeroPoint = sizeof(WindowType) == sizeof(AccumulatorType);
+
+        // A one-dimensional kernel at stride 1 runs down the rows (KW == 1) or
+        // along them (KH == 1), see DepthwiseUsesLines.
+        static constexpr bool LineTypes = (StrideH_ == 1) && (StrideW_ == 1) &&
+            detail::DepthwiseLineTypes<InputStorage_, typename WeightAccess::value_type, WindowType>::value;
+        static constexpr bool AlongHeight = LineTypes && (KW_ == 1) && ((PadLeft_ | PadRight_) == 0) &&
+                                            detail::DepthwiseUsesLines<KH_, OutputHeight, true, Padded>::value;
+        static constexpr bool AlongWidth = LineTypes && (KH_ == 1) && ((PadTop_ | PadBottom_) == 0) &&
+                                           detail::DepthwiseUsesLines<KW_, OutputWidth, false, Padded>::value;
+
+        void forwardShape(const InputType* input, OutputType* output, detail::DepthwiseLineTag<false>) const
+        {
+            forwardImpl(input, output, detail::DepthwisePadTag<Padded>(),
+                        detail::DepthwiseOneOutputTag<!Padded && (OutputHeight * OutputWidth == 1)>());
+        }
+
+        // Filters along one dimension. Each line of a channel's plane is
+        // copied, a block at a time, into consecutive int16 values with the
+        // zero point where the padding is, and simd::filterSums sums the
+        // windows over it, four at once. The other paths look up every
+        // tap's sample in a plane with the channels interleaved: the
+        // 43-sample filter of examples/tflite_eegnet_int8 took 17.7 cycles a
+        // tap that way on the Cortex-M4. The same int32 sums and the same
+        // requantizer, so bit-exact with them.
+        void forwardShape(const InputType* input, OutputType* output, detail::DepthwiseLineTag<true>) const
+        {
+            constexpr std::size_t Taps = AlongHeight ? KH_ : KW_;
+            constexpr std::size_t Samples = AlongHeight ? H_ : W_;
+            constexpr std::size_t PadBefore = AlongHeight ? PadTop_ : PadLeft_;
+            constexpr std::size_t Outputs = AlongHeight ? OutputHeight : OutputWidth;
+            constexpr std::size_t Lines = AlongHeight ? W_ : H_;
+            constexpr std::size_t Step = (AlongHeight ? W_ : 1) * Channels_;
+            constexpr std::size_t LineStep = (AlongHeight ? 1 : W_) * Channels_;
+            constexpr std::size_t OutputLineStep = (AlongHeight ? 1 : OutputWidth) * Channels_;
+            // The kernel takes the taps in pairs, the last with a zero weight
+            // when their number is odd, and the outputs in fours: the sums
+            // past the last output are dropped.
+            constexpr std::size_t EvenTaps = Taps + Taps % 2;
+            constexpr std::size_t BlockMax = (Taps > 16) ? 32 : 16;
+            constexpr std::size_t Block = (Outputs < BlockMax) ? (Outputs + 3) / 4 * 4 : BlockMax;
+            constexpr std::size_t Kept = EvenTaps - 1;
+
+            const typename WeightAccess::pointer layerWeights = weights;
+            const AccumulatorType* const layerBiases = biases;
+            const InputType inputZeroPoint = input_zero_point;
+            const Requantizer<AccumulatorType, OutputType>* const rqs = requantizers;
+
+            alignas(4) int16_t taps[EvenTaps];
+            alignas(4) int16_t line[Kept + Block];
+            int32_t sums[Block];
+            taps[EvenTaps - 1] = 0;
+
+            for (std::size_t c = 0; c < Channels_; ++c)
+            {
+                AccumulatorType weightSum = static_cast<AccumulatorType>(0);
+                for (std::size_t k = 0; k < Taps; ++k)
+                {
+                    taps[k] = static_cast<int16_t>(WeightAccess::at(layerWeights, c * WeightsPerChannel + k));
+                    weightSum += static_cast<AccumulatorType>(taps[k]);
+                }
+                const AccumulatorType bias = ((layerBiases != nullptr)
+                    ? layerBiases[c]
+                    : static_cast<AccumulatorType>(0)) -
+                    static_cast<AccumulatorType>(inputZeroPoint) * weightSum;
+                const Requantizer<AccumulatorType, OutputType> rq = rqs[c];
+                typename detail::FastRequantizerFor<AccumulatorType, OutputType>::type fast = {};
+                const bool useFast = fast.template initWindow<WeightType>(
+                    rq, bias, WeightsPerChannel, static_cast<InputType>(0));
+
+                for (std::size_t l = 0; l < Lines; ++l)
+                {
+                    const InputType* const in = input + l * LineStep + c;
+                    OutputType* const out = output + l * OutputLineStep + c;
+                    // line[i] is sample first + i of the padded line.
+                    fillLine(line, in, 0, Kept, Samples, PadBefore, Step, inputZeroPoint);
+                    for (std::size_t first = 0; first < Outputs; first += Block)
+                    {
+                        if (first != 0)
+                        {
+                            for (std::size_t i = 0; i < Kept; ++i)
+                            {
+                                line[i] = line[Block + i];
+                            }
+                        }
+                        fillLine(line + Kept, in, first + Kept, Block, Samples, PadBefore, Step, inputZeroPoint);
+                        const std::size_t count = (Outputs - first < Block) ? Outputs - first : Block;
+                        simd::filterSums(line, taps, EvenTaps, (count + 3) / 4, Window::start(bias), sums);
+                        if (useFast)
+                        {
+                            for (std::size_t i = 0; i < count; ++i)
+                            {
+                                out[(first + i) * Step] = fast.apply(Window::finish(bias, sums[i]));
+                            }
+                        }
+                        else
+                        {
+                            for (std::size_t i = 0; i < count; ++i)
+                            {
+                                out[(first + i) * Step] = rq.apply(Window::finish(bias, sums[i]));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Samples [from, from + count) of a padded line, widened to int16.
+        static void fillLine(int16_t* dst, const InputType* in, std::size_t from, std::size_t count,
+                             std::size_t samples, std::size_t padBefore, std::size_t step, InputType zeroPoint)
+        {
+            std::size_t i = 0;
+            for (; (i < count) && (from + i < padBefore); ++i)
+            {
+                dst[i] = static_cast<int16_t>(zeroPoint);
+            }
+            if ((i < count) && (from + i < padBefore + samples))
+            {
+                const std::size_t left = padBefore + samples - from;
+                const std::size_t end = (left < count) ? left : count;
+                for (; i < end; ++i)
+                {
+                    dst[i] = static_cast<int16_t>(in[(from + i - padBefore) * step]);
+                }
+            }
+            for (; i < count; ++i)
+            {
+                dst[i] = static_cast<int16_t>(zeroPoint);
+            }
+        }
 
         void forwardImpl(const InputType* input, OutputType* output, detail::DepthwisePadTag<true>,
                          detail::DepthwiseOneOutputTag<false>) const
