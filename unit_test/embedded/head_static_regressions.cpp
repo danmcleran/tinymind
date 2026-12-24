@@ -20,8 +20,8 @@
 * SOFTWARE.
 */
 
-// Compile-time class limit of DenseHead (cpp/densehead.hpp) with the softmax
-// loss, driven by the head_static_regressions make target.
+// Compile-time class limit of the fixed-point softmax, in a DenseHead
+// (cpp/densehead.hpp) and in a network's classifier output layer, driven by the head_static_regressions make target.
 //
 // Built clean, it trains the largest Q8.8 softmax head, and past the limit it
 // predicts, trains with the squared-error loss and trains with a loss policy
@@ -31,6 +31,8 @@
 
 #include "qformat.hpp"
 #include "densehead.hpp"
+#include "neuralnet.hpp"
+#include "fixedPointTransferFunctions.hpp"
 
 namespace
 {
@@ -58,7 +60,34 @@ namespace
         return head.predict(&input[0]);
     }
 
-#if defined(HEAD_BAD_TRAIN)
+    struct ZeroWeights
+    {
+        static Q88 generateRandomWeight()
+        {
+            return Q88(0, 0);
+        }
+    };
+
+    // With every weight 0 the softmax is uniform.
+    template<std::size_t Classes>
+    bool classifierIsUniform()
+    {
+        typedef tinymind::FixedPointTransferFunctions<Q88, ZeroWeights, tinymind::ReluActivationPolicy<Q88>,
+                                                      tinymind::SoftmaxActivationPolicy<Q88>, Classes> TransferFunctions;
+        static tinymind::NeuralNetwork<Q88, 1, tinymind::HiddenLayers<1>, Classes, TransferFunctions, false, 1, false,
+                                       tinymind::NonRecurrentHiddenLayerConfig, 0,
+                                       tinymind::ClassifierOutputLayerConfiguration> network;
+        const Q88 input[1] = {Q88(1, 0)};
+        Q88 output[Classes];
+        network.feedForward(&input[0]);
+        network.getLearnedValues(&output[0]);
+
+        return (output[0].getValue() == (256 / Classes)) && (output[Classes - 1] == output[0]);
+    }
+
+#if defined(HEAD_BAD_NETWORK)
+    const bool bad = classifierIsUniform<128>();
+#elif defined(HEAD_BAD_TRAIN)
     const std::size_t bad = trainOnce<tinymind::DenseHead<Q88, 1, 128>, Q88>(0);
 #elif defined(HEAD_BAD_WIDE)
     const std::size_t bad = trainOnce<tinymind::DenseHead<Q1616, 1, 32768>, Q1616>(0);
@@ -73,7 +102,7 @@ namespace
 
 int main()
 {
-#if defined(HEAD_BAD_TRAIN) || defined(HEAD_BAD_WIDE) || defined(HEAD_BAD_DELTAS)
+#if defined(HEAD_BAD_NETWORK) || defined(HEAD_BAD_TRAIN) || defined(HEAD_BAD_WIDE) || defined(HEAD_BAD_DELTAS)
     (void)bad;
 #endif
     static tinymind::DenseHead<Q88, 1, 128> predictOnly;
@@ -83,7 +112,7 @@ int main()
     const bool ok = (trainOnce<tinymind::DenseHead<Q88, 1, 127>, Q88>(126) == 126u) &&
                     (trainOnce<tinymind::DenseHead<Q88, 1, 128, tinymind::SquaredErrorHeadLoss<Q88> >, Q88>(127) == 127u) &&
                     (trainOnce<tinymind::DenseHead<Q88, 1, 128, LossWithoutLimit>, Q88>(127) == 127u) &&
-                    (predictOnly.predict(&input[0]) == 127u);
+                    (predictOnly.predict(&input[0]) == 127u) && classifierIsUniform<127>();
 
     return ok ? 0 : 1;
 }

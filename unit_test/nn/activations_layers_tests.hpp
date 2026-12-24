@@ -271,6 +271,133 @@ BOOST_AUTO_TEST_CASE(test_case_softmax_classifier_gradients_match_finite_differe
     BOOST_TEST(nonZero == total);
 }
 
+namespace activations_layers_tests
+{
+    // Largest error of the softmax over a grid of three logits, against the
+    // same softmax in double.
+    template<typename Q>
+    double worstSoftmaxError(const int range, const int step)
+    {
+        const double one = static_cast<double>(1LL << Q::NumberOfFractionalBits);
+        double worst = 0.0;
+        for (int a = -range; a <= range; a += step)
+        {
+            for (int b = -range; b <= range; b += step)
+            {
+                for (int c = -range; c <= range; c += step)
+                {
+                    const int z[3] = { a, b, c };
+                    const double largest = std::max(a, std::max(b, c));
+                    Q logits[3];
+                    double sum = 0.0;
+                    for (int k = 0; k < 3; ++k)
+                    {
+                        logits[k] = Q(static_cast<typename Q::FixedPartFieldType>(z[k]), 0u);
+                        sum += std::exp(z[k] - largest);
+                    }
+                    // In place: the results overwrite the logits.
+                    tinymind::SoftmaxActivationPolicy<Q>::activationFunction(&logits[0], &logits[0], 3);
+                    for (int k = 0; k < 3; ++k)
+                    {
+                        const double y = static_cast<double>(logits[k].getValue()) / one;
+                        worst = std::max(worst, std::fabs(y - (std::exp(z[k] - largest) / sum)));
+                    }
+                }
+            }
+        }
+        return worst;
+    }
+}
+
+BOOST_AUTO_TEST_CASE(test_case_softmax_large_logits_do_not_overflow)
+{
+    using namespace activations_layers_tests;
+    typedef tinymind::QValue<8, 8, true> Q8;
+    typedef tinymind::QValue<16, 16, true> Q16;
+
+    // exp(4) + exp(4) + exp(4) = 164 does not fit Q8.8: without the shift by
+    // the largest logit each probability came out as -0.59.
+    const Q8 equal[3] = { Q8(4, 0), Q8(4, 0), Q8(4, 0) };
+    Q8 y[3];
+    tinymind::SoftmaxActivationPolicy<Q8>::activationFunction(&equal[0], &y[0], 3);
+    for (size_t k = 0; k < 3; ++k)
+    {
+        BOOST_TEST(y[k].getValue() == 256 / 3);
+    }
+
+    // The whole range of both formats, differences that wrap included.
+    BOOST_TEST(worstSoftmaxError<Q8>(8, 1) < 0.012);
+    BOOST_TEST(worstSoftmaxError<Q8>(126, 6) < 0.012);
+    BOOST_TEST(worstSoftmaxError<Q16>(8, 1) < 0.005);
+    BOOST_TEST(worstSoftmaxError<Q16>(32760, 2520) < 0.005);
+
+    // std::exp(1000) is infinite.
+    const double large[2] = { 1000.0, 999.0 };
+    double yd[2];
+    tinymind::SoftmaxActivationPolicy<double>::activationFunction(&large[0], &yd[0], 2);
+    BOOST_TEST(std::fabs(yd[0] - (1.0 / (1.0 + std::exp(-1.0)))) < 1e-12);
+    BOOST_TEST(std::fabs(yd[1] - (std::exp(-1.0) / (1.0 + std::exp(-1.0)))) < 1e-12);
+}
+
+namespace activations_layers_tests
+{
+    // Accuracy on three separate blobs after training a Q8.8 classifier, the
+    // format whose softmax used to overflow as soon as the logits grew.
+    inline double trainQ8Blobs(const unsigned seed)
+    {
+        typedef tinymind::QValue<8, 8, true> Q;
+        struct QRng
+        {
+            static Q generateRandomWeight()
+            {
+                return Q(static_cast<Q::FullWidthValueType>((rand() % 257) - 128));
+            }
+        };
+        typedef tinymind::FixedPointTransferFunctions<Q, QRng, tinymind::TanhActivationPolicy<Q>,
+                                                      tinymind::SoftmaxActivationPolicy<Q>, 3> TF;
+        typedef tinymind::NeuralNetwork<Q, 2, tinymind::HiddenLayers<6>, 3, TF, true, 1, false,
+                                        tinymind::NonRecurrentHiddenLayerConfig, 0,
+                                        tinymind::ClassifierOutputLayerConfiguration> NetworkType;
+        srand(seed);
+        NetworkType nn;
+        nn.setLearningRate(Q(0, 51));       // 0.2
+        nn.setMomentumRate(Q(0));
+        nn.setAccelerationRate(Q(0));
+
+        static const int cx[3] = { -256, 256, 0 };
+        static const int cy[3] = { -256, -256, 256 };
+        int correct = 0;
+        for (int it = 0; it < 20300; ++it)
+        {
+            const int label = rand() % 3;
+            Q in[2] = { Q(static_cast<Q::FullWidthValueType>(cx[label] + (rand() % 155) - 77)),
+                        Q(static_cast<Q::FullWidthValueType>(cy[label] + (rand() % 155) - 77)) };
+            nn.feedForward(&in[0]);
+            if (it < 20000)
+            {
+                Q target[3] = { Q(0), Q(0), Q(0) };
+                target[label] = Q(1, 0);
+                nn.trainNetwork(&target[0]);
+            }
+            else
+            {
+                Q out[3];
+                nn.getLearnedValues(&out[0]);
+                correct += (out[label] > out[(label + 1) % 3]) && (out[label] > out[(label + 2) % 3]) ? 1 : 0;
+            }
+        }
+        return correct / 300.0;
+    }
+}
+
+BOOST_AUTO_TEST_CASE(test_case_softmax_classifier_q8_trains_three_blobs)
+{
+    for (unsigned seed = 1; seed <= 5; ++seed)
+    {
+        BOOST_TEST(activations_layers_tests::trainQ8Blobs(seed) == 1.0);
+    }
+}
+
 BOOST_AUTO_TEST_CASE(test_case_softmax_classifier_q16_trains_three_blobs)
 {
     // Three Gaussian blobs, Q16.16, exp lookup-table softmax, cross-entropy.

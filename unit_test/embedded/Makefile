@@ -243,11 +243,12 @@ qpool_static_regressions:
 	@echo "[qpool] all accumulator checks behaved as expected"
 
 # -----------------------------------------------------------------------------
-# Compile-time class limit of a softmax DenseHead (cpp/densehead.hpp).
+# Compile-time class limit of the softmax in a DenseHead (cpp/densehead.hpp)
+# and in a network with a classifier output layer.
 # -----------------------------------------------------------------------------
 # Clean, head_static_regressions.cpp must build at C++14 and C++17 and run. Each
 # HEAD_BAD_* build trains a softmax head with one class more than its type can
-# sum and must be refused with the head's own message.
+# sum, or runs such a network, and must be refused with the layer's own message.
 HEAD_REG      = head_static_regressions.cpp
 HEAD_REG_OUT  = ./output/head_static_regressions
 HEAD_REG_DEFS = -DTINYMIND_USE_EXP_8_8=1 -DTINYMIND_USE_EXP_16_16=1
@@ -263,6 +264,8 @@ head_static_regressions:
 		echo "[head] HEAD_BAD_$$bad must fail"; \
 		$(CC) $(WARN) $(HEAD_REG_DEFS) $(EXPECT_FAIL) -DHEAD_BAD_$$bad -c $(HEAD_REG) -o /dev/null $(INCLUDES) 2>&1 | grep -q "DenseHead: too many outputs for this loss" || exit 1; \
 	done
+	@echo "[head] HEAD_BAD_NETWORK must fail"
+	@$(CC) $(WARN) $(HEAD_REG_DEFS) $(EXPECT_FAIL) -DHEAD_BAD_NETWORK -c $(HEAD_REG) -o /dev/null $(INCLUDES) 2>&1 | grep -q "Too many outputs for the softmax in this ValueType"
 	@echo "[head] the class limit behaved as expected"
 
 # -----------------------------------------------------------------------------

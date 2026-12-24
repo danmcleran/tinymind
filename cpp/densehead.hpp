@@ -62,77 +62,6 @@ namespace tinymind {
                 return static_cast<ValueType>(0);
             }
         };
-
-        // exp(x) for x <= 0, the softmax's shifted logits. The fixed-point
-        // exp table spans [MIN_X_TABLE_VALUE, MAX_X_TABLE_VALUE] = [-6, 6] and
-        // clamps below, so every class more than 6 behind the largest would
-        // keep e^-6 ~ 0.0025 of the probability: the softmax never reaches
-        // a one-hot, the gradient never reaches 0, and the logits of a well
-        // separated head grow without bound until the format wraps. Below
-        // the table the true value is under 0.0025, so it is taken as 0.
-        template<typename ValueType, bool IsFloat = tinymind::is_floating_point<ValueType>::value>
-        struct HeadExp
-        {
-            static ValueType exp(const ValueType& value)
-            {
-                // A value above 0 is a difference too large for the format,
-                // which wrapped: that class is far beyond the table as well.
-                if ((value <= ValueType(MIN_X_TABLE_VALUE, 0)) || (value > HeadUnit<ValueType>::zero()))
-                {
-                    return HeadUnit<ValueType>::zero();
-                }
-
-                return ActivationExp<ValueType>::exp(value);
-            }
-        };
-
-        template<typename ValueType>
-        struct HeadExp<ValueType, true>
-        {
-            static ValueType exp(const ValueType& value)
-            {
-                return ActivationExp<ValueType>::exp(value);
-            }
-        };
-
-        // The largest number of classes whose softmax sum fits ValueType.
-        // Each exp is at most 1, so the sum is at most the number of classes:
-        // 127 in Q8.8, 32,767 in Q16.16.
-        template<typename ValueType, bool IsFloat = tinymind::is_floating_point<ValueType>::value>
-        struct HeadSoftmaxClasses
-        {
-            static constexpr unsigned ValueBits = ValueType::NumberOfFixedBits - (ValueType::IsSigned ? 1 : 0);
-            static constexpr unsigned SizeBits = 8 * sizeof(size_t);
-            static constexpr size_t maximum = (ValueBits >= SizeBits)
-                                                  ? ~static_cast<size_t>(0)
-                                                  : ((static_cast<size_t>(1) << (ValueBits % SizeBits)) - 1);
-        };
-
-        template<typename ValueType>
-        struct HeadSoftmaxClasses<ValueType, true>
-        {
-            static constexpr size_t maximum = ~static_cast<size_t>(0);
-        };
-
-        // LossPolicy::MaximumNumberOfClasses, or no limit for a policy
-        // without one.
-        template<typename LossPolicy>
-        struct HeadLossClasses
-        {
-            template<size_t Maximum>
-            struct Constant
-            {
-                static constexpr size_t value = Maximum;
-            };
-
-            template<typename Policy>
-            static Constant<Policy::MaximumNumberOfClasses> test(int);
-
-            template<typename Policy>
-            static Constant<~static_cast<size_t>(0)> test(...);
-
-            static constexpr size_t maximum = decltype(test<LossPolicy>(0))::value;
-        };
     }
 
     /**
@@ -165,37 +94,14 @@ namespace tinymind {
     template<typename ValueType>
     struct SoftmaxCrossEntropyHeadLoss
     {
-        static constexpr size_t MaximumNumberOfClasses = detail::HeadSoftmaxClasses<ValueType>::maximum;
+        static constexpr size_t MaximumNumberOfClasses = SoftmaxActivationPolicy<ValueType>::MaximumNumberOfClasses;
 
         /**
          * @param count Number of classes, at most MaximumNumberOfClasses
          */
         static void probabilities(ValueType const* const logits, ValueType* probabilities, const size_t count)
         {
-            ValueType largest = logits[0];
-            for (size_t k = 1; k < count; ++k)
-            {
-                if (logits[k] > largest)
-                {
-                    largest = logits[k];
-                }
-            }
-
-            ValueType sum = detail::HeadUnit<ValueType>::zero();
-            for (size_t k = 0; k < count; ++k)
-            {
-                probabilities[k] = detail::HeadExp<ValueType>::exp(logits[k] - largest);
-                sum += probabilities[k];
-            }
-
-            // exp(0) = 1 is in the sum, so it is never 0.
-            if (sum != detail::HeadUnit<ValueType>::zero())
-            {
-                for (size_t k = 0; k < count; ++k)
-                {
-                    probabilities[k] /= sum;
-                }
-            }
+            SoftmaxActivationPolicy<ValueType>::activationFunction(logits, probabilities, count);
         }
 
         static void outputDeltas(ValueType const* const logits, ValueType const* const targets, ValueType* deltas, const size_t count)
@@ -363,7 +269,7 @@ namespace tinymind {
          */
         void outputDeltas(ValueType const* const logits, ValueType const* const targets, ValueType* deltas) const
         {
-            static_assert(NumberOfOutputs <= detail::HeadLossClasses<LossPolicy>::maximum,
+            static_assert(NumberOfOutputs <= detail::MaximumClasses<LossPolicy>::value,
                           "DenseHead: too many outputs for this loss in this ValueType. The softmax sums one value of up to 1 per class; use a type with more fixed bits.");
             LossPolicy::outputDeltas(logits, targets, deltas, NumberOfOutputs);
         }

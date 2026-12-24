@@ -189,7 +189,7 @@ Each fixed-point activation policy in `cpp/activationFunctions.hpp` wraps the LU
 
 - **`SigmoidActivationPolicy<ValueType>`** -- direct sigmoid table lookup
 - **`TanhActivationPolicy<ValueType>`** -- direct tanh table lookup
-- **`SoftmaxActivationPolicy<ValueType>`** -- exp table lookup per neuron, then normalization by sum
+- **`SoftmaxActivationPolicy<ValueType>`** -- subtracts the largest input, exp table lookup per neuron, then normalization by sum
 - **`EluActivationPolicy<ValueType>`** -- exp table lookup for negative inputs, identity for positive
 - **`GeluActivationPolicy<ValueType>`** -- sigmoid table lookup with 1.702x input scaling
 

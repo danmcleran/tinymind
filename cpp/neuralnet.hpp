@@ -2827,6 +2827,8 @@ namespace tinymind {
         template<typename PreviousLayerType>
         void feedForward(const PreviousLayerType& previousLayer)
         {
+            static_assert(NumberOfNeurons <= detail::OutputMaximumClasses<TransferFunctionsPolicy>::value,
+                          "Too many outputs for the softmax in this ValueType: it sums one value of up to 1 per class. Use a type with more fixed bits.");
             size_t bufferIndex;
             ValueType values[NumberOfNeurons];
             ValueType results[NumberOfNeurons];

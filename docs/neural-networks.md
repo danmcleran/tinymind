@@ -160,7 +160,7 @@ ELU uses the exp lookup table for fixed-point types and `std::exp` for `float`/`
 
 - **Capped ReLU** takes the cap as a whole number, `CappedReluActivationPolicy<ValueType, 6>` for ReLU6, for fixed-point and floating-point types alike. Its derivative is 0 at and beyond the cap.
 - **GELU**'s derivative is a function of the pre-activation, not of the output (GELU is not one-to-one below zero). Feed-forward and Elman hidden layers and the feed-forward output layer keep each neuron's pre-activation when their policy is GELU and pass it to the derivative; LSTM layers reject GELU at compile time. Other policies' derivatives are taken at the output, and their layers store nothing extra.
-- **Softmax** is the output of `ClassifierOutputLayerConfiguration` and trains with cross-entropy loss: the output delta is `target - output`. GELU and Softmax use `std::exp` for `float`/`double`.
+- **Softmax** is the output of `ClassifierOutputLayerConfiguration` and trains with cross-entropy loss: the output delta is `target - output`. The largest score is subtracted before `exp`, so large scores do not overflow. In fixed point a class more than 6 behind the largest gets probability 0, and the type must be able to sum one value of up to 1 per class: at most 127 classes in Q8.8 and 32,767 in Q16.16. A network with more outputs does not compile. GELU and Softmax use `std::exp` for `float`/`double`.
 
 # Additional Network Types
 
