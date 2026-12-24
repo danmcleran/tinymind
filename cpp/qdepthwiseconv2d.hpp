@@ -172,7 +172,7 @@ namespace tinymind {
         {
             static constexpr bool value =
                 (2 * (Taps + 32) <= TINYMIND_CONV_PAD_BAND_MAX_BYTES) &&
-                ((DownRows && Padded) ? ((Taps > 1) && (Outputs > 1))
+                ((DownRows && Padded) ? (Outputs > 1)
                                       : ((Taps >= (DownRows ? 16 : 10)) && (Outputs >= 8)));
         };
 

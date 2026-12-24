@@ -154,6 +154,7 @@ BOOST_AUTO_TEST_CASE(qdepthwise_lines_match_reference)
     checkInt8<true, 50, 3, 5, 43, 0, 0>();      // unpadded, three columns, eight outputs
     checkInt8<true, 24, 2, 3, 3, 1, 1>();       // short and padded
     checkInt8<true, 17, 1, 3, 2, 1, 0>();       // two taps; 17 outputs, one past a block
+    checkInt8<true, 6, 2, 3, 1, 1, 1>();        // one tap
     checkInt8<true, 34, 1, 9, 18, 9, 8>();      // 34 outputs, two past a block of 32
     checkInt8<true, 33, 1, 2, 17, 8, 8>();      // odd taps, one past a block of 32
     checkInt8<true, 3, 2, 4, 8, 4, 4>();        // windows longer than the input
@@ -174,13 +175,12 @@ BOOST_AUTO_TEST_CASE(qdepthwise_lines_boundaries_match_reference)
     checkInt8<true, 22, 1, 3, 16, 0, 0>();
     checkInt8<true, 23, 1, 3, 16, 0, 0>();
     checkInt8<true, 5, 2, 3, 7, 1, 1>();
-    checkInt8<true, 6, 2, 3, 1, 1, 1>();
     checkInt8<false, 30, 2, 3, 9, 4, 4>();
     checkInt8<false, 16, 2, 3, 10, 0, 0>();
     checkInt8<false, 17, 2, 3, 10, 0, 0>();
 
     typedef ::tinymind::detail::DepthwiseUsesLines<43, 107, true, true> Eeg;
-    typedef ::tinymind::detail::DepthwiseUsesLines<2, 2, true, true> Shortest;
+    typedef ::tinymind::detail::DepthwiseUsesLines<1, 2, true, true> Shortest;
     typedef ::tinymind::detail::DepthwiseUsesLines<16, 8, true, false> Unpadded;
     typedef ::tinymind::detail::DepthwiseUsesLines<15, 8, true, false> UnpaddedShort;
     typedef ::tinymind::detail::DepthwiseUsesLines<16, 7, true, false> UnpaddedFew;
