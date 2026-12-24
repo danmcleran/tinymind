@@ -154,6 +154,9 @@ these exactly.
 **Autoencoder anomaly detection (int8)** — a generated int8 autoencoder trained on the digits 0 to 4 flags what it cannot copy: images beside their reconstructions, the reconstruction errors of normal digits, unseen digits and three kinds of damage, AUROC against two Gaussian detectors, and the alarm rate over a stream.
 ![Autoencoder anomaly detection]({{ site.baseurl }}/assets/plots/tflite_autoencoder_digits_int8.png)
 
+**EEGNet for motor imagery (int8)** — a generated int8 EEGNet with ELU tells apart three imagined movements and rest from 2 seconds of EEG: accuracy of each fold on 21 people it was not trained on, in float and int8 (64.4% on average for both), which classes it confuses, and the memory of the published layer order against combining the electrodes first (38,306 and 7,490 bytes). Contains information from the EEG Motor Movement/Imagery Dataset v1.0.0, which is made available under the ODC Attribution License.
+![EEGNet accuracy, confusion and memory]({{ site.baseurl }}/assets/plots/tflite_eegnet_int8.png)
+
 ## Mixture-of-Experts
 
 **int8 MoE regime routing** — a top-1 router partitions the input domain into three regimes; one of three linear experts runs per inference (color blocks = the routing map).

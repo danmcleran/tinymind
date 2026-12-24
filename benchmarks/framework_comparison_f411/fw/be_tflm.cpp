@@ -56,6 +56,14 @@
 #elif defined(MODEL_PERSON)
 #  include "person_tflite_int8.h"
 #  define MODEL_BLOB person_int8_tflite
+#elif defined(MODEL_EEG)
+#  if defined(VARIANT_SWAPPED)
+#    include "eeg_swapped_tflite_int8.h"
+#    define MODEL_BLOB eeg_swapped_int8_tflite
+#  else
+#    include "eeg_published_tflite_int8.h"
+#    define MODEL_BLOB eeg_published_int8_tflite
+#  endif
 #elif defined(DTYPE_F32)
 #  include "kws_tflite_f32.h"
 #  define MODEL_BLOB kws_f32_tflite
@@ -131,6 +139,8 @@ using Resolver = tflite::MicroMutableOpResolver<1>;
 using Resolver = tflite::MicroMutableOpResolver<5>;
 #elif defined(MODEL_MLPERF)
 using Resolver = tflite::MicroMutableOpResolver<6>;
+#elif defined(MODEL_EEG)
+using Resolver = tflite::MicroMutableOpResolver<12>;
 #else
 using Resolver = tflite::MicroMutableOpResolver<5>;
 #endif
@@ -173,6 +183,20 @@ int be_setup(void)
     resolver->AddMaxPool2D();
     resolver->AddDepthwiseConv2D();
     resolver->AddAveragePool2D();
+#elif defined(MODEL_EEG)
+    // TFLiteConverter leaves an ELU in float, as DEQUANTIZE, ELU, QUANTIZE, and
+    // writes Keras's Flatten as SHAPE, STRIDED_SLICE, PACK and RESHAPE.
+    resolver->AddConv2D();
+    resolver->AddDepthwiseConv2D();
+    resolver->AddDequantize();
+    resolver->AddElu();
+    resolver->AddShape();
+    resolver->AddStridedSlice();
+    resolver->AddPack();
+    resolver->AddQuantize();
+    resolver->AddAveragePool2D();
+    resolver->AddReshape();
+    resolver->AddSoftmax();
 #elif defined(MODEL_MLPERF)
     // Exactly the reference graph's operators, so no unused kernel is linked.
     resolver->AddConv2D();

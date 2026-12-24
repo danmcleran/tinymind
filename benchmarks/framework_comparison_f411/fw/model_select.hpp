@@ -20,8 +20,8 @@
 * SOFTWARE.
 */
 
-// Maps MODEL_MLP / MODEL_KWS / MODEL_MLPERF_KWS / MODEL_MLPERF_IC / MODEL_MLPERF_SWW / MODEL_PERSON to generic
-// names used by the backends.
+// Maps MODEL_MLP / MODEL_KWS / MODEL_MLPERF_KWS / MODEL_MLPERF_IC / MODEL_MLPERF_SWW / MODEL_PERSON /
+// MODEL_EEG to generic names used by the backends.
 #pragma once
 
 #if defined(MODEL_MLP)
@@ -86,6 +86,37 @@
 #  define TM_HASH   TM_PERSON_HASH
 #  define X_I8      person_test_x_i8
 #  define MODEL_TAG "person"
+#elif defined(MODEL_EEG)
+// examples/tflite_eegnet_int8: its 20 test trials and TFLite Micro's outputs
+// for them. -DVARIANT_SWAPPED picks the model with the electrodes combined
+// first.
+#  include "reference.hpp"
+#  define N_TEST    static_cast<int>(eegnet::kTrials)
+#  define N_IN      static_cast<int>(eegnet::kSamples * eegnet::kElectrodes)
+#  define N_OUT     static_cast<int>(eegnet::kClasses)
+#  define LABELS    eegnet::kLabel
+#  define X_I8      eegnet::kInput
+namespace eegnet
+{
+    // The harness's FNV-1a hash of a list of int8 outputs.
+    template<std::size_t N>
+    constexpr uint32_t outputHash(const int8_t (&outputs)[N])
+    {
+        uint32_t h = 0x811C9DC5u;
+        for (std::size_t i = 0; i < N; ++i)
+        {
+            h = (h ^ static_cast<uint8_t>(outputs[i])) * 0x01000193u;
+        }
+        return h;
+    }
+}
+#  if defined(VARIANT_SWAPPED)
+#    define TM_HASH   eegnet::outputHash(eegnet::kTflmSwapped)
+#    define MODEL_TAG "eeg_swapped"
+#  else
+#    define TM_HASH   eegnet::outputHash(eegnet::kTflmPublished)
+#    define MODEL_TAG "eeg"
+#  endif
 #else
-#  error "define MODEL_MLP, MODEL_KWS, MODEL_MLPERF_KWS, MODEL_MLPERF_IC, MODEL_MLPERF_SWW or MODEL_PERSON"
+#  error "define MODEL_MLP, MODEL_KWS, MODEL_MLPERF_KWS, MODEL_MLPERF_IC, MODEL_MLPERF_SWW, MODEL_PERSON or MODEL_EEG"
 #endif

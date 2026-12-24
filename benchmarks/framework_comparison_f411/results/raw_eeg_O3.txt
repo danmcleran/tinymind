@@ -1,0 +1,284 @@
+level=O3
+image=baseline
+# begin bench
+name=baseline
+setup_rc=0
+setup_cycles=21
+infer_min=14
+infer_med=14
+infer_max=17
+n_test=1
+hash=0x811C9DC5
+stack_bytes=128
+static_ram=132
+arena_used=0
+# end bench
+level=O3
+image=tm_eeg
+# begin bench
+name=tinymind_int8/eeg
+setup_rc=0
+setup_cycles=22
+infer_min=11802766
+infer_med=11802804
+infer_max=11802994
+n_test=20
+correct=11
+hash=0x08531CDA
+hash_match=1
+stack_bytes=2572
+static_ram=38444
+arena_used=34240
+# end bench
+level=O3
+image=tm_eeg_dsp
+# begin bench
+name=tinymind_int8+dsp/eeg
+setup_rc=0
+setup_cycles=21
+infer_min=8348117
+infer_med=8348152
+infer_max=8348376
+n_test=20
+correct=11
+hash=0x08531CDA
+hash_match=1
+stack_bytes=2636
+static_ram=38444
+arena_used=34240
+# end bench
+level=O3
+image=tflm_cmsis_eeg_int8
+# begin bench
+name=tflm_int8+cmsis/eeg
+setup_rc=0
+setup_cycles=235961
+infer_min=23646795
+infer_med=23690328
+infer_max=23733472
+n_test=20
+correct=11
+hash=0x08531CDA
+hash_match=1
+stack_bytes=1136
+static_ram=40836
+arena_used=40020
+# end bench
+level=O3
+image=tflm_ref_eeg_int8
+# begin bench
+name=tflm_int8+ref/eeg
+setup_rc=0
+setup_cycles=221630
+infer_min=124633594
+infer_med=124686694
+infer_max=124728804
+n_test=20
+correct=11
+hash=0x08531CDA
+hash_match=1
+stack_bytes=668
+static_ram=40580
+arena_used=39764
+# end bench
+level=O3
+image=tm_eeg_swapped
+# begin bench
+name=tinymind_int8/eeg_swapped
+setup_rc=0
+setup_cycles=21
+infer_min=1726020
+infer_med=1726049
+infer_max=1726258
+n_test=20
+correct=11
+hash=0x09D36FB1
+hash_match=1
+stack_bytes=964
+static_ram=7628
+arena_used=3424
+# end bench
+level=O3
+image=tm_eeg_swapped_dsp
+# begin bench
+name=tinymind_int8+dsp/eeg_swapped
+setup_rc=0
+setup_cycles=22
+infer_min=1626743
+infer_med=1626778
+infer_max=1627013
+n_test=20
+correct=11
+hash=0x09D36FB1
+hash_match=1
+stack_bytes=932
+static_ram=7628
+arena_used=3424
+# end bench
+level=O3
+image=tflm_cmsis_eeg_swapped_int8
+# begin bench
+name=tflm_int8+cmsis/eeg_swapped
+setup_rc=0
+setup_cycles=247265
+infer_min=2198534
+infer_med=2253851
+infer_max=2295751
+n_test=20
+correct=11
+hash=0x09D36FB1
+hash_match=1
+stack_bytes=1088
+static_ram=17812
+arena_used=16996
+# end bench
+level=O3
+image=tflm_ref_eeg_swapped_int8
+# begin bench
+name=tflm_int8+ref/eeg_swapped
+setup_rc=0
+setup_cycles=232873
+infer_min=6747531
+infer_med=6802672
+infer_max=6846175
+n_test=20
+correct=11
+hash=0x09D36FB1
+hash_match=1
+stack_bytes=668
+static_ram=17732
+arena_used=16916
+# end bench
+level=O3
+image=tm_eeg_dsp_prof
+# begin bench
+name=tinymind_int8+dsp/eeg
+setup_rc=0
+setup_cycles=18
+infer_min=8344083
+infer_med=8344115
+infer_max=8344346
+n_test=20
+correct=11
+hash=0x08531CDA
+hash_match=1
+stack_bytes=2892
+static_ram=38444
+arena_used=34240
+layer.0.conv0=7326563
+layer.1.dwconv1=821910
+layer.2.elu3=10088
+layer.3.avgpool5=12635
+layer.4.dwconv6=126936
+layer.5.conv7=32556
+layer.6.elu9=3324
+layer.7.avgpool11=5535
+layer.8.fc16=826
+layer.9.softmax17=1501
+# end bench
+level=O3
+image=tflm_cmsis_eeg_int8_prof
+# begin bench
+name=tflm_int8+cmsis/eeg
+setup_rc=0
+setup_cycles=237408
+infer_min=23648440
+infer_med=23692015
+infer_max=23735202
+n_test=20
+correct=11
+hash=0x08531CDA
+hash_match=1
+stack_bytes=1596
+static_ram=41252
+arena_used=40020
+layer.0.CONV_2D=21311541
+layer.1.DEPTHWISE_CONV_2D=1567004
+layer.2.DEQUANTIZE=202552
+layer.3.ELU=102800
+layer.4.QUANTIZE=88542
+layer.5.AVERAGE_POOL_2D=30625
+layer.6.DEPTHWISE_CONV_2D=169024
+layer.7.CONV_2D=44838
+layer.8.DEQUANTIZE=72509
+layer.9.ELU=48650
+layer.10.QUANTIZE=29490
+layer.11.AVERAGE_POOL_2D=7469
+layer.12.SHAPE=282
+layer.13.STRIDED_SLICE=1418
+layer.14.PACK=569
+layer.15.RESHAPE=443
+layer.16.FULLY_CONNECTED=1882
+layer.17.SOFTMAX=2784
+# end bench
+level=O3
+image=tm_eeg_swapped_dsp_prof
+# begin bench
+name=tinymind_int8+dsp/eeg_swapped
+setup_rc=0
+setup_cycles=21
+infer_min=1680647
+infer_med=1680691
+infer_max=1680940
+n_test=20
+correct=11
+hash=0x09D36FB1
+hash_match=1
+stack_bytes=1132
+static_ram=7628
+arena_used=3424
+layer.0.conv0=187169
+layer.1.dwconv1=1305262
+layer.2.elu3=9868
+layer.3.avgpool5=13404
+layer.4.dwconv6=135682
+layer.5.conv7=30975
+layer.6.elu9=3671
+layer.7.avgpool11=5604
+layer.8.fc16=814
+layer.9.softmax17=1492
+# end bench
+level=O3
+image=tflm_cmsis_eeg_swapped_int8_prof
+# begin bench
+name=tflm_int8+cmsis/eeg_swapped
+setup_rc=0
+setup_cycles=248700
+infer_min=2200210
+infer_med=2255571
+infer_max=2297511
+n_test=20
+correct=11
+hash=0x09D36FB1
+hash_match=1
+stack_bytes=1596
+static_ram=18228
+arena_used=16996
+layer.0.CONV_2D=237332
+layer.1.DEPTHWISE_CONV_2D=1202461
+layer.2.DEQUANTIZE=202932
+layer.3.ELU=102357
+layer.4.QUANTIZE=88517
+layer.5.AVERAGE_POOL_2D=30628
+layer.6.DEPTHWISE_CONV_2D=170005
+layer.7.CONV_2D=44842
+layer.8.DEQUANTIZE=72985
+layer.9.ELU=49706
+layer.10.QUANTIZE=29518
+layer.11.AVERAGE_POOL_2D=7469
+layer.12.SHAPE=283
+layer.13.STRIDED_SLICE=1418
+layer.14.PACK=569
+layer.15.RESHAPE=442
+layer.16.FULLY_CONNECTED=1882
+layer.17.SOFTMAX=2765
+# end bench
+size image=baseline flash=2592 ram=132
+size image=tm_eeg flash=94560 ram=38444
+size image=tm_eeg_dsp flash=94876 ram=38444
+size image=tflm_cmsis_eeg_int8 flash=212556 ram=40836
+size image=tflm_ref_eeg_int8 flash=165572 ram=40580
+size image=tm_eeg_swapped flash=98360 ram=7628
+size image=tm_eeg_swapped_dsp flash=97876 ram=7628
+size image=tflm_cmsis_eeg_swapped_int8 flash=212620 ram=17812
+size image=tflm_ref_eeg_swapped_int8 flash=165636 ram=17732
