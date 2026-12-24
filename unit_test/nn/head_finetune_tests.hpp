@@ -304,7 +304,9 @@ BOOST_AUTO_TEST_CASE(test_case_softmax_head_loss_class_limit)
     // A training step at the limit raises the right class and lowers the rest.
     static tinymind::DenseHead<Q8, 1, 127> head;
     const Q8 input[1] = {Q8(1, 0)};
-    head.trainClass(&input[0], 126, Q8(1, 0));
+    Q8 inputDeltas[1];
+    head.trainClass(&input[0], 126, Q8(1, 0), &inputDeltas[0]);
+    BOOST_TEST(inputDeltas[0].getValue() == 0);     // the weights were 0
     BOOST_TEST(head.predict(&input[0]) == 126u);
     BOOST_TEST(head.getBias(126).getValue() == 254);
     BOOST_TEST(head.getBias(0).getValue() == -2);
