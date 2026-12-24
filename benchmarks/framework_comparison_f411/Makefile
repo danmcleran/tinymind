@@ -47,6 +47,11 @@
 #   make SUITE=person LEVEL=O3 run   -> results/raw_person_<LEVEL>.txt
 # gen/person/ is derived from an Apache-2.0 TensorFlow model and is not committed.
 #
+# SUITE=eeg runs the EEGNet of examples/tflite_eegnet_int8 (motor imagery EEG), in
+# the published layer order and with the electrodes combined first, on the
+# example's 20 test trials. Its models and headers are committed there.
+#   make SUITE=eeg LEVEL=O3 run      -> results/raw_eeg_<LEVEL>.txt
+#
 # LEVEL applies to every framework at once: tinymind and emlearn translation
 # units get -O2/-O3; TFLM links libs built with its default release flags
 # (O2: kernels -O2, core -Os) or with every level forced to -O3 (O3).
@@ -116,7 +121,7 @@ else
 endif
 
 SUITE ?= default
-ifneq ($(filter $(SUITE),mlperf person),)
+ifneq ($(filter $(SUITE),mlperf person eeg),)
   ifeq ($(BOARD),l031)
     $(error SUITE=$(SUITE) runs on the F411 and the H753 only: no such model fits the L031's 32 KB of flash and 8 KB of RAM)
   endif
@@ -128,7 +133,7 @@ ifneq ($(filter $(SUITE),mlperf person),)
     RAW  = results/raw_$(BOARD)_$(SUITE)_$(LEVEL).txt
   endif
 else ifneq ($(SUITE),default)
-  $(error SUITE must be default, mlperf or person)
+  $(error SUITE must be default, mlperf, person or eeg)
 endif
 
 TOOLCHAIN ?= gcc
@@ -171,10 +176,14 @@ SIZE = arm-none-eabi-size
 COMMON = $(CPU) $(OPT) -g -ffunction-sections -fdata-sections -Wall -Wextra -Werror
 CXXFLAGS = $(COMMON) -std=c++17 -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit
 CFLAGS   = $(COMMON) -std=c99
-INC  = -Iboard -Ifw $(DATA_INC) -Igen/out -Igen/mlperf -Igen/person $(BOARD_DEFS)
+INC  = -Iboard -Ifw $(DATA_INC) -Igen/out -Igen/mlperf -Igen/person $(EEG_INC) $(BOARD_DEFS)
 LD   = -Lboard -T $(LDSCRIPT) -nostartfiles --specs=nano.specs --specs=nosys.specs -Wl,--gc-sections
 HARNESS = $(BOARD_SRC) fw/harness.cpp
 
+EEG      = $(TM)/examples/tflite_eegnet_int8
+ifeq ($(SUITE),eeg)
+  EEG_INC = -I$(EEG) -Igen/eeg
+endif
 TM_INC   = -I$(TM)/cpp -I$(TM)/cpp/include -I$(TM)/include -DTINYMIND_ENABLE_QUANTIZATION=1
 DSP      = -DTINYMIND_ENABLE_SIMD_ARM_DSP=1
 TFLM_INC = -isystem $(TFLM) -isystem $(TFLM)/tensorflow/lite/micro/tools/make/downloads/flatbuffers/include \
@@ -195,6 +204,11 @@ IMAGES = baseline \
   tm_person tm_person_dsp tm_person_all tm_person_all_dsp tm_person_rows tm_person_rows_dsp \
   tflm_cmsis_person_int8 tflm_ref_person_int8
 PROF_IMAGES = tm_person_dsp_prof tm_person_rows_dsp_prof tflm_cmsis_person_int8_prof
+else ifeq ($(SUITE),eeg)
+IMAGES = baseline \
+  tm_eeg tm_eeg_dsp tflm_cmsis_eeg_int8 tflm_ref_eeg_int8 \
+  tm_eeg_swapped tm_eeg_swapped_dsp tflm_cmsis_eeg_swapped_int8 tflm_ref_eeg_swapped_int8
+PROF_IMAGES = tm_eeg_dsp_prof tflm_cmsis_eeg_int8_prof tm_eeg_swapped_dsp_prof tflm_cmsis_eeg_swapped_int8_prof
 else ifneq ($(filter $(BOARD),f411 h753),)
 IMAGES = baseline \
   tm_mlp tm_mlp_dsp tm_kws tm_kws_dsp \
@@ -234,6 +248,10 @@ ARENA_tflm_cmsis_mlperf_sww_int8 = 16608
 ARENA_tflm_ref_mlperf_sww_int8   = 15280
 ARENA_tflm_cmsis_person_int8 = 82320
 ARENA_tflm_ref_person_int8   = 82304
+ARENA_tflm_cmsis_eeg_int8         = 40032
+ARENA_tflm_ref_eeg_int8           = 39776
+ARENA_tflm_cmsis_eeg_swapped_int8 = 17008
+ARENA_tflm_ref_eeg_swapped_int8   = 16928
 
 ifeq ($(TOOLCHAIN),clang)
   IMAGES      := $(filter tm_%,$(IMAGES))
@@ -276,6 +294,10 @@ endif
 ifeq ($(SUITE),person)
   PERSON_GEN = $(foreach f,weights.hpp model.hpp all.hpp rows.hpp tflite_int8.h data.h,gen/person/person_$(f))
   TM_HDRS += $(PERSON_GEN)
+endif
+ifeq ($(SUITE),eeg)
+  EEG_GEN = $(EEG)/reference.hpp gen/eeg/eeg_published_tflite_int8.h gen/eeg/eeg_swapped_tflite_int8.h
+  TM_HDRS += $(wildcard $(EEG)/*.hpp)
 endif
 SOURCES_OF = $(filter %.c %.cpp,$(1))
 
@@ -325,6 +347,21 @@ $(eval $(call tm_person_rule,tm_person_rows_dsp,-DVARIANT_ROWS $(DSP)))
 $(eval $(call tm_person_rule,tm_person_dsp_prof,$(DSP) -DPROFILE))
 $(eval $(call tm_person_rule,tm_person_rows_dsp_prof,-DVARIANT_ROWS $(DSP) -DPROFILE))
 
+# examples/tflite_eegnet_int8's two models; fw/be_tinymind_eeg.cpp.
+define tm_eeg_rule
+$(B)/$(1).elf: fw/be_tinymind_eeg.cpp $$(HARNESS) $$(TM_HDRS) | $$(B) $$(DATA_DEPS)
+	$$(TM_CXX) $$(CXXFLAGS) $$(INC) $$(TM_INC) -DMODEL_EEG $(2) -o $$@ $$(call SOURCES_OF,$$^) $$(LD)
+endef
+$(eval $(call tm_eeg_rule,tm_eeg,))
+$(eval $(call tm_eeg_rule,tm_eeg_dsp,$(DSP)))
+$(eval $(call tm_eeg_rule,tm_eeg_dsp_prof,$(DSP) -DPROFILE))
+$(eval $(call tm_eeg_rule,tm_eeg_swapped,-DVARIANT_SWAPPED))
+$(eval $(call tm_eeg_rule,tm_eeg_swapped_dsp,-DVARIANT_SWAPPED $(DSP)))
+$(eval $(call tm_eeg_rule,tm_eeg_swapped_dsp_prof,-DVARIANT_SWAPPED $(DSP) -DPROFILE))
+gen/eeg/eeg_%_tflite_int8.h: $(EEG)/models/eegnet_%_int8.tflite gen/flatbuffer_header.py
+	@mkdir -p $(@D)
+	python3 -I gen/flatbuffer_header.py $< eeg_$*_int8_tflite $@
+
 # The MLPerf and person headers are generated, not committed: say how to get them.
 gen/mlperf/%:
 	@echo "gen/mlperf/$* is missing: run 'make mlperf-models' first"; exit 1
@@ -356,6 +393,10 @@ $(eval $(call tflm_rule,tflm_cmsis_mlperf_ic_int8,$(TFLM_CMSIS),-DMODEL_MLPERF_I
 $(eval $(call tflm_rule,tflm_ref_mlperf_ic_int8,$(TFLM_REF),-DMODEL_MLPERF_IC,+ref,$(MLPERF_GEN)))
 $(eval $(call tflm_rule,tflm_cmsis_person_int8,$(TFLM_CMSIS),-DMODEL_PERSON,+cmsis,$(PERSON_GEN)))
 $(eval $(call tflm_rule,tflm_ref_person_int8,$(TFLM_REF),-DMODEL_PERSON,+ref,$(PERSON_GEN)))
+$(eval $(call tflm_rule,tflm_cmsis_eeg_int8,$(TFLM_CMSIS),-DMODEL_EEG,+cmsis,$(EEG_GEN)))
+$(eval $(call tflm_rule,tflm_ref_eeg_int8,$(TFLM_REF),-DMODEL_EEG,+ref,$(EEG_GEN)))
+$(eval $(call tflm_rule,tflm_cmsis_eeg_swapped_int8,$(TFLM_CMSIS),-DMODEL_EEG -DVARIANT_SWAPPED,+cmsis,$(EEG_GEN)))
+$(eval $(call tflm_rule,tflm_ref_eeg_swapped_int8,$(TFLM_REF),-DMODEL_EEG -DVARIANT_SWAPPED,+ref,$(EEG_GEN)))
 
 # $(1)=image $(2)=extra defines
 define tm_rf_rule
@@ -443,6 +484,9 @@ PROBE_ARENA = 98304
 else ifeq ($(SUITE),person)
 PROBES = tflm_cmsis_person_int8 tflm_ref_person_int8
 PROBE_ARENA = 110592
+else ifeq ($(SUITE),eeg)
+PROBES = tflm_cmsis_eeg_int8 tflm_ref_eeg_int8 tflm_cmsis_eeg_swapped_int8 tflm_ref_eeg_swapped_int8
+PROBE_ARENA = 98304
 else
 PROBES = tflm_cmsis_mlp_int8 tflm_ref_mlp_int8 tflm_cmsis_mlp_f32 tflm_cmsis_kws_int8 tflm_ref_kws_int8 tflm_cmsis_kws_f32
 PROBE_ARENA = 32768

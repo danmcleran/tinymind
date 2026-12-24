@@ -1,0 +1,30 @@
+The EEG trials in reference.hpp are extracted from the EEG Motor
+Movement/Imagery Dataset, version 1.0.0, published on PhysioNet:
+
+    https://doi.org/10.13026/C28G6P
+
+That dataset is made available under the Open Data Commons Attribution License
+v1.0, and so are the extracted trials (they are not under this project's MIT
+license):
+
+    https://opendatacommons.org/licenses/by/1-0/
+
+The trials were low-pass filtered, reduced to 38 of 64 electrodes and to 53.3
+samples per second, and rounded to int8 (see eeg_data.py and train.py).
+
+The models in models/ and the generated *_weights.hpp and *_model.hpp were
+trained on the same dataset:
+
+    Contains information from the EEG Motor Movement/Imagery Dataset v1.0.0,
+    which is made available under the ODC Attribution License.
+
+Please cite, when using the data:
+
+  Schalk, G. (2009). EEG Motor Movement/Imagery Dataset (version 1.0.0).
+  PhysioNet. RRID:SCR_007345. https://doi.org/10.13026/C28G6P
+
+  Schalk, G., McFarland, D.J., Hinterberger, T., Birbaumer, N., Wolpaw, J.R.
+  BCI2000: A General-Purpose Brain-Computer Interface (BCI) System. IEEE
+  Transactions on Biomedical Engineering 51(6):1034-1043, 2004.
+
+  and PhysioNet itself, as https://physionet.org/content/eegmmidb/1.0.0/ asks.

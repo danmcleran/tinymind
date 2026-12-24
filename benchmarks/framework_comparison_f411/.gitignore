@@ -6,3 +6,4 @@ tmp/
 local.mk
 gen/mlperf/
 gen/person/
+gen/eeg/

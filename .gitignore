@@ -64,6 +64,8 @@ examples/int8_on_device_training/output/
 examples/tflite_digits_int8/output/
 examples/tflite_mobilenet_v3_int8/output/
 examples/tflite_streaming_int8/output/
+examples/tflite_eegnet_int8/output/
+examples/tflite_eegnet_int8/test_set.bin
 examples/tflite_micro_speech_int8/output/
 examples/tflite_fomo_digits_int8/output/
 examples/tflite_autoencoder_digits_int8/output/

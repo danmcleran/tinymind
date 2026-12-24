@@ -44,21 +44,25 @@ BOARDS = {
                "out": "results/REPORT_mlperf.md"},
     "person": {"raw": "results/raw_person_{lv}.txt", "build": "build/person/{lv}", "mhz": 100,
                "out": "results/REPORT_person.md"},
+    "eeg": {"raw": "results/raw_eeg_{lv}.txt", "build": "build/eeg/{lv}", "mhz": 100, "out": "results/REPORT_eeg.md"},
     "h753": {"raw": "results/raw_h753_{lv}.txt", "build": "build/h753/{lv}", "mhz": 400,
              "out": "results/REPORT_h753.md"},
     "h753-mlperf": {"raw": "results/raw_h753_mlperf_{lv}.txt", "build": "build/h753/mlperf/{lv}", "mhz": 400,
                     "out": "results/REPORT_h753_mlperf.md"},
     "h753-person": {"raw": "results/raw_h753_person_{lv}.txt", "build": "build/h753/person/{lv}", "mhz": 400,
                     "out": "results/REPORT_h753_person.md"},
+    "h753-eeg": {"raw": "results/raw_h753_eeg_{lv}.txt", "build": "build/h753/eeg/{lv}", "mhz": 400,
+                 "out": "results/REPORT_h753_eeg.md"},
 }
 BOARD = BOARDS[sys.argv[1] if len(sys.argv) > 1 else "f411"]
 PERSON = BOARD["out"].endswith("_person.md")
-# Both suites run imported .tflite graphs, whose per-layer tables line up the same way.
-MLPERF = BOARD["out"].endswith("_mlperf.md") or PERSON
+EEG = BOARD["out"].endswith("_eeg.md")
+# These suites run imported .tflite graphs, whose per-layer tables line up the same way.
+MLPERF = BOARD["out"].endswith("_mlperf.md") or PERSON or EEG
 LEVELS = ["O2", "O3"]
 TEST_SYMS = ("mlp_test_x_i8", "mlp_test_x_f32", "mlp_test_y", "kws_test_x_i8", "kws_test_x_f32",
              "rf_test_x_i8", "rf_test_y", "mlperf_kws_test_x_i8", "mlperf_ic_test_x_i8",
-             "mlperf_sww_test_x_i8", "mlperf_sww_frames_i8", "person_test_x_i8")
+             "mlperf_sww_test_x_i8", "mlperf_sww_frames_i8", "person_test_x_i8", "eegnet::kInput", "eegnet::kLabel")
 
 
 def parse(level):
@@ -117,6 +121,9 @@ NICE.update({"tm_person": "tinymind int8, default arena plan (scalar)",
              "tflm_cmsis_person_int8": "TFLM int8 (CMSIS-NN)", "tflm_ref_person_int8": "TFLM int8 (reference)"})
 NICE.update({"tm_mlperf_sww_stream": "tinymind int8 step(), one frame (scalar)",
              "tm_mlperf_sww_stream_dsp": "tinymind int8 step(), one frame (+SMLAD)"})
+for m in ("eeg", "eeg_swapped"):
+    NICE.update({f"tm_{m}": "tinymind int8 (scalar)", f"tm_{m}_dsp": "tinymind int8 (+SMLAD)",
+                 f"tflm_cmsis_{m}_int8": "TFLM int8 (CMSIS-NN)", f"tflm_ref_{m}_int8": "TFLM int8 (reference)"})
 if BOARD["mhz"] == 32:
     # No FPU on the L031: emlearn's MLP, its only MLP path, runs in software float.
     NICE["eml_mlp"] = "emlearn float32 (only MLP path; software float)"
@@ -134,11 +141,16 @@ ORDER["mlperf_sww"] = ["tm_mlperf_sww", "tm_mlperf_sww_dsp", "tm_mlperf_sww_stre
 
 ORDER["person"] = ["tm_person", "tm_person_dsp", "tm_person_all", "tm_person_all_dsp", "tm_person_rows",
                    "tm_person_rows_dsp", "tflm_cmsis_person_int8", "tflm_ref_person_int8"]
+for m in ("eeg", "eeg_swapped"):
+    ORDER[m] = [f"tm_{m}", f"tm_{m}_dsp", f"tflm_cmsis_{m}_int8", f"tflm_ref_{m}_int8"]
 data = {lv: parse(lv) for lv in LEVELS}
 out = []
 mhz = BOARD["mhz"]
 if PERSON:
     models = [("person", "TFLite Micro person detection model (MobileNet v1, 96x96x1 -> 2), 4 random int8 inputs")]
+elif EEG:
+    models = [("eeg", "EEGNet (107 samples x 38 electrodes -> 4), published layer order, 20 test trials"),
+              ("eeg_swapped", "The same EEGNet with the electrodes combined first, 20 test trials")]
 elif MLPERF:
     models = [("mlperf_kws", "MLPerf(R) Tiny reference keyword spotting model (DS-CNN, 49x10x1 -> 12), "
                "8 random int8 inputs"),
@@ -207,7 +219,15 @@ for model, title in models:
             return L
         if img.startswith("tflm"):
             # RESHAPE is a few hundred cycles of bookkeeping; tinymind aliases the buffer.
-            return [(t, c) for t, c in L if t != "RESHAPE"]
+            L = [(t, c) for t, c in L if t not in ("RESHAPE", "SHAPE", "STRIDED_SLICE", "PACK")]
+            # An ELU is three TFLM operators and one tinymind table.
+            joined = []
+            for t, c in L:
+                if joined and joined[-1][0].startswith("DEQUANTIZE") and t in ("ELU", "QUANTIZE"):
+                    joined[-1] = (joined[-1][0] + "+" + t, joined[-1][1] + c)
+                else:
+                    joined.append((t, c))
+            return joined
         # tinymind pads SAME convolutions in a separate pass: count it with its layer.
         merged, pad = [], 0
         for t, c in L:
