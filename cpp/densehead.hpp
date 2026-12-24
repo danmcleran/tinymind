@@ -75,7 +75,9 @@ namespace tinymind {
         {
             static ValueType exp(const ValueType& value)
             {
-                if (value <= ValueType(MIN_X_TABLE_VALUE, 0))
+                // A value above 0 is a difference too large for the format,
+                // which wrapped: that class is far beyond the table as well.
+                if ((value <= ValueType(MIN_X_TABLE_VALUE, 0)) || (value > HeadUnit<ValueType>::zero()))
                 {
                     return HeadUnit<ValueType>::zero();
                 }
@@ -106,7 +108,9 @@ namespace tinymind {
      * exp, so every exp argument is <= 0 and every exp lies in (0, 1]; a
      * fixed-point format does not overflow however large the logits grow.
      * In fixed point a class more than 6 behind the largest logit, beyond
-     * the exp table, gets probability 0 (its true value is under 0.0025).
+     * the exp table, gets probability 0 (its true value is under 0.0025),
+     * and so does one so far behind that the difference does not fit the
+     * format.
      * QValue types use the exp lookup table (define TINYMIND_USE_EXP_<I>_<F>
      * and link lookupTables.cpp); float and double need TINYMIND_ENABLE_FLOAT
      * and TINYMIND_ENABLE_STD.

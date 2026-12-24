@@ -220,6 +220,51 @@ BOOST_AUTO_TEST_CASE(test_case_softmax_head_loss)
     BOOST_TEST(std::fabs(toDouble(qp[2])) < 0.001);
 }
 
+// Logits further apart than the format can express: the difference to the
+// largest wraps to a value above 0, whose exp must not be used. Found by the
+// proofs of the Rust port (tinymind-rattle).
+BOOST_AUTO_TEST_CASE(test_case_softmax_head_loss_far_apart_logits)
+{
+    using namespace head_finetune_tests;
+    typedef tinymind::QValue<8, 8, true> Q8;
+    typedef tinymind::QValue<8, 8, true, tinymind::TruncatePolicy, tinymind::MinMaxSaturatePolicy> Q8Saturating;
+
+    static const int pairs[][2] = {{50, -50}, {63, -64}, {64, -64}, {64, -65}, {70, -70}, {100, -60}, {127, -128}};
+    for (size_t i = 0; i < sizeof(pairs) / sizeof(pairs[0]); ++i)
+    {
+        const int8_t high = static_cast<int8_t>(pairs[i][0]);
+        const int8_t low = static_cast<int8_t>(pairs[i][1]);
+
+        const Q8 logits[3] = {Q8(low, 0), Q8(high, 0), Q8(0, 0)};
+        Q8 p[3];
+        tinymind::SoftmaxCrossEntropyHeadLoss<Q8>::probabilities(&logits[0], &p[0], 3);
+        BOOST_TEST(p[0].getValue() == 0);
+        BOOST_TEST(p[1].getValue() == 256);
+        BOOST_TEST(p[2].getValue() == 0);
+
+        // A training step on the right class then changes nothing.
+        const Q8 target[3] = {Q8(0, 0), Q8(1, 0), Q8(0, 0)};
+        Q8 deltas[3];
+        tinymind::SoftmaxCrossEntropyHeadLoss<Q8>::outputDeltas(&logits[0], &target[0], &deltas[0], 3);
+        for (size_t k = 0; k < 3; ++k)
+        {
+            BOOST_TEST(deltas[k].getValue() == 0);
+        }
+
+        const Q8Saturating saturating[2] = {Q8Saturating(high, 0), Q8Saturating(low, 0)};
+        Q8Saturating ps[2];
+        tinymind::SoftmaxCrossEntropyHeadLoss<Q8Saturating>::probabilities(&saturating[0], &ps[0], 2);
+        BOOST_TEST(ps[0].getValue() == 256);
+        BOOST_TEST(ps[1].getValue() == 0);
+    }
+
+    const Q16 wide[2] = {q16(20000.0), q16(-20000.0)};
+    Q16 pw[2];
+    tinymind::SoftmaxCrossEntropyHeadLoss<Q16>::probabilities(&wide[0], &pw[0], 2);
+    BOOST_TEST(pw[0].getValue() == 65536);
+    BOOST_TEST(pw[1].getValue() == 0);
+}
+
 BOOST_AUTO_TEST_CASE(test_case_dense_head_learns_clusters)
 {
     using namespace head_finetune_tests;

@@ -75,6 +75,81 @@ namespace tinymind {
             return (v < zero<T>()) ? (zero<T>() - v) : v;
         }
 
+        // |left - right|. A fixed-point format holds differences up to half
+        // its range: in Q8.8, 100 - (-100) wraps to -56, or saturates below
+        // 128. between() returns false when the difference does not fit, and
+        // `distance` is then meaningless.
+        template<typename T, bool IsFloat = tinymind::is_floating_point<T>::value>
+        struct Distance
+        {
+            static bool between(const T& left, const T& right, T& distance)
+            {
+                const T& larger = (left > right) ? left : right;
+                const T& smaller = (left > right) ? right : left;
+
+                distance = larger - smaller;
+
+                // Wrapped: below zero. Saturated: does not add up again.
+                return (distance >= zero<T>()) && ((smaller + distance) == larger);
+            }
+        };
+
+        template<typename T>
+        struct Distance<T, true>
+        {
+            static bool between(const T& left, const T& right, T& distance)
+            {
+                distance = (left > right) ? (left - right) : (right - left);
+
+                return true;
+            }
+        };
+
+        // (value - foot) / (peak - foot) for a value between the two. A side
+        // wider than half the format's range is computed on quarters, whose
+        // differences fit; they are then large enough for the bits lost not
+        // to matter.
+        template<typename T>
+        inline T slope(const T& value, const T& foot, const T& peak)
+        {
+            T run;
+
+            if (Distance<T>::between(peak, foot, run))
+            {
+                // The value is closer to the foot than the peak is, so its
+                // difference fits too.
+                return (value - foot) / (peak - foot);
+            }
+
+            return ((value / 4) - (foot / 4)) / ((peak / 4) - (foot / 4));
+        }
+
+        // value >= 8 * unit for a value >= 0, without forming a product that
+        // may not fit. A unit below zero is the magnitude of the format's
+        // minimum, which has none; 8 times it is larger than any value.
+        template<typename T>
+        inline bool atLeastEightTimes(const T& value, const T& unit)
+        {
+            T multiple = unit;
+
+            if (unit < zero<T>())
+            {
+                return false;
+            }
+
+            for (size_t doubling = 0; doubling < 3; ++doubling)
+            {
+                if ((value < multiple) || ((value - multiple) < multiple))
+                {
+                    return false;
+                }
+
+                multiple += multiple;
+            }
+
+            return true;
+        }
+
         // Compile-time Base^Exponent, used to size a full-grid rule table.
         template<size_t Base, size_t Exponent>
         struct Power
@@ -127,12 +202,12 @@ namespace tinymind {
 
             if (x < b)
             {
-                return (x - a) / (b - a);
+                return anfis_detail::slope(x, a, b);
             }
 
             if (x > b)
             {
-                return (c - x) / (c - b);
+                return anfis_detail::slope(x, c, b);
             }
 
             return anfis_detail::one<ValueType>();
@@ -176,7 +251,7 @@ namespace tinymind {
 
             if (x < b)
             {
-                return (x - a) / (b - a);
+                return anfis_detail::slope(x, a, b);
             }
 
             if (x <= c)
@@ -184,7 +259,7 @@ namespace tinymind {
                 return anfis_detail::one<ValueType>();
             }
 
-            return (d - x) / (d - c);
+            return anfis_detail::slope(x, d, c);
         }
     };
 
@@ -203,9 +278,10 @@ namespace tinymind {
      * and holds at TINYMIND_ENABLE_FLOAT=0 / TINYMIND_ENABLE_STD=0 — unlike
      * the Gaussian, which needs an exp lookup table.
      *
-     * t is clamped at 64 (mu < 1/65) and the result reported as 0, which both
-     * keeps the rule base sparse and stops t^BellExponent from overflowing a
-     * narrow Q format. a == 0 degenerates to an impulse at c.
+     * t^BellExponent is cut off at 64 (mu < 1/65) and the result reported as
+     * 0, which keeps the rule base sparse. The cut is made before each square
+     * and product is formed, so none overflows a Q format that holds 64.
+     * a == 0 degenerates to an impulse at c.
      *
      * @tparam BellExponent  b in the formula above; the effective slope
      *                       exponent is 2 * BellExponent. Must be >= 1.
@@ -230,7 +306,26 @@ namespace tinymind {
                 return (x == c) ? oneValue : zeroValue;
             }
 
-            const ValueType ratio = (x - c) / a;
+            ValueType numerator = x - c;
+            ValueType denominator = a;
+            ValueType distance;
+
+            if (!anfis_detail::Distance<ValueType>::between(x, c, distance))
+            {
+                // More than half the format's range apart: on quarters.
+                numerator = (x / 4) - (c / 4);
+                denominator = a / 4;
+                distance = anfis_detail::absoluteValue(numerator);
+            }
+
+            // |x - c| >= 8 |a|, so t >= 64. This also covers a quotient that
+            // the format cannot hold.
+            if (anfis_detail::atLeastEightTimes(distance, anfis_detail::absoluteValue(denominator)))
+            {
+                return zeroValue;
+            }
+
+            const ValueType ratio = numerator / denominator;
             const ValueType t = ratio * ratio;
 
             if (t >= limit)
@@ -242,6 +337,12 @@ namespace tinymind {
 
             for (size_t power = 1; power < BellExponent; ++power)
             {
+                // The product would pass the limit, and may not fit.
+                if ((t > oneValue) && (accumulator > (limit / t)))
+                {
+                    return zeroValue;
+                }
+
                 accumulator = accumulator * t;
 
                 if (accumulator >= limit)
@@ -305,9 +406,11 @@ namespace tinymind {
             const ValueType sigma = parameters[1];
             const ValueType inverseSigma = parameters[2];
 
-            const ValueType deviation = anfis_detail::absoluteValue(x - c);
+            ValueType deviation;
 
-            if (deviation >= (four * sigma))
+            // A distance that does not fit the format is beyond 4 * sigma,
+            // which does.
+            if (!anfis_detail::Distance<ValueType>::between(x, c, deviation) || (deviation >= (four * sigma)))
             {
                 return anfis_detail::zero<ValueType>();
             }

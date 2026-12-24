@@ -119,10 +119,16 @@ matching `TINYMIND_USE_EXP_<F>_<Fr>` build macro. Float and double
 specializations sit behind `FLOAT && STD`.
 
 Overflow in a narrow Q format is headed off **structurally** rather than by
-saturation: the bell clamps once `t >= 64`, and the Gaussian tests
-`|x - c| >= 4*sigma` *before* the multiply — which is why `sigma` is carried
-alongside its own reciprocal. Both types apply the identical 4-sigma cut, so
-a model behaves the same in float and in fixed point.
+saturation: the bell is 0 once `t^b >= 64`, a cut it makes before forming each
+square and product, and the Gaussian tests `|x - c| >= 4*sigma` *before* the
+multiply — which is why `sigma` is carried alongside its own reciprocal. Both
+types apply the identical 4-sigma cut, so a model behaves the same in float
+and in fixed point.
+
+The inputs and parameters can lie anywhere in the format, even further apart
+than it can express: 100 and -100 in Q8.8, whose largest value is just under
+128. The Gaussian is then 0, and the other three work on quarters of the
+values.
 
 ## Reading the rules back
 

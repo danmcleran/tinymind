@@ -5424,6 +5424,110 @@ BOOST_AUTO_TEST_CASE(test_case_anfis_gaussian_membership_function_fixed_point)
     BOOST_TEST(far.getValue() == 0);
 }
 
+// Differences too large for the format (100 - (-100) in Q8.8). Each membership
+// function is compared with its double form on a grid of whole numbers over
+// the whole format, under wrap-around and under saturation.
+template<typename QType>
+static void checkMembershipFunctionsFarApart()
+{
+    typedef typename QType::FixedPartFieldType FixedType;
+
+    static const int values[] = {-128, -127, -100, -64, -63, -17, -8, -1, 0, 1, 7, 16, 40, 63, 64, 65, 100, 126, 127};
+    static const int widths[] = {-128, -40, -3, 1, 2, 5, 16, 31, 40, 100, 127};
+    const size_t numberOfValues = sizeof(values) / sizeof(values[0]);
+    const size_t numberOfWidths = sizeof(widths) / sizeof(widths[0]);
+    // Q8.8's own error: the bell squares a truncated ratio.
+    const double tolerance = 0.02;
+    double worst = 0.0;
+
+    struct Raw
+    {
+        static double toDouble(const QType& value)
+        {
+            return static_cast<double>(value.getValue()) / 256.0;
+        }
+
+        static double worse(const double error, const double than)
+        {
+            return (fabs(error) > than) ? fabs(error) : than;
+        }
+    };
+
+    for (size_t ix = 0; ix < numberOfValues; ++ix)
+    {
+        const QType x(static_cast<FixedType>(values[ix]), 0);
+        const double xd = values[ix];
+
+        for (size_t ic = 0; ic < numberOfValues; ++ic)
+        {
+            const double cd = values[ic];
+
+            for (size_t iw = 0; iw < numberOfWidths; ++iw)
+            {
+                const double bellDouble[2] = {static_cast<double>(widths[iw]), cd};
+                const QType bell[2] = {QType(static_cast<FixedType>(widths[iw]), 0), QType(static_cast<FixedType>(values[ic]), 0)};
+
+                worst = Raw::worse(Raw::toDouble(tinymind::GeneralizedBellMembershipFunction<QType, 1>::evaluate(bell, x)) -
+                                   tinymind::GeneralizedBellMembershipFunction<double, 1>::evaluate(bellDouble, xd), worst);
+                worst = Raw::worse(Raw::toDouble(tinymind::GeneralizedBellMembershipFunction<QType, 3>::evaluate(bell, x)) -
+                                   tinymind::GeneralizedBellMembershipFunction<double, 3>::evaluate(bellDouble, xd), worst);
+            }
+
+            // sigma = 2, so everything 8 or more from the center is 0.
+            const QType gaussian[3] = {QType(static_cast<FixedType>(values[ic]), 0), QType(2, 0), QType(0, 128)};
+            const double gaussianDouble[3] = {cd, 2.0, 0.5};
+
+            worst = Raw::worse(Raw::toDouble(tinymind::GaussianMembershipFunction<QType>::evaluate(gaussian, x)) -
+                               tinymind::GaussianMembershipFunction<double>::evaluate(gaussianDouble, xd), worst);
+
+            for (size_t ia = 0; ia <= ic; ++ia)
+            {
+                for (size_t ie = ic; ie < numberOfValues; ++ie)
+                {
+                    const QType triangle[3] = {QType(static_cast<FixedType>(values[ia]), 0), QType(static_cast<FixedType>(values[ic]), 0), QType(static_cast<FixedType>(values[ie]), 0)};
+                    const double triangleDouble[3] = {static_cast<double>(values[ia]), cd, static_cast<double>(values[ie])};
+                    const QType trapezoid[4] = {triangle[0], triangle[1], triangle[1], triangle[2]};
+
+                    const double expected = tinymind::TriangularMembershipFunction<double>::evaluate(triangleDouble, xd);
+
+                    worst = Raw::worse(Raw::toDouble(tinymind::TriangularMembershipFunction<QType>::evaluate(triangle, x)) - expected, worst);
+                    worst = Raw::worse(Raw::toDouble(tinymind::TrapezoidalMembershipFunction<QType>::evaluate(trapezoid, x)) - expected, worst);
+                }
+            }
+        }
+    }
+
+    BOOST_TEST(worst < tolerance);
+}
+
+BOOST_AUTO_TEST_CASE(test_case_anfis_membership_functions_far_apart)
+{
+    checkMembershipFunctionsFarApart<tinymind::QValue<8, 8, true> >();
+    checkMembershipFunctionsFarApart<tinymind::QValue<8, 8, true, tinymind::TruncatePolicy, tinymind::MinMaxSaturatePolicy> >();
+
+    // One case per function, with the value it had when the difference wrapped.
+    typedef tinymind::QValue<8, 8, true> ValueType;
+
+    const ValueType gaussian[3] = {ValueType(64, 0), ValueType(2, 0), ValueType(0, 128)};
+    BOOST_TEST(tinymind::GaussianMembershipFunction<ValueType>::evaluate(gaussian, ValueType(-64, 0)).getValue() == 0); // 1.0
+
+    // Only 16 apart, but the square of the ratio, 256, is 0 in Q8.8.
+    const ValueType bell[2] = {ValueType(1, 0), ValueType(0, 0)};
+    BOOST_TEST((tinymind::GeneralizedBellMembershipFunction<ValueType, 1>::evaluate(bell, ValueType(16, 0)).getValue()) == 0); // 1.0
+
+    // Halfway up a side that is 200 wide: 0.5.
+    const ValueType triangle[3] = {ValueType(-100, 0), ValueType(100, 0), ValueType(120, 0)};
+    BOOST_TEST(tinymind::TriangularMembershipFunction<ValueType>::evaluate(triangle, ValueType(0, 0)).getValue() == 128); // -1.785
+
+    // The same in the recommended deployment type, on both sides of the peak.
+    typedef tinymind::QValue<16, 16, true, tinymind::RoundUpPolicy> WideType;
+
+    const WideType rising[3] = {WideType(-20000, 0), WideType(20000, 0), WideType(21000, 0)};
+    const WideType falling[4] = {WideType(-21000, 0), WideType(-20500, 0), WideType(-20000, 0), WideType(20000, 0)};
+    BOOST_TEST(tinymind::TriangularMembershipFunction<WideType>::evaluate(rising, WideType(10000, 0)).getValue() == 49152);   // 0.75
+    BOOST_TEST(tinymind::TrapezoidalMembershipFunction<WideType>::evaluate(falling, WideType(10000, 0)).getValue() == 16384); // 0.25
+}
+
 // ============================================================
 // ANFIS rule table tests
 // ============================================================
