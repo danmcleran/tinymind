@@ -7,7 +7,7 @@ layout: default
 
 # EEGNet for Motor Imagery (int8)
 
-EEGNet, a small convolutional network for EEG signals, reads 2 seconds of brain activity from 38 electrodes and says whether the person imagined moving the left fist, the right fist or both feet, or was resting. It is trained in Keras on recordings of 105 people, converted to int8 by `TFLiteConverter`, and run by C++ that `apps/import_tflite` generated. Every output equals the one TensorFlow Lite for Microcontrollers (TFLM) computes.
+EEGNet, a small convolutional network for EEG signals, reads 2 seconds of brain activity from 38 electrodes and says whether the person imagined moving the left fist, the right fist or both feet, or was resting. It is trained in Keras on recordings of 84 people, tested on 21 others, converted to int8 by `TFLiteConverter`, and run by C++ that `apps/import_tflite` generated. Every output equals the one TensorFlow Lite for Microcontrollers (TFLM) computes.
 
 ## How it works
 

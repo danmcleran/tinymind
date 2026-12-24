@@ -3,8 +3,9 @@
 EEGNet, a small convolutional network for EEG signals, reads 2 seconds of
 brain activity from 38 electrodes and says which of four things the person was
 doing: imagining moving the left fist, the right fist or both feet, or resting.
-It is trained in Keras on recordings of 105 people, converted to int8 by
-`TFLiteConverter`, and run by C++ that `apps/import_tflite` generated.
+It is trained in Keras on recordings of 84 people, tested on 21 others,
+converted to int8 by `TFLiteConverter`, and run by C++ that
+`apps/import_tflite` generated.
 
 It shows two things:
 
