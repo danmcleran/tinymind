@@ -37,6 +37,8 @@ namespace qbanded_test
     typedef ::tinymind::QDepthwiseConv2D<int8_t, int8_t, int32_t, int8_t, 12, 10, 8, 3, 3, 2, 2, 0, 1, 0, 1> StridedDw;
     typedef ::tinymind::QDepthwiseConv2D<int8_t, int8_t, int32_t, int8_t, 11, 7, 4, 5, 5, 1, 1, 2, 2, 2, 2> WideDw;
     typedef ::tinymind::QDepthwiseConv2D<int8_t, int8_t, int32_t, int8_t, 9, 6, 8, 3, 3> ValidDw;
+    // A filter along time, whose bands run through the line path.
+    typedef ::tinymind::QDepthwiseConv2D<int8_t, int8_t, int32_t, int8_t, 60, 1, 6, 17, 1, 1, 1, 8, 8, 0, 0> TimeDw;
     // Pointwise, per channel and per tensor, narrowing and widening.
     typedef ::tinymind::QPointwiseConv2DPerChannel<int8_t, int8_t, int32_t, int8_t, 25, 5, 16, 16> KwsPw;
     typedef ::tinymind::QPointwiseConv2DPerChannel<int8_t, int8_t, int32_t, int8_t, 7, 6, 8, 24> WidePw;
@@ -156,6 +158,8 @@ BOOST_AUTO_TEST_CASE(test_qbanded_matches_its_layer)
     check<WideDw, 1>(47u);
     check<WideDw, 3>(48u);
     check<WideDw, 10>(49u);
+    check<TimeDw, 1>(71u);
+    check<TimeDw, 9>(72u);
     check<ValidDw, 1>(50u);
     check<ValidDw, 4>(51u);
     check<KwsPw, 1>(52u);

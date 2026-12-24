@@ -117,6 +117,8 @@ All layers are templated on `<InputType, WeightType, AccumType, OutputType>` (pl
 
 Per-channel scales for `QDepthwiseConv2D` are mandatory in TFLite for accuracy reasons (the absolute weight magnitudes vary wildly across depthwise channels). The depthwise layer carries a `Requantizer` array of length `NumChannels`; everything else uses a single per-tensor `Requantizer`.
 
+A depthwise layer with a one-dimensional kernel at stride 1, such as a filter along time over a sensor signal, has a kernel of its own: it lines the samples of a channel up in memory and sums four neighbouring windows at once. On a Cortex-M4 at 100 MHz the 43-sample filter of [`tflite_eegnet_int8`]({{ site.baseurl }}/examples/tflite_eegnet_int8) takes 1.8 ms, where TFLite Micro with CMSIS-NN takes 12.0 ms ([Benchmarks]({{ site.baseurl }}/benchmarks#eegnet-motor-imagery-eeg)).
+
 ### Per-channel siblings and composition ops
 
 | Header | Layer | Notes |

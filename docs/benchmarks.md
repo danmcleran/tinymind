@@ -188,15 +188,15 @@ Reproduce with `make person-models`, then `make SUITE=person LEVEL=O3 run`; full
 
 | Framework | Published order: cycles | ms | RAM | Electrodes first: cycles | ms | RAM |
 |---|---:|---:|---:|---:|---:|---:|
-| tinymind +SMLAD | **8,348,152** | **83.5** | 40,856 | **1,626,778** | **16.3** | **8,300** |
-| tinymind scalar | 11,802,804 | 118.0 | 40,756 | 1,726,049 | 17.3 | 8,332 |
+| tinymind +SMLAD | **8,281,624** | **82.8** | 40,872 | **465,345** | **4.7** | **8,364** |
+| tinymind scalar | 11,717,875 | 117.2 | 40,812 | 712,455 | 7.1 | 8,368 |
 | TFLM CMSIS-NN | 23,690,328 | 236.9 | 41,856 | 2,253,851 | 22.5 | 18,640 |
 | TFLM reference | 124,686,694 | 1,246.9 | 41,048 | 6,802,672 | 68.0 | 18,200 |
 
-- **Electrodes first is 5.1 times faster in tinymind and needs a fifth of the RAM.** TFLM gains as much from it: 10.5 times faster, in less than half the RAM. It is a change to the model, not to a framework.
-- **With the electrodes first, tinymind takes 27.8% fewer cycles than TFLM with CMSIS-NN** (22.3% at `-O2`), and most of the difference is ELU. `TFLiteConverter` leaves ELU in float, so TFLM spends 546,015 cycles on dequantize, ELU and quantize steps where tinymind's two tables take 13,539. Everything else together takes about 5.5% fewer cycles.
-- **TFLM is faster on the largest layer.** The 43-sample depthwise filter along time is 80% of tinymind's time: 1,305,262 cycles against CMSIS-NN's 1,202,461.
-- **In the published order tinymind takes 64.8% fewer cycles**, nearly all of it in the first layer, which has one input channel: 7,326,563 cycles against 21,311,541.
+- **Electrodes first is 17.8 times faster in tinymind and needs a fifth of the RAM.** TFLM gains from it too: 10.5 times faster, in less than half the RAM. It is a change to the model, not to a framework.
+- **With the electrodes first, tinymind takes 79.4% fewer cycles than TFLM with CMSIS-NN** (78.0% at `-O2`). The largest part of the difference is the 43-sample depthwise filter along time: 184,849 cycles against 1,202,461. tinymind lines the samples of a channel up in memory and sums four neighbouring windows at once; before it did, this layer took 1,305,262 cycles and the model 1,626,778.
+- **ELU is the next largest.** `TFLiteConverter` leaves ELU in float, so TFLM spends 546,015 cycles on dequantize, ELU and quantize steps where tinymind's two tables take 12,282.
+- **In the published order tinymind takes 65.0% fewer cycles**, nearly all of it in the first layer, which has one input channel: 7,355,540 cycles against 21,311,541.
 
 Reproduce with `make SUITE=eeg LEVEL=O3 run`; full tables, `-O2` and per layer, are in [`results/REPORT_eeg.md`](https://github.com/danmcleran/tinymind/blob/master/benchmarks/framework_comparison_f411/results/REPORT_eeg.md).
 
