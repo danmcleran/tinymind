@@ -85,6 +85,14 @@ namespace tinymind { namespace simd { namespace arm_dsp {
         return v;
     }
 
+    // One 32-bit load of two int16 values, the first in the low halfword.
+    inline int16x2_t load2(const int16_t* p)
+    {
+        int16x2_t v;
+        __builtin_memcpy(&v, p, sizeof(v));
+        return v;
+    }
+
     // SXTB16 of the word rotated right by 8, i.e. bytes 1 and 3. The
     // instruction takes the rotate as a free operand. Clang folds a plain
     // rotate expression into it; GCC 13 does not (and its arm_acle.h has
@@ -598,6 +606,70 @@ namespace tinymind { namespace simd { namespace arm_dsp {
         acc[1] = a1;
         acc[2] = a2;
         acc[3] = a3;
+    }
+
+    /**
+     * A one-dimensional filter over int16 samples, four outputs at a time:
+     * sums[j] = start + sum_k w[k] * x[j + k] for j in [0, 4 * blocks), with
+     * taps even.
+     *
+     * The pair of samples a window needs at taps (k, k+1) is the pair the
+     * window two to its left needs at (k+2, k+3), so each tap pair loads two
+     * new sample pairs and one weight pair for its four SMLADs: 16
+     * multiply-accumulates cost 6 loads and 8 SMLADs, with nothing to widen.
+     * Out of line for the same reason as int8ConvRows2x2WithZeroPoint. The
+     * same products, summed modulo 2^32 like the scalar loop's.
+     */
+    __attribute__((noinline)) inline void int16FilterSums(const int16_t* x, const int16_t* w, std::size_t taps,
+                                                          std::size_t blocks, int32_t start, int32_t* sums)
+    {
+        for (; blocks != 0; --blocks)
+        {
+            const int16_t* xp = x + 2;
+            const int16_t* wp = w;
+            int32_t a0 = start;
+            int32_t a1 = start;
+            int32_t a2 = start;
+            int32_t a3 = start;
+            int16x2_t x0 = load2(x);
+            int16x2_t x1 = load2(x + 1);
+#if !defined(__OPTIMIZE_SIZE__)
+#pragma GCC unroll 1
+#endif
+            for (std::size_t quads = taps >> 2; quads != 0; --quads)
+            {
+                int16x2_t wv = load2(wp);
+                const int16x2_t x2 = load2(xp);
+                const int16x2_t x3 = load2(xp + 1);
+                a0 = __smlad(wv, x0, a0);
+                a1 = __smlad(wv, x1, a1);
+                a2 = __smlad(wv, x2, a2);
+                a3 = __smlad(wv, x3, a3);
+                wv = load2(wp + 2);
+                x0 = load2(xp + 2);
+                x1 = load2(xp + 3);
+                a0 = __smlad(wv, x2, a0);
+                a1 = __smlad(wv, x3, a1);
+                a2 = __smlad(wv, x0, a2);
+                a3 = __smlad(wv, x1, a3);
+                xp += 4;
+                wp += 4;
+            }
+            if ((taps & 2u) != 0)
+            {
+                const int16x2_t wv = load2(wp);
+                a0 = __smlad(wv, x0, a0);
+                a1 = __smlad(wv, x1, a1);
+                a2 = __smlad(wv, load2(xp), a2);
+                a3 = __smlad(wv, load2(xp + 1), a3);
+            }
+            sums[0] = a0;
+            sums[1] = a1;
+            sums[2] = a2;
+            sums[3] = a3;
+            sums += 4;
+            x += 4;
+        }
     }
 
 } } } // namespace tinymind::simd::arm_dsp

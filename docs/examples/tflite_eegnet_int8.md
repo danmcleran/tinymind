@@ -24,7 +24,7 @@ Mean over five folds, each tested on 21 people the network was not trained on (g
 | accuracy | 64.4% | 63.9% | 64.4% |
 | input + scratch arena | | 38,306 B | 7,490 B |
 | weights | | 1,720 B | 2,064 B |
-| time on a Cortex-M4 at 100 MHz | | 83.5 ms | 16.3 ms |
+| time on a Cortex-M4 at 100 MHz | | 82.8 ms | 4.7 ms |
 | TFLM with CMSIS-NN on the same board | | 236.9 ms | 22.5 ms |
 
 - **Accuracy:** Wang et al. (2020) report 64.76% for the network of the same size. Single folds range from 59% to 68%: people differ far more than the forms of the network do.

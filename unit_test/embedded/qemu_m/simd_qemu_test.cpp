@@ -768,6 +768,69 @@ namespace {
         testDepthwiseOneOutputShape<2, 2, 7>(90);
     }
 
+    // One-dimensional depthwise kernels (QDepthwiseConv2D's line path)
+    // against a direct evaluation: down the rows with KW == 1, along them
+    // with KH == 1.
+    template<std::size_t H, std::size_t W, std::size_t C, std::size_t KH, std::size_t KW, std::size_t PH,
+             std::size_t PW>
+    void testDepthwiseLinesShape(int8_t zp)
+    {
+        typedef tinymind::QDepthwiseConv2D<int8_t, int8_t, int32_t, int8_t, H, W, C, KH, KW, 1, 1,
+                                           PH, PH, PW, PW> Layer;
+        static int8_t input[H * W * C];
+        static int8_t weights[C * KH * KW];
+        static int32_t biases[C];
+        static tinymind::Requantizer<int32_t, int8_t> rqs[C];
+        static int8_t output[Layer::OutputSize];
+
+        for (int8_t& v : input) { v = nextByte(); }
+        for (int8_t& v : weights) { v = nextByte(); }
+        for (std::size_t c = 0; c < C; ++c)
+        {
+            biases[c] = static_cast<int32_t>(c) * 313 - 900;
+        }
+        makeRequantizers<C>(rqs);
+
+        const Layer layer = {weights, biases, zp, rqs};
+        layer.forward(input, output);
+        for (std::size_t i = 0; i < Layer::OutputSize; ++i)
+        {
+            const std::size_t c = i % C;
+            const std::size_t ow = (i / C) % Layer::OutputWidth;
+            const std::size_t oh = (i / C) / Layer::OutputWidth;
+            int32_t acc = biases[c];
+            for (std::size_t k = 0; k < KH * KW; ++k)
+            {
+                const std::size_t row = oh + k / KW;
+                const std::size_t col = ow + k % KW;
+                if ((row >= PH) && (row < PH + H) && (col >= PW) && (col < PW + W))
+                {
+                    acc += static_cast<int32_t>(weights[c * KH * KW + k]) *
+                           (static_cast<int32_t>(input[((row - PH) * W + (col - PW)) * C + c]) -
+                            static_cast<int32_t>(zp));
+                }
+            }
+            const int32_t want = rqs[c].apply(acc);
+            ++g_cases;
+            if (output[i] != want)
+            {
+                fail("depthwise lines kh*kw,i", static_cast<uint32_t>(KH * KW), static_cast<uint32_t>(i),
+                     output[i], want);
+            }
+        }
+    }
+
+    void testDepthwiseLines()
+    {
+        testDepthwiseLinesShape<60, 1, 5, 43, 1, 21, 0>(-3);
+        testDepthwiseLinesShape<35, 2, 4, 16, 1, 7, 0>(-128);
+        testDepthwiseLinesShape<21, 1, 6, 3, 1, 1, 0>(127);
+        testDepthwiseLinesShape<20, 1, 3, 5, 1, 2, 0>(0);
+        testDepthwiseLinesShape<4, 1, 3, 6, 1, 4, 0>(9);
+        testDepthwiseLinesShape<41, 1, 3, 18, 1, 0, 0>(-77);
+        testDepthwiseLinesShape<2, 45, 3, 1, 11, 0, 5>(31);
+    }
+
 #if TINYMIND_ENABLE_SIMD_HELIUM_MVE_F
     uint32_t floatBits(float f)
     {
@@ -1463,6 +1526,7 @@ extern "C" int run_tests()
     testDense();
     testDenseShapes();
     testDepthwiseOneOutput();
+    testDepthwiseLines();
 #if defined(TINYMIND_SIMD_INT8_DOT_ROWS4)
     testDotRows4();
 #endif

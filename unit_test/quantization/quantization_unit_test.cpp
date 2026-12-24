@@ -9505,6 +9505,7 @@ BOOST_AUTO_TEST_CASE(qstatic_gbdt_policies_match_qgbdt)
 #include "qtta_tests.hpp"
 #include "qoverlap_tests.hpp"
 #include "qbanded_tests.hpp"
+#include "qdepthwise_line_tests.hpp"
 #include "qrowband_tests.hpp"
 #include "quncertainty_tests.hpp"
 #include "qmicrofrontend_tests.hpp"

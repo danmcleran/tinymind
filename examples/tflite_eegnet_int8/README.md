@@ -48,7 +48,7 @@ the best one's.
 | input (one trial) | 4,066 B | 4,066 B |
 | scratch arena | 34,240 B | 3,424 B |
 | weights | 1,720 B | 2,064 B |
-| time on a Cortex-M4 at 100 MHz (NUCLEO-F411RE, `-O3`, SMLAD) | 83.5 ms | 16.3 ms |
+| time on a Cortex-M4 at 100 MHz (NUCLEO-F411RE, `-O3`, SMLAD) | 82.8 ms | 4.7 ms |
 | TFLM with CMSIS-NN on the same board | 236.9 ms | 22.5 ms |
 
 All 14,112 outputs over fold 4's 1,764 test trials (`make test-set`) equal

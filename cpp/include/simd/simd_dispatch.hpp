@@ -647,6 +647,120 @@ namespace tinymind { namespace simd {
 #endif
 
     /**
+     * TINYMIND_FILTER_SUMS_PLAIN is defined where the compiler can turn a
+     * plain int16 dot product into vector instructions; filterSums then uses
+     * one, and filterSumsScalar4 otherwise. On x86-64 a 43-tap filter took
+     * about half the time through the plain loop, on the Cortex-M0+, M4 and
+     * M7 it took about twice as long.
+     */
+#if defined(__SSE2__) || defined(_M_X64) || defined(__ARM_NEON) || defined(__ARM_FEATURE_MVE) || \
+    defined(__riscv_vector)
+#define TINYMIND_FILTER_SUMS_PLAIN 1
+#endif
+
+    /**
+     * filterSums (below) for a core with no vector unit. Neighbouring windows
+     * share all but one of their samples, so four of them are summed
+     * together: each tap loads one weight and one new sample for its four
+     * products, and the samples move along x0..x3 by name, not by copying.
+     */
+    inline void filterSumsScalar4(const int16_t* x, const int16_t* w, std::size_t taps, std::size_t blocks,
+                                  int32_t start, int32_t* sums)
+    {
+        for (; blocks != 0; --blocks)
+        {
+            const int16_t* xp = x + 3;
+            const int16_t* wp = w;
+            int32_t a0 = start;
+            int32_t a1 = start;
+            int32_t a2 = start;
+            int32_t a3 = start;
+            int32_t x0 = x[0];
+            int32_t x1 = x[1];
+            int32_t x2 = x[2];
+#if !defined(__OPTIMIZE_SIZE__)
+#pragma GCC unroll 1
+#endif
+            for (std::size_t quads = taps >> 2; quads != 0; --quads)
+            {
+                int32_t wv = wp[0];
+                const int32_t x3 = xp[0];
+                a0 += wv * x0;
+                a1 += wv * x1;
+                a2 += wv * x2;
+                a3 += wv * x3;
+                wv = wp[1];
+                x0 = xp[1];
+                a0 += wv * x1;
+                a1 += wv * x2;
+                a2 += wv * x3;
+                a3 += wv * x0;
+                wv = wp[2];
+                x1 = xp[2];
+                a0 += wv * x2;
+                a1 += wv * x3;
+                a2 += wv * x0;
+                a3 += wv * x1;
+                wv = wp[3];
+                x2 = xp[3];
+                a0 += wv * x3;
+                a1 += wv * x0;
+                a2 += wv * x1;
+                a3 += wv * x2;
+                xp += 4;
+                wp += 4;
+            }
+            if ((taps & 2u) != 0)
+            {
+                int32_t wv = wp[0];
+                const int32_t x3 = xp[0];
+                a0 += wv * x0;
+                a1 += wv * x1;
+                a2 += wv * x2;
+                a3 += wv * x3;
+                wv = wp[1];
+                a0 += wv * x1;
+                a1 += wv * x2;
+                a2 += wv * x3;
+                a3 += wv * static_cast<int32_t>(xp[1]);
+            }
+            sums[0] = a0;
+            sums[1] = a1;
+            sums[2] = a2;
+            sums[3] = a3;
+            sums += 4;
+            x += 4;
+        }
+    }
+
+    /**
+     * A one-dimensional filter over int16 samples:
+     * sums[j] = start + sum_k w[k] * x[j + k] for j in [0, 4 * blocks), for
+     * an even number of taps. The caller keeps the sums inside int32.
+     * QDepthwiseConv2D's line path fills x and w.
+     */
+    inline void filterSums(const int16_t* x, const int16_t* w, std::size_t taps, std::size_t blocks,
+                           int32_t start, int32_t* sums)
+    {
+#if TINYMIND_ENABLE_SIMD_ARM_DSP && !TINYMIND_ENABLE_SIMD_HELIUM_MVE_I && \
+    !TINYMIND_ENABLE_SIMD_NEON && !TINYMIND_ENABLE_SIMD_NEON_DOTPROD && !TINYMIND_ENABLE_SIMD_SVE
+        arm_dsp::int16FilterSums(x, w, taps, blocks, start, sums);
+#elif defined(TINYMIND_FILTER_SUMS_PLAIN)
+        for (std::size_t j = 0; j < 4 * blocks; ++j)
+        {
+            int32_t sum = start;
+            for (std::size_t k = 0; k < taps; ++k)
+            {
+                sum += static_cast<int32_t>(w[k]) * static_cast<int32_t>(x[j + k]);
+            }
+            sums[j] = sum;
+        }
+#else
+        filterSumsScalar4(x, w, taps, blocks, start, sums);
+#endif
+    }
+
+    /**
      * Compile-time advertising of which backend the dispatch resolved
      * to. Useful for benchmark reports and the perf_matrix example.
      */
