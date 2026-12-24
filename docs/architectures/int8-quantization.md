@@ -502,6 +502,8 @@ int8_t y = tinymind::qApplyLUT(x, sigmoidLUT);
 
 GELU uses the same table form: `buildQGeluLUT(input_scale, input_zp, output_scale, output_zp, approximate, lut)` builds the table TensorFlow Lite's int8 GELU kernel builds, exact (erf) or with the tanh approximation, entry for entry. Both importers emit it for a GELU layer (TFLite's `GELU`, ONNX's opset-20 `Gelu`). The output range is about [-0.17, max input], so its grid comes from calibration.
 
+ELU, `x` above zero and `alpha * (exp(x) - 1)` below, is a table too: `buildQEluLUT(input_scale, input_zp, output_scale, output_zp, alpha, lut)`. Neither TFLiteConverter nor ONNX Runtime quantizes ELU. Both leave it in float between a dequantize and a quantize step, which calls `exp` for every negative value at run time; the importers replace the three steps with one 256-byte table that gives the same int8 result for every input. Networks for EEG signals such as EEGNet use ELU. The output range is [-alpha, max input], so its grid comes from calibration as well.
+
 The LUTs themselves are pure data — drop them into flash on the MCU and the inference binary needs neither `<cmath>` nor float math.
 
 ## Calibration
@@ -561,7 +563,7 @@ Typical workflow:
 3. Call `computeAffineParamsAsymmetric` per activation tensor; `computeAffineParamsSymmetric` per weight tensor (`computePerChannelSymmetricScales` for depthwise).
 4. `quantizeBuffer` weights to int8; quantize biases as `int32` at `bias_scale = input_scale * weight_scale`.
 5. `buildRequantizer` for each layer; emit the resulting `(multiplier, shift, zero_point)` triple as a constant.
-6. (For sigmoid / tanh / GELU) `buildQSigmoidLUT` / `buildQTanhLUT` / `buildQGeluLUT` and emit the 256-byte table as a constant.
+6. (For sigmoid / tanh / GELU / ELU) `buildQSigmoidLUT` / `buildQTanhLUT` / `buildQGeluLUT` / `buildQEluLUT` and emit the 256-byte table as a constant.
 7. The MCU binary defines `TINYMIND_ENABLE_QUANTIZATION=1, TINYMIND_ENABLE_FLOAT=0, TINYMIND_ENABLE_STD=0` and consumes the embedded constants.
 
 The `examples/pytorch_quant/xor/` tutorial walks through the full pipeline, including the bit-identical Python `lround` shim that matches the C++ `std::lround` rounding.

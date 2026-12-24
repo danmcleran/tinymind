@@ -231,6 +231,7 @@ apps/import_tflite/
 | `SUB`: element-wise, by a constant scalar or channel vector, or of a map from a `[1, 1, 1, C]` vector (fused NONE / RELU / RELU6) | `QSubBroadcast` (`Reversed` when the broadcast operand is the minuend): `ADD`'s parameters with the rescaled inputs subtracted |
 | `MAXIMUM`, `MINIMUM`: element-wise, or by a constant scalar or channel vector; every operand on the output's grid | `QMinMaxBroadcast` on the stored values |
 | `LEAKY_RELU` (any slope, negative included) | a 256-entry table of TFLM's results |
+| `DEQUANTIZE` -> `ELU` -> `QUANTIZE`, as TFLiteConverter writes an ELU (it has no quantized form of it) | one 256-entry table of what TFLM computes for the three, so no float runs on the target. Refused if another operator reads either float tensor |
 | `TFLM_DECODE` (TFLite Micro's LUT compression) | decoded on the host; compressed weights run palettized at the same width (see [Compressed models](#compressed-models-tflm_decode)) |
 | `PRELU` with an int8 slope per channel, per element or for the whole tensor | `QPRelu` |
 | `PAD`, `PADV2` (a constant pad value) over H, W and the channels | `QPad2D` with channel pads, filling with the zero point (or `PADV2`'s value) |
@@ -476,7 +477,7 @@ where TFLM's interpreter would be reset. `make test-frontend` checks this
 Anything else raises `ValueError` naming the operator and the reason; a layer
 is never skipped. Refused: uint8
 tensors, a weight zero point other than 0, an `ADD` or `MUL` broadcast other than a scalar or a last-axis vector, a softmax that is not the model's output, a
-`QUANTIZE` between two layers, models with more than one subgraph or input,
+`QUANTIZE` between two layers (but around an `ELU`), models with more than one subgraph or input,
 or more than one output (but for a detection model's four), and every
 operator not in the table.
 
@@ -633,6 +634,9 @@ TFLite importer (`make test`):
     concatenation fails it. `max_classes_per_detection` 2, an IoU threshold
     of 0 and a zero-height anchor are refused. `read_flexbuffer_map` equals
     the flatbuffers package's decoder on 300 random maps.
+  * ELU: an EEGNet with its two ELUs, also as a weight blob, and a streaming
+    model with ELUs, bit-exact with TFLM. The importer's table equals TFLM's
+    for every int8 input at seven calibrated grids and 201 patched ones.
   * GELU: an exact GELU after a convolution and a tanh-approximate one after
     a dense layer, bit-exact with TensorFlow Lite's reference kernels in the
     `constexpr` and weight-blob builds (TFLM refuses the model: it has no

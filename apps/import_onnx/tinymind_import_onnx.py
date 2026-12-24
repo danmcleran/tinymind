@@ -80,6 +80,7 @@ Mapping onto tinymind's int8 layers:
     PRelu (float, constant slope) -> a "PRelu" record for QPRelu
     LeakyRelu / QLinearLeakyRelu -> a 256-entry table of ONNX Runtime's float
                                    evaluation
+    Elu (any alpha)             -> the same
     Pad (constant)              -> a "Pad" record for QPad
     Resize (nearest)            -> a "ResizeNearest" record carrying ONNX
                                    Runtime's index for each output row and
@@ -204,7 +205,7 @@ class OnnxQuantizedLayer:
                    weight scale 1 / (AVG_POOL_WEIGHT * window area));
                    "MaxPool" and "Add" (two inputs);
                    "Relu" / "Sigmoid" / "Tanh" / "Softmax" / "HardSigmoid" /
-                   "HardSwish" / "Gelu" for activation-only records.
+                   "HardSwish" / "Gelu" / "Elu" for activation-only records.
     name         : C++-safe layer name (from the ONNX node name).
     input_name / output_name : ONNX tensor names of the quantized input and
                    output.
@@ -805,6 +806,8 @@ def parse_onnx_model(model_path: str) -> list[OnnxQuantizedLayer]:
             lut = hard_activation_lut(node.op_type, alpha, beta, x_scale, x_zp, y_scale, y_zp)
         elif node.op_type == "LeakyRelu":
             lut = leaky_relu_lut(attrs(node).get("alpha", 0.01), x_scale, x_zp, y_scale, y_zp)
+        elif node.op_type == "Elu":
+            lut = elu_lut(attrs(node).get("alpha", 1.0), x_scale, x_zp, y_scale, y_zp)
         elif node.op_type == "Gelu":
             approximate = attrs(node).get("approximate", b"none")
             approximate = approximate.decode() if isinstance(approximate, bytes) else str(approximate)
@@ -1871,7 +1874,8 @@ def parse_onnx_model(model_path: str) -> list[OnnxQuantizedLayer]:
                 if len(users) == 1 and users[0].op_type == "QLinearAdd":
                     skip_nodes.add(id(users[0]))
             continue
-        if op in ("Relu", "Sigmoid", "Tanh", "Softmax", "HardSigmoid", "HardSwish", "Gelu", "LeakyRelu"):
+        if op in ("Relu", "Sigmoid", "Tanh", "Softmax", "HardSigmoid", "HardSwish", "Gelu", "LeakyRelu",
+                  "Elu"):
             parse_qdq_activation(node)
             continue
         if op == "QLinearLeakyRelu":
@@ -1946,7 +1950,7 @@ def parse_onnx_model(model_path: str) -> list[OnnxQuantizedLayer]:
         raise ValueError(f"unsupported ONNX op {op} (node {node.name or node.output[0]}); "
                          "tinymind_import_onnx maps Conv (depthwise too), Gemm, MatMul(+Add), Add, "
                          "Mul, Sub, Max, Min, Concat, MaxPool, AveragePool, GlobalAveragePool, Relu, Sigmoid, "
-                         "Tanh, Softmax, HardSigmoid, HardSwish, LeakyRelu, PRelu, Gelu (opset 20), Pad, "
+                         "Tanh, Softmax, HardSigmoid, HardSwish, LeakyRelu, PRelu, Elu, Gelu (opset 20), Pad, "
                          "Resize, Split, Slice, Transpose, ReduceMax, ArgMax, MatMul of two activations, "
                          "Flatten, Reshape-to-2D and their QOperator forms")
     check_layer_graph(graph, inits, layers)
@@ -2146,6 +2150,36 @@ def leaky_relu_lut(alpha: float, in_scale: float, in_zp: int, out_scale: float, 
     import numpy as np
     a = np.float32(alpha)
     return float_lut(lambda x: np.where(x >= 0, x, x * a), in_scale, in_zp, out_scale, out_zp)
+
+
+def elu_lut(alpha: float, in_scale: float, in_zp: int, out_scale: float, out_zp: int) -> list:
+    """Elu's table: ONNX Runtime leaves Elu in float between a
+    DequantizeLinear and a QuantizeLinear, and this is its float32 evaluation
+    of the three (checked against ONNX Runtime for every input in the
+    tests)."""
+    import numpy as np
+    a = np.float32(alpha)
+    return float_lut(lambda x: np.where(x >= 0, x, a * (np.exp(np.minimum(x, 0)) - np.float32(1))),
+                     in_scale, in_zp, out_scale, out_zp)
+
+
+def elu_lut_tflite(in_scale: float, in_zp: int, out_scale: float, out_zp: int, alpha: float = 1.0) -> list:
+    """Mirror qactivations.hpp::buildQEluLUT, which holds what TFLite Micro
+    computes for DEQUANTIZE -> ELU -> QUANTIZE: ELU of every dequantized int8
+    input in float32, expm1 taken in double and rounded to float32, divided by
+    out_scale and rounded half away from zero onto the output grid. Entry k is
+    the output for the int8 input k - 128."""
+    import numpy as np
+    f = np.float32
+    s_in, s_out, a = f(in_scale), f(out_scale), f(alpha)
+    lut = []
+    for idx in range(256):
+        x = f(s_in * f(idx - 128 - in_zp))
+        y = f(a * f(math.expm1(float(x)))) if x < 0 else x
+        r = float(f(y / s_out))
+        q = float(math.floor(abs(r) + 0.5)) * (1.0 if r >= 0.0 else -1.0) + int(out_zp)
+        lut.append(int(max(-128.0, min(127.0, q))))
+    return lut
 
 
 def gelu_lut(in_scale: float, in_zp: int, out_scale: float, out_zp: int, approximate: bool) -> list:

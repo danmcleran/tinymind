@@ -104,9 +104,13 @@ records, generated = generate_model(
 ```
 
   * Supported: `Dense`, `Conv2D` (with `BatchNorm2D` folded in), `ReLU`,
-    `Sigmoid`, `Tanh` and a final `Softmax`. `MoE`, `LSTM` and
+    `Sigmoid`, `Tanh`, `ELU` and a final `Softmax`. `MoE`, `LSTM` and
     `QFormatDense` raise `ValueError`; wire those by hand from
     `import_pytorch_model`'s header.
+  * An `ELU` (`alpha`, 1 by default) becomes a 256-entry table on its
+    calibrated grid. With `import_pytorch_model` alone, build the table
+    with `buildQEluLUT` (`cpp/qactivations.hpp`) from the emitted scales
+    and zero points.
   * `Conv2D` needs `input_shape` (H, W, C of its NHWC input), and takes
     `stride` and `padding` (zero padding, as PyTorch pads).
   * A `ReLU` that is the only reader of a `Dense` or `Conv2D` output is

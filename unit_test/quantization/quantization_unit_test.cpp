@@ -9499,6 +9499,7 @@ BOOST_AUTO_TEST_CASE(qstatic_gbdt_policies_match_qgbdt)
 #include "qsoftmax16_tests.hpp"
 #include "qint16_micro_tests.hpp"
 #include "qgelu_tests.hpp"
+#include "qelu_tests.hpp"
 #include "qdetection_tests.hpp"
 #include "qtrain_tests.hpp"
 #include "qtta_tests.hpp"

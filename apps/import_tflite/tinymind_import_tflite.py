@@ -60,6 +60,8 @@ biases, batch 1):
                            map (operands swapped, Reversed)
     MAXIMUM / MINIMUM   -> QMinMaxBroadcast, every operand on the output's grid
     LEAKY_RELU          -> a 256-entry table of TFLM's results
+    DEQUANTIZE -> ELU -> QUANTIZE (the converter keeps ELU in float)
+                        -> one 256-entry table of TFLM's results
     PRELU               -> QPRelu, a slope per channel, per element or one
     PAD / PADV2         -> QPad2D over H, W and the channels
     RESIZE_NEAREST_NEIGHBOR -> QResizeNearest2D with TFLite's float32 index
@@ -593,7 +595,7 @@ _NAME_STEM = {"CONV_2D": "conv", "DEPTHWISE_CONV_2D": "dwconv", "FULLY_CONNECTED
               "LOGISTIC": "sigmoid", "TANH": "tanh", "RELU": "relu", "MUL": "mul", "CONCATENATION": "concat",
               "HARD_SWISH": "hardswish", "TRANSPOSE_CONV": "tconv", "GELU": "gelu",
               "CUSTOM:TFLite_Detection_PostProcess": "detection", "SUB": "sub", "MAXIMUM": "max",
-              "MINIMUM": "min", "LEAKY_RELU": "leakyrelu", "PRELU": "prelu", "PAD": "pad", "PADV2": "pad",
+              "MINIMUM": "min", "LEAKY_RELU": "leakyrelu", "ELU": "elu", "PRELU": "prelu", "PAD": "pad", "PADV2": "pad",
               "RESIZE_NEAREST_NEIGHBOR": "resize", "RESIZE_BILINEAR": "resize",
               "SPLIT": "split", "SPLIT_V": "split", "TRANSPOSE": "transpose", "BATCH_MATMUL": "matmul",
               "REDUCE_MAX": "reducemax", "ARG_MAX": "argmax", "STRIDED_SLICE": "slice", "SLICE": "slice",
@@ -870,6 +872,24 @@ def parse_tflite_model(model) -> list:
         dilated[conv.index] = {"x": op.inputs[0], "y": b2s.outputs[0], "block": [int(v) for v in block.reshape(-1)],
                                "pads": pads.reshape(2, 2), "crops": crops.reshape(2, 2)}
         skip.update({op.index, b2s.index})
+
+    # ELU: TFLiteConverter has no quantized form of it and writes DEQUANTIZE ->
+    # ELU -> QUANTIZE, which a table over the int8 input computes exactly.
+    # A DEQUANTIZE that another operator reads as well stays, and is refused
+    # below like any other inside the graph.
+    float_elu: dict[int, tuple] = {}   # ELU operator -> its int8 input and output tensors
+    for op in ops:
+        if op.op != "DEQUANTIZE" or op.index in skip:
+            continue
+        users = consumers.get(op.outputs[0], [])
+        after = [consumers.get(u.outputs[0], []) for u in users]
+        if (not users or op.outputs[0] in m.outputs or any(u.op != "ELU" or u.outputs[0] in m.outputs for u in users)
+                or any(len(a) != 1 or a[0].op != "QUANTIZE" for a in after)):
+            continue
+        skip.add(op.index)
+        for elu, a in zip(users, after):
+            float_elu[elu.index] = (op.inputs[0], a[0].outputs[0])
+            skip.add(a[0].index)
 
     layers: list = []
     origin: dict[int, int] = {model_in: -1}   # tensor -> producing record (-1: model input)
@@ -1462,6 +1482,21 @@ def parse_tflite_model(model) -> list:
                 op_type="LeakyRelu", name=name, input_name=T[x].name, input_scale=s_in, input_zp=z_in,
                 output_scale=s_out, output_zp=z_out, output_name=T[y].name, sources=[source(x, label)],
                 lut=leaky_relu_lut(s_in, z_in, s_out, z_out, float(o["alpha"]))))
+            continue
+
+        if op.op == "ELU":
+            refuse_wide(label, "ELU")
+            if op.index not in float_elu:
+                raise ValueError(f"{label}: an ELU is supported only between a DEQUANTIZE and a QUANTIZE, as "
+                                 "TFLiteConverter writes it")
+            x, y = float_elu[op.index]
+            s_in, z_in = qparams(x, label)
+            s_out, z_out = qparams(y, label)
+            add_record(op, ti.OnnxQuantizedLayer(
+                op_type="Elu", name=name, input_name=T[x].name, input_scale=s_in, input_zp=z_in,
+                output_scale=s_out, output_zp=z_out, output_name=T[y].name, sources=[source(x, label)],
+                lut=ti.elu_lut_tflite(s_in, z_in, s_out, z_out)))
+            origin[y] = len(layers) - 1
             continue
 
         if op.op == "PRELU":

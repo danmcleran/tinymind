@@ -1129,6 +1129,28 @@ def stream_time_w():
     return tf.keras.Model(x, L.Dense(5)(L.Flatten()(y)))
 
 
+def eegnet(activation="elu"):
+    """An EEGNet (temporal convolution, depthwise convolution over the
+    electrodes, separable convolution) of 8 electrodes and 64 samples."""
+    L = tf.keras.layers
+    x = L.Input((8, 64, 1))
+    y = L.Conv2D(4, (1, 16), padding="same")(x)
+    y = L.DepthwiseConv2D((8, 1), depth_multiplier=2)(y)
+    y = L.AveragePooling2D((1, 4))(L.Activation(activation)(y))
+    y = L.Conv2D(8, 1)(L.DepthwiseConv2D((1, 8), padding="same")(y))
+    y = L.AveragePooling2D((1, 4))(L.Activation(activation)(y))
+    return tf.keras.Model(x, L.Dense(4, activation="softmax")(L.Flatten()(y)))
+
+
+def stream_elu():
+    """A window of 20 frames of 4 values with an ELU between convolutions."""
+    L = tf.keras.layers
+    x = L.Input((20, 1, 4))
+    y = L.Activation("elu")(L.Conv2D(8, (3, 1))(x))
+    y = L.DepthwiseConv2D((5, 1))(y)
+    return tf.keras.Model(x, L.Dense(5)(L.Flatten()(L.Activation("elu")(y))))
+
+
 def stream_sequence():
     """A sequence-to-sequence model: the output spans 16 frames, of which a
     step returns the newest, and it depends on only 5 input frames, fewer
@@ -1327,6 +1349,57 @@ class ExhaustiveOps(unittest.TestCase):
                 self.assertGreater(len(set(want)), 16)
                 cases += 1
         self.assertEqual(cases, 20)
+
+    def test_elu_table(self):
+        """ELU, which the converter writes as DEQUANTIZE -> ELU -> QUANTIZE:
+        the one table equals TFLM's result for every int8 input, at the
+        grids calibrated for seven input ranges and at 200 random scale pairs
+        patched into the converted model, and one pair (2^-4 and 2^-3) that
+        puts half of the positive outputs exactly between two steps."""
+        import struct
+        q = np.arange(-128, 128, dtype=np.int8).reshape(1, 256)
+        rng = np.random.default_rng(43)
+        for k, spread in enumerate((0.05, 0.3, 1.0, 2.5, 6.0, 15.0, 60.0)):
+            blob = self.single_op(tf.keras.layers.Activation("elu"), (256,), spread, 60 + k)
+            self.assertEqual([o.op for o in fb.read_tflite(blob).operators], ["DEQUANTIZE", "ELU", "QUANTIZE"])
+            layers = tt.parse_tflite_model(blob)
+            self.assertEqual([l.op_type for l in layers], ["Elu"])
+            want = tflm_run(blob, q).reshape(-1).astype(int).tolist()
+            self.assertEqual(layers[0].lut, want, (spread, layers[0].input_scale, layers[0].input_zp))
+            self.assertGreater(len(set(want)), 100)
+        blob = bytearray(blob)
+        m = fb.read_tflite(bytes(blob))
+        offsets = []
+        for idx in (m.inputs[0], m.outputs[0]):
+            pattern = struct.pack("<f", m.tensors[idx].scales[0])
+            self.assertEqual(blob.count(pattern), 1)
+            offsets.append(blob.index(pattern))
+        for k in range(201):
+            s_in = np.float32(10 ** rng.uniform(-3.5, 0))
+            s_out = np.float32(s_in * np.float32(10 ** rng.uniform(-1.0, 0.4)))
+            if k == 0:
+                s_in, s_out = np.float32(0.0625), np.float32(0.125)
+            blob[offsets[0]:offsets[0] + 4] = struct.pack("<f", float(s_in))
+            blob[offsets[1]:offsets[1] + 4] = struct.pack("<f", float(s_out))
+            layers = tt.parse_tflite_model(bytes(blob))
+            self.assertEqual(np.float32(layers[0].input_scale), s_in)
+            self.assertEqual(layers[0].lut, tflm_run(bytes(blob), q).reshape(-1).astype(int).tolist(),
+                             (float(s_in), float(s_out)))
+
+    def test_elu_refusals(self):
+        """An ELU TFLiteConverter leaves in float beyond itself: another
+        float operator reads its input, or its output, or the model returns
+        its float output."""
+        L = tf.keras.layers
+        x = L.Input((16,))
+        y = L.Dense(8)(x)
+        for out, float_io in ((L.Add()([L.Activation("elu")(y), L.Lambda(tf.sin)(y)]), False),
+                              (L.Lambda(tf.sin)(L.Activation("elu")(y)), False),
+                              (L.Activation("elu")(y), True)):
+            blob = convert(tf.keras.Model(x, out), seed=62, int_io=not float_io)
+            self.assertIn("ELU", [o.op for o in fb.read_tflite(blob).operators])
+            with self.assertRaisesRegex(ValueError, "DEQUANTIZE"):
+                tt.parse_tflite_model(blob)
 
     def test_leaky_relu_double_rescales(self):
         """TFLM computes LEAKY_RELU's two multipliers in double from the
@@ -1826,6 +1899,27 @@ class EndToEnd(unittest.TestCase):
         self.assertTrue(any(l.weight is not None and l.geometry.get("BroadcastSize") == 1 for l in adds),
                         "an ADD of a constant scalar")
 
+    def test_eegnet_elu(self):
+        """An EEGNet with its two ELUs, against TFLM, also as a weight blob
+        (which carries the ELU tables)."""
+        layers, gen = self.check(eegnet(), 18, ["CONV_2D", "DEPTHWISE_CONV_2D", "DEQUANTIZE", "ELU", "QUANTIZE",
+                                                "AVERAGE_POOL_2D", "FULLY_CONNECTED", "SOFTMAX"])
+        self.assertEqual([l.op_type for l in layers],
+                         ["Conv", "Conv", "Elu", "AvgPool2D", "DepthwiseConv", "Conv", "Elu", "AvgPool2D",
+                          "Dense", "Softmax"])
+        # The depthwise convolution has a depth multiplier of 2: 4 groups.
+        self.assertEqual((layers[1].geometry["Groups"], layers[1].geometry["NumFilters"]), (4, 8))
+        # Each ELU overwrites its input: one buffer for the pair.
+        shared = [b.layers for b in gen.plan.buffers]
+        for i in (2, 6):
+            self.assertTrue(any(i - 1 in b and i in b for b in shared), shared)
+        blob = convert(eegnet(), seed=18)
+        qs = random_inputs(blob, 16, 18)
+        with tempfile.TemporaryDirectory() as d:
+            exe, _, _ = build_model(blob, d, "eegblob", weights_blob=True)
+            got = run_exe(exe, qs)
+        np.testing.assert_array_equal(got, tflm_int8_outputs(blob, qs, False))
+
     def test_gelu(self):
         """GELU after a convolution (exact) and a dense layer (the tanh
         approximation), against TensorFlow Lite's reference kernels: TFLM
@@ -2303,6 +2397,11 @@ class Streaming(unittest.TestCase):
     def test_time_along_w(self):
         _, gen_s, want = self.check(convert(stream_time_w(), seed=8))
         self.assertEqual(gen_s.stream.time_axis, "W")
+        self.assertEqual(gen_s.stream.receptive_frames, 20)
+        self.assertGreater(len(np.unique(want)), 50, "outputs are degenerate; the test proves little")
+
+    def test_elu(self):
+        _, gen_s, want = self.check(convert(stream_elu(), seed=10))
         self.assertEqual(gen_s.stream.receptive_frames, 20)
         self.assertGreater(len(np.unique(want)), 50, "outputs are degenerate; the test proves little")
 

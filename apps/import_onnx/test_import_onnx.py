@@ -852,8 +852,8 @@ def run_graph(model_path, layers, exe, n_samples=24, seed=5):
     return np.array(ref), np.array(got)
 
 
-def ort_gelu_table(layer, approximate):
-    """ONNX Runtime's DequantizeLinear -> Gelu -> QuantizeLinear on the
+def ort_table(layer, op, **attributes):
+    """ONNX Runtime's DequantizeLinear -> op -> QuantizeLinear on the
     record's grids, for every int8 input: the table the record must hold."""
     from onnx import TensorProto, helper, numpy_helper
     inits = [numpy_helper.from_array(np.array(layer.input_scale, np.float32), "si"),
@@ -861,9 +861,9 @@ def ort_gelu_table(layer, approximate):
              numpy_helper.from_array(np.array(layer.output_scale, np.float32), "so"),
              numpy_helper.from_array(np.array(layer.output_zp, np.int8), "zo")]
     nodes = [helper.make_node("DequantizeLinear", ["x", "si", "zi"], ["xf"]),
-             helper.make_node("Gelu", ["xf"], ["yf"], approximate=approximate),
+             helper.make_node(op, ["xf"], ["yf"], **attributes),
              helper.make_node("QuantizeLinear", ["yf", "so", "zo"], ["y"])]
-    graph = helper.make_graph(nodes, "gelu", [helper.make_tensor_value_info("x", TensorProto.INT8, [256])],
+    graph = helper.make_graph(nodes, "table", [helper.make_tensor_value_info("x", TensorProto.INT8, [256])],
                               [helper.make_tensor_value_info("y", TensorProto.INT8, [256])], inits)
     model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 20)])
     model.ir_version = 9
@@ -1077,7 +1077,8 @@ class GraphModels(unittest.TestCase):
             gelus = [l for l in layers if l.op_type == "Gelu"]
             self.assertEqual(len(gelus), 2, [l.op_type for l in layers])
             for layer, approximate in zip(gelus, ("none", "tanh")):
-                self.assertEqual(list(layer.lut), ort_gelu_table(layer, approximate), (fmt, approximate))
+                self.assertEqual(list(layer.lut), ort_table(layer, "Gelu", approximate=approximate),
+                                 (fmt, approximate))
             exe, _ = compile_model(layers, self.workdir, tag)
             exe_b, _, blob = compile_blob_model(layers, self.workdir, tag + "_b")
             ref, got = run_graph(path, layers, exe)
@@ -1094,6 +1095,57 @@ class GraphModels(unittest.TestCase):
         path = export_and_quantize(GeluNet(), shape, self.workdir, "QDQ", True, "gelu17", opset=17)
         with self.assertRaisesRegex(ValueError, "unsupported ONNX op (Erf|Div|Tanh|Mul|Pow)"):
             ti.parse_onnx_model(path)
+
+    def test_elu(self):
+        """ELU, which ONNX Runtime leaves in float between a DequantizeLinear
+        and a QuantizeLinear, with alpha 1 and 0.5: each record's table
+        equals ONNX Runtime's for every int8 input, and the model is within
+        2 LSB of ONNX Runtime."""
+        class EluNet(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.a = nn.Conv2d(2, 6, 3)
+                self.b = nn.Conv2d(6, 4, 3)
+                self.c = nn.Conv2d(4, 4, 1)
+                self.fc = nn.Linear(4 * 4 * 4, 5)
+
+            def forward(self, x):
+                y = nn.functional.elu(self.a(x))
+                y = nn.functional.elu(self.b(y), alpha=0.5)
+                return self.fc(torch.flatten(self.c(y), 1))
+
+        shape = (1, 2, 8, 8)
+        for fmt in ("QDQ", "QOperator"):
+            torch.manual_seed(4)
+            tag = f"elu_{fmt}"
+            path = export_and_quantize(EluNet(), shape, self.workdir, fmt, True, tag)
+            layers = ti.parse_onnx_model(path)
+            elus = [l for l in layers if l.op_type == "Elu"]
+            self.assertEqual(len(elus), 2, [l.op_type for l in layers])
+            for layer, alpha in zip(elus, (1.0, 0.5)):
+                self.assertEqual(list(layer.lut), ort_table(layer, "Elu", alpha=alpha), (fmt, alpha))
+            exe, _ = compile_model(layers, self.workdir, tag)
+            ref, got = run_graph(path, layers, exe)
+            last = layers[-1]
+            q_ref = np.rint(ref / last.output_scale).astype(np.int64) + last.output_zp
+            diff = np.abs(q_ref - got)
+            print(f"\n  elu {fmt}: max |ort - tinymind| = {diff.max()} LSB, "
+                  f"{100 * float(np.mean(diff == 0)):.1f}% exact over {got.size} outputs")
+            self.assertLessEqual(int(diff.max()), 2)
+            self.assertGreater(float(np.mean(diff == 0)), 0.5)
+            self.assertGreater(len(np.unique(q_ref)), 8, "outputs must vary, or the comparison is empty")
+
+    def test_elu_table_matches_onnx_runtime(self):
+        """elu_lut on 200 random grids and alphas, for every int8 input."""
+        rng = np.random.default_rng(45)
+        for _ in range(200):
+            grid = ti.OnnxQuantizedLayer(
+                op_type="Elu", name="elu", input_name="x", output_name="y",
+                input_scale=float(np.float32(10 ** rng.uniform(-3, 0))), input_zp=int(rng.integers(-128, 128)),
+                output_scale=float(np.float32(10 ** rng.uniform(-3, -0.5))), output_zp=int(rng.integers(-128, 128)))
+            alpha = float(np.float32(rng.uniform(0.1, 3.0)))
+            self.assertEqual(ti.elu_lut(alpha, grid.input_scale, grid.input_zp, grid.output_scale, grid.output_zp),
+                             ort_table(grid, "Elu", alpha=alpha), (alpha, grid))
 
     def test_dilated_and_grouped_convs(self):
         for fmt in ("QDQ", "QOperator"):
@@ -2157,6 +2209,10 @@ int main()
         for (int i = 0; i < 256; ++i) { std::printf("%d ", lut[i]); }
         tinymind::buildQGeluLUT(s_in, zp_in, s_out, zp_out, true, lut);
         for (int i = 0; i < 256; ++i) { std::printf("%d ", lut[i]); }
+        tinymind::buildQEluLUT(s_in, zp_in, s_out, zp_out, 1.0f, lut);
+        for (int i = 0; i < 256; ++i) { std::printf("%d ", lut[i]); }
+        tinymind::buildQEluLUT(s_in, zp_in, s_out, zp_out, 0.3f, lut);
+        for (int i = 0; i < 256; ++i) { std::printf("%d ", lut[i]); }
         const tinymind::QAddParams a = tinymind::buildQAddParams(s_in, s_b, s_out);
         std::printf("%d %d %d %d %d %d %d ", a.left_shift, a.input_a_multiplier, a.input_a_shift,
                     a.input_b_multiplier, a.input_b_shift, a.output_multiplier, a.output_shift);
@@ -2301,7 +2357,8 @@ class BuilderMirrors(unittest.TestCase):
 
     def test_luts_and_parameters_match_the_cpp_builders(self):
         rng = np.random.default_rng(11)
-        cases = [(0.05, 3, 1 / 256, -128, 0.02), (1 / 16, 0, 1 / 128, 0, 1 / 16), (0.2, -128, 1 / 256, -128, 0.7)]
+        cases = [(0.05, 3, 1 / 256, -128, 0.02), (1 / 16, 0, 1 / 128, 0, 1 / 16), (0.2, -128, 1 / 256, -128, 0.7),
+                 (1 / 16, 0, 1 / 8, -5, 0.1)]   # rounding ties
         for _ in range(300):
             cases.append((float(np.float32(10 ** rng.uniform(-3.5, 0))), int(rng.integers(-128, 128)),
                           float(np.float32(10 ** rng.uniform(-3, -1.5))), int(rng.integers(-128, 128)),
@@ -2319,10 +2376,12 @@ class BuilderMirrors(unittest.TestCase):
             self.assertEqual(cg.activation_lut("Tanh", s_in, zp_in, s_out, zp_out), v[256:512], (s_in, zp_in))
             self.assertEqual(ti.gelu_lut(s_in, zp_in, s_out, zp_out, False), v[512:768], (s_in, zp_in))
             self.assertEqual(ti.gelu_lut(s_in, zp_in, s_out, zp_out, True), v[768:1024], (s_in, zp_in))
+            self.assertEqual(ti.elu_lut_tflite(s_in, zp_in, s_out, zp_out), v[1024:1280], (s_in, zp_in))
+            self.assertEqual(ti.elu_lut_tflite(s_in, zp_in, s_out, zp_out, 0.3), v[1280:1536], (s_in, zp_in))
             a = cg.qadd_params(s_in, s_b, s_out)
             self.assertEqual([a["left_shift"], a["input_a_multiplier"], a["input_a_shift"], a["input_b_multiplier"],
-                              a["input_b_shift"], a["output_multiplier"], a["output_shift"]], v[1024:1031])
-            self.assertEqual(list(cg.softmax_params(s_in)), v[1031:1034])
+                              a["input_b_shift"], a["output_multiplier"], a["output_shift"]], v[1536:1543])
+            self.assertEqual(list(cg.softmax_params(s_in)), v[1543:1546])
 
 
 LUT16_SOURCE = r"""

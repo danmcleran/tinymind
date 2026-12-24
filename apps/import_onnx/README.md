@@ -40,6 +40,7 @@ apps/import_onnx/
 | `Max`, `Min` of two operands (float, as `Sub`), a constant (scalar, `[1, C, 1, 1]` or full) or a broadcast `[1, C, 1, 1]` activation | a `Maximum` / `Minimum` record for `QMinMaxBroadcast` on the output's grid, behind a `Lookup` table for each activation on another grid; quantizing keeps the order of two values, so this equals ONNX Runtime for every input |
 | `PRelu` (float, as `Sub`) with a constant slope, a scalar or one per channel | a `PRelu` record for `QPRelu`, TFLite's integer PRELU, the slope quantized to int8, within one step of ONNX Runtime |
 | `LeakyRelu` / `QLinearLeakyRelu` | a 256-entry table of ONNX Runtime's float evaluation, rounded half to even: ONNX Runtime fuses DequantizeLinear -> LeakyRelu -> QuantizeLinear into `QLinearLeakyRelu`, whose table is the same |
+| `Elu` (any `alpha`, between a DequantizeLinear and a QuantizeLinear) | a 256-entry table of ONNX Runtime's float evaluation, rounded half to even: ONNX Runtime has no quantized Elu and leaves it in float |
 | `Pad` with `mode=constant` (pads and value constant, or shape arithmetic on constants and static shapes, which the importer folds) | a `Pad` record for `QPad`; the pads of a 4-D map's H, W and C axes, not its batch |
 | `Resize` with `mode=nearest`, any `coordinate_transformation_mode` but `tf_crop_and_resize` and `half_pixel_symmetric`, any `nearest_mode`, from `sizes` or `scales` | a `ResizeNearest` record for `QResizeNearest2D` with ONNX Runtime's input index for each output row and column, computed as it computes them in float32; equal to ONNX Runtime |
 | `Resize` with `mode=linear`, `half_pixel`, `pytorch_half_pixel`, `align_corners` or `asymmetric`, in QDQ form | a `ResizeBilinear` record for `QResizeBilinear2D`, TFLite's integer kernel, within one step of ONNX Runtime's float interpolation. In QOperator form ONNX Runtime interpolates the int8 tensor and truncates toward zero, a bias that grows through the layers after it, so it is refused there |
@@ -533,6 +534,11 @@ by a constant and a three-way `Concat`) matches ONNX Runtime to within 1 LSB
 QOperator form at opset 13, where hard-swish exports as `x * HardSigmoid(x)`,
 and in QDQ form at opset 14 with a `HardSwish` op; its weight-blob build
 equals its `constexpr` build. A `HardSigmoid` `beta` off by 0.1 fails it.
+
+A model with an ELU after each of two convolutions, of alpha 1 and 0.5,
+matches ONNX Runtime to within 1 LSB (93% exactly) in QDQ and QOperator form.
+Each ELU record's table equals ONNX Runtime's DequantizeLinear -> Elu ->
+QuantizeLinear for every int8 input, as it does on 200 random grids and alphas.
 
 A model with an exact GELU after one convolution and a tanh-approximate one
 after the next, exported at opset 20 (a `Gelu` op), matches ONNX Runtime to

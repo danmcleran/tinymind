@@ -408,45 +408,37 @@ namespace tinymind {
      * f(x) = exp(x) - 1     if x <= 0
      *
      * Avoids the "dying ReLU" problem with smooth negative outputs.
-     * Uses the existing exp lookup table for fixed-point.
+     *
+     * QValue types reuse the exp lookup table; float/double use std::exp
+     * (TINYMIND_ENABLE_FLOAT and TINYMIND_ENABLE_STD).
      */
     template<typename ValueType>
     struct EluActivationPolicy
     {
-        typedef typename ValueType::FullWidthFieldType FullWidthFieldType;
-        typedef LookupTable<ValueType> LookupTableType;
-        typedef typename ExpValuesTableSelector<ValueType::NumberOfFixedBits, ValueType::NumberOfFractionalBits, ValueType::IsSigned>::ExpTableType ExpTableType;
-
         static ValueType activationFunction(const ValueType& value)
         {
-            if (value > Constants<ValueType>::zero())
+            if (value > detail::ActivationWholeNumber<ValueType>::make(0))
             {
                 return value;
             }
 
-            static const ptrdiff_t MAX_ACTIVATION_INDEX = (((sizeof(FullWidthFieldType) * NUMBER_OF_ACTIVATION_TABLE_VALUES) / sizeof(expActivationTable.values[0])) - 1);
-
-            const ValueType expValue = LookupTableType::getValue(value, &expActivationTable.values[0], MAX_ACTIVATION_INDEX);
-            return expValue - Constants<ValueType>::one();
+            return detail::ActivationExp<ValueType>::exp(value) - detail::ActivationWholeNumber<ValueType>::make(1);
         }
 
+        // value is the output f(x).
         static ValueType activationFunctionDerivative(const ValueType& value)
         {
-            if (value > Constants<ValueType>::zero())
+            const ValueType oneValue = detail::ActivationWholeNumber<ValueType>::make(1);
+
+            if (value > detail::ActivationWholeNumber<ValueType>::make(0))
             {
-                return Constants<ValueType>::one();
+                return oneValue;
             }
 
             // For x <= 0: f'(x) = f(x) + 1 = exp(x)
-            return value + Constants<ValueType>::one();
+            return value + oneValue;
         }
-    private:
-        static const ExpTableType expActivationTable;
-        static_assert(ValueType::IsSigned, "ELU activation requires a signed type.");
     };
-
-    template<typename ValueType>
-    const typename ExpValuesTableSelector<ValueType::NumberOfFixedBits, ValueType::NumberOfFractionalBits, ValueType::IsSigned>::ExpTableType EluActivationPolicy<ValueType>::expActivationTable;
 
     namespace detail
     {
