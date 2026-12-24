@@ -1,0 +1,6 @@
+fold,trials,float,int8_published,int8_swapped,left_fist_as_left_fist,left_fist_as_right_fist,left_fist_as_rest,left_fist_as_feet,right_fist_as_left_fist,right_fist_as_right_fist,right_fist_as_rest,right_fist_as_feet,rest_as_left_fist,rest_as_right_fist,rest_as_rest,rest_as_feet,feet_as_left_fist,feet_as_right_fist,feet_as_rest,feet_as_feet
+0,1764,0.6723,0.6769,0.6786,323,24,42,52,43,277,49,72,49,35,309,48,64,31,58,288
+1,1764,0.6553,0.6508,0.6570,269,37,48,87,44,264,49,84,38,27,330,46,57,50,38,296
+2,1764,0.6837,0.6735,0.6814,305,33,41,62,31,281,44,85,36,31,325,49,53,45,52,291
+3,1764,0.5913,0.5879,0.5941,244,40,82,75,48,258,50,85,41,44,318,38,68,68,77,228
+4,1764,0.6168,0.6077,0.6088,267,34,81,59,38,252,82,69,44,43,306,48,40,55,97,249
