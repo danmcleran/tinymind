@@ -19,14 +19,14 @@ image=tm_eeg
 name=tinymind_int8/eeg
 setup_rc=0
 setup_cycles=22
-infer_min=11802766
-infer_med=11802804
-infer_max=11802994
+infer_min=11717842
+infer_med=11717875
+infer_max=11718092
 n_test=20
 correct=11
 hash=0x08531CDA
 hash_match=1
-stack_bytes=2572
+stack_bytes=2588
 static_ram=38444
 arena_used=34240
 # end bench
@@ -35,15 +35,15 @@ image=tm_eeg_dsp
 # begin bench
 name=tinymind_int8+dsp/eeg
 setup_rc=0
-setup_cycles=21
-infer_min=8348117
-infer_med=8348152
-infer_max=8348376
+setup_cycles=24
+infer_min=8281592
+infer_med=8281624
+infer_max=8281867
 n_test=20
 correct=11
 hash=0x08531CDA
 hash_match=1
-stack_bytes=2636
+stack_bytes=2660
 static_ram=38444
 arena_used=34240
 # end bench
@@ -86,15 +86,15 @@ image=tm_eeg_swapped
 # begin bench
 name=tinymind_int8/eeg_swapped
 setup_rc=0
-setup_cycles=21
-infer_min=1726020
-infer_med=1726049
-infer_max=1726258
+setup_cycles=24
+infer_min=712418
+infer_med=712455
+infer_max=712681
 n_test=20
 correct=11
 hash=0x09D36FB1
 hash_match=1
-stack_bytes=964
+stack_bytes=1000
 static_ram=7628
 arena_used=3424
 # end bench
@@ -103,15 +103,15 @@ image=tm_eeg_swapped_dsp
 # begin bench
 name=tinymind_int8+dsp/eeg_swapped
 setup_rc=0
-setup_cycles=22
-infer_min=1626743
-infer_med=1626778
-infer_max=1627013
+setup_cycles=21
+infer_min=465313
+infer_med=465345
+infer_max=465558
 n_test=20
 correct=11
 hash=0x09D36FB1
 hash_match=1
-stack_bytes=932
+stack_bytes=980
 static_ram=7628
 arena_used=3424
 # end bench
@@ -154,27 +154,27 @@ image=tm_eeg_dsp_prof
 # begin bench
 name=tinymind_int8+dsp/eeg
 setup_rc=0
-setup_cycles=18
-infer_min=8344083
-infer_med=8344115
-infer_max=8344346
+setup_cycles=21
+infer_min=8279690
+infer_med=8279722
+infer_max=8279925
 n_test=20
 correct=11
 hash=0x08531CDA
 hash_match=1
-stack_bytes=2892
+stack_bytes=2740
 static_ram=38444
 arena_used=34240
-layer.0.conv0=7326563
-layer.1.dwconv1=821910
-layer.2.elu3=10088
-layer.3.avgpool5=12635
-layer.4.dwconv6=126936
-layer.5.conv7=32556
-layer.6.elu9=3324
-layer.7.avgpool11=5535
-layer.8.fc16=826
-layer.9.softmax17=1501
+layer.0.conv0=7355540
+layer.1.dwconv1=820306
+layer.2.elu3=10299
+layer.3.avgpool5=12114
+layer.4.dwconv6=34807
+layer.5.conv7=32677
+layer.6.elu9=3325
+layer.7.avgpool11=5524
+layer.8.fc16=827
+layer.9.softmax17=1498
 # end bench
 level=O3
 image=tflm_cmsis_eeg_int8_prof
@@ -216,27 +216,27 @@ image=tm_eeg_swapped_dsp_prof
 # begin bench
 name=tinymind_int8+dsp/eeg_swapped
 setup_rc=0
-setup_cycles=21
-infer_min=1680647
-infer_med=1680691
-infer_max=1680940
+setup_cycles=18
+infer_min=468317
+infer_med=468351
+infer_max=468606
 n_test=20
 correct=11
 hash=0x09D36FB1
 hash_match=1
-stack_bytes=1132
+stack_bytes=1012
 static_ram=7628
 arena_used=3424
-layer.0.conv0=187169
-layer.1.dwconv1=1305262
-layer.2.elu3=9868
-layer.3.avgpool5=13404
-layer.4.dwconv6=135682
-layer.5.conv7=30975
-layer.6.elu9=3671
-layer.7.avgpool11=5604
-layer.8.fc16=814
-layer.9.softmax17=1492
+layer.0.conv0=187199
+layer.1.dwconv1=184849
+layer.2.elu3=9024
+layer.3.avgpool5=11515
+layer.4.dwconv6=34800
+layer.5.conv7=31040
+layer.6.elu9=3258
+layer.7.avgpool11=5587
+layer.8.fc16=821
+layer.9.softmax17=1480
 # end bench
 level=O3
 image=tflm_cmsis_eeg_swapped_int8_prof
@@ -274,11 +274,11 @@ layer.16.FULLY_CONNECTED=1882
 layer.17.SOFTMAX=2765
 # end bench
 size image=baseline flash=2592 ram=132
-size image=tm_eeg flash=94560 ram=38444
-size image=tm_eeg_dsp flash=94876 ram=38444
+size image=tm_eeg flash=95056 ram=38444
+size image=tm_eeg_dsp flash=95372 ram=38444
 size image=tflm_cmsis_eeg_int8 flash=212556 ram=40836
 size image=tflm_ref_eeg_int8 flash=165572 ram=40580
-size image=tm_eeg_swapped flash=98360 ram=7628
-size image=tm_eeg_swapped_dsp flash=97876 ram=7628
+size image=tm_eeg_swapped flash=99576 ram=7628
+size image=tm_eeg_swapped_dsp flash=98860 ram=7628
 size image=tflm_cmsis_eeg_swapped_int8 flash=212620 ram=17812
 size image=tflm_ref_eeg_swapped_int8 flash=165636 ram=17732
