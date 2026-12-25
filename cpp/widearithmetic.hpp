@@ -236,9 +236,24 @@ namespace tinymind {
                 mSum += a * b;
             }
 
+            void add(ValueType const& a)
+            {
+                mSum += a;
+            }
+
             ValueType value() const
             {
                 return mSum;
+            }
+
+            bool isZero() const
+            {
+                return mSum == static_cast<ValueType>(0);
+            }
+
+            ValueType dividedBy(LimitedDot const& divisor) const
+            {
+                return mSum / divisor.mSum;
             }
 
             bool operator>(LimitedDot const& other) const
@@ -265,14 +280,20 @@ namespace tinymind {
         template<typename SumType>
         struct DotAccumulator<SumType, false>
         {
-            static SumType add(const SumType sum, const SumType term)
+            static constexpr bool IsSigned = static_cast<SumType>(-1) < static_cast<SumType>(1);
+
+            static constexpr SumType largest()
             {
                 typedef typename UnsignedCounterpart<SumType>::Type UnsignedType;
-                const bool isSigned = static_cast<SumType>(-1) < static_cast<SumType>(1);
-                const SumType largest = static_cast<SumType>(static_cast<UnsignedType>(~static_cast<UnsignedType>(0)) >> (isSigned ? 1 : 0));
-                const SumType smallest = isSigned ? static_cast<SumType>(-largest - 1) : static_cast<SumType>(0);
 
-                return MinMaxSaturatePolicy<SumType>::saturate(sum, term, smallest, largest, AdditionOp);
+                return static_cast<SumType>(static_cast<UnsignedType>(~static_cast<UnsignedType>(0)) >> (IsSigned ? 1 : 0));
+            }
+
+            static SumType add(const SumType sum, const SumType term)
+            {
+                const SumType smallest = IsSigned ? static_cast<SumType>(-largest() - 1) : static_cast<SumType>(0);
+
+                return MinMaxSaturatePolicy<SumType>::saturate(sum, term, smallest, largest(), AdditionOp);
             }
         };
 
@@ -333,9 +354,45 @@ namespace tinymind {
                 mSum = DotAccumulator<SumType, AlwaysFits>::add(mSum, static_cast<SumType>(ValueType::RoundingPolicy::round(product)));
             }
 
+            // A single value counts as one of the Count products.
+            void add(ValueType const& a)
+            {
+                mSum = DotAccumulator<SumType, AlwaysFits>::add(mSum, static_cast<SumType>(a.getValue()));
+            }
+
             ValueType value() const
             {
                 return LimitToFormat<ValueType>::of(mSum);
+            }
+
+            bool isZero() const
+            {
+                return mSum == static_cast<SumType>(0);
+            }
+
+            // This sum over another one that is not zero, truncated as
+            // ValueType's operator/ is and limited to the format. Neither sum
+            // has to fit the format. Sums so large that the scaled dividend
+            // would not fit SumType are both halved until it does.
+            ValueType dividedBy(LimitedDot const& divisor) const
+            {
+                const SumType scale = static_cast<SumType>(static_cast<SumType>(1) << ValueType::NumberOfFractionalBits);
+                const SumType largest = static_cast<SumType>(DotAccumulator<SumType, false>::largest() / scale);
+                SumType dividend = mSum;
+                SumType total = divisor.mSum;
+
+                while ((dividend > largest) || (IsSigned && (dividend < static_cast<SumType>(static_cast<SumType>(0) - largest))))
+                {
+                    dividend = static_cast<SumType>(dividend / 2);
+                    total = static_cast<SumType>(total / 2);
+                }
+
+                if (total == static_cast<SumType>(0))
+                {
+                    total = static_cast<SumType>(1);
+                }
+
+                return LimitToFormat<ValueType>::of(static_cast<SumType>(static_cast<SumType>(dividend * scale) / total));
             }
 
             bool operator>(LimitedDot const& other) const
@@ -347,6 +404,7 @@ namespace tinymind {
             typedef typename DotSum<ValueType, Count>::ProductType ProductType;
             typedef typename DotSum<ValueType, Count>::Type SumType;
             static constexpr bool AlwaysFits = DotSum<ValueType, Count>::AlwaysFits;
+            static constexpr bool IsSigned = DotSum<ValueType, Count>::IsSigned;
 
             SumType mSum;
         };
