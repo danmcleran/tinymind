@@ -67,11 +67,14 @@ namespace tinymind {
 
     /**
      * A centroid coordinate (1/256 cell) in input pixels, rounded to
-     * nearest, for a grid whose cells are cellPixels input pixels wide.
+     * nearest, for a grid whose cells are cellPixels input pixels wide;
+     * UINT32_MAX if it is larger.
      */
     inline uint32_t qFomoToPixels(uint16_t coordinate, uint32_t cellPixels)
     {
-        return (static_cast<uint32_t>(coordinate) * cellPixels + 128u) >> 8;
+        const uint64_t pixels = (static_cast<uint64_t>(coordinate) * cellPixels + 128u) >> 8;
+
+        return (pixels > UINT32_MAX) ? UINT32_MAX : static_cast<uint32_t>(pixels);
     }
 
     template<std::size_t GridHeight_, std::size_t GridWidth_, std::size_t Classes_, std::size_t MaxDetections_>
