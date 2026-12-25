@@ -429,8 +429,9 @@ namespace tinymind {
      * through q15Mul.
      *
      * Buffers are caller-owned: `input` holds N samples, `real` and `imag`
-     * NumBins = N/2 + 1 entries each. `input` must not overlap `real` or
-     * `imag`; the outputs are also the inner FFT's work space. Bin 0 (DC)
+     * NumBins = N/2 + 1 entries each. The outputs are also the inner FFT's
+     * work space, so no two of the three may overlap: forward() returns false
+     * and writes nothing if they do. Bin 0 (DC)
      * and bin N/2 (Nyquist) are real, so imag[0] and imag[N/2] are 0.
      *
      * Pure integer at runtime; freestanding-safe.
@@ -449,10 +450,16 @@ namespace tinymind {
 
         /**
          * Forward real FFT, scaled by 1/N. Writes NumBins bins to real and
-         * imag.
+         * imag and returns true, or returns false if the buffers overlap.
          */
-        void forward(const int16_t* input, int16_t* real, int16_t* imag) const
+        bool forward(const int16_t* input, int16_t* real, int16_t* imag) const
         {
+            if (overlap(input, N, real, NumBins) || overlap(input, N, imag, NumBins)
+                || overlap(real, NumBins, imag, NumBins))
+            {
+                return false;
+            }
+
             const std::size_t M = HalfLength;
             const int16_t* const cosTable = twiddle_cos;
             const int16_t* const sinTable = twiddle_sin;
@@ -517,6 +524,8 @@ namespace tinymind {
                                                real[M - k], imag[M - k]);
                 }
             }
+
+            return true;
         }
 
         /**
@@ -538,6 +547,16 @@ namespace tinymind {
         }
 
     private:
+        // Whether [a, a + aCount) and [b, b + bCount) share a sample.
+        static bool overlap(const int16_t* a, std::size_t aCount, const int16_t* b, std::size_t bCount)
+        {
+            const uintptr_t first = reinterpret_cast<uintptr_t>(a);
+            const uintptr_t second = reinterpret_cast<uintptr_t>(b);
+
+            return (first < second) ? ((second - first) < (aCount * sizeof(int16_t)))
+                                    : ((first - second) < (bCount * sizeof(int16_t)));
+        }
+
         static constexpr std::size_t InnerStages = qfft_detail::Log2<N / 2>::value;
         static constexpr qfft_detail::BitReversalTable<N / 2, InnerStages> sBitRevTable{};
 

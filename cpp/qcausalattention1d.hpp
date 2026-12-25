@@ -169,7 +169,7 @@ namespace tinymind
          * q_row / k_row / v_row are ProjectionDim scratch (the projections for
          * this token). kv_scratch is ProjectionDim^2 scratch holding the
          * requantized current accumulator. state carries the prefix sum across
-         * calls and must be reset() before the first token of a sequence.
+         * calls; reset() it before another sequence.
          */
         void step(const InputType* x_row,
                   KVState&         state,

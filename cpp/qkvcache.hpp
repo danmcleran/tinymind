@@ -64,8 +64,8 @@ namespace tinymind
      * kv[i * ProjectionDim + j] is the int32 sum over all attended positions
      * s of (K'[s][i] - k_zp) * (V[s][j] - v_zp). A decode step adds the new
      * token's outer product; the output read requantizes this accumulator to
-     * the intermediate grid before the Q' * KV product. reset() zeroes the
-     * accumulator to start a fresh sequence.
+     * the intermediate grid before the Q' * KV product. A new state is all
+     * zeros; reset() zeroes it again to start another sequence.
      *
      * A sequence has no fixed end, so the sum has no bound: int8 projections
      * at their extremes fill an int32 after 33,025 tokens. add() therefore
@@ -80,7 +80,7 @@ namespace tinymind
         static constexpr std::size_t ProjectionDim = ProjectionDim_;
         static constexpr std::size_t Size          = ProjectionDim_ * ProjectionDim_;
 
-        AccumType kv[Size];
+        AccumType kv[Size] = {};
 
         void reset()
         {
@@ -146,7 +146,7 @@ namespace tinymind
 
         ProjType    k[Size];
         ProjType    v[Size];
-        std::size_t length;
+        std::size_t length = 0; // a new cache is empty
 
         void reset()
         {

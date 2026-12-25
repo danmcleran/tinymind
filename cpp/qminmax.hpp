@@ -127,7 +127,7 @@ namespace tinymind {
      * The index of the maximum along the middle axis of an
      * [Outer][Axis][Inner] tensor, the lowest index among equal maxima (a
      * later value must be strictly larger to win). Indices are written as
-     * OutStorage_, which must hold Axis - 1.
+     * OutStorage_, which must hold Axis - 1 (checked at compile time).
      */
     template<
         typename InStorage_,
@@ -147,6 +147,13 @@ namespace tinymind {
         static constexpr std::size_t OutputSize = Outer_ * Inner_;
 
         static_assert(Outer_ > 0 && Axis_ > 0 && Inner_ > 0, "Every extent must be positive.");
+
+        // Bits for a value: one fewer in a signed type.
+        static constexpr std::size_t IndexBits =
+            8u * sizeof(OutStorage_) - ((static_cast<OutStorage_>(-1) < static_cast<OutStorage_>(1)) ? 1u : 0u);
+        static_assert(IndexBits >= 8u * sizeof(std::size_t)
+                      || ((Axis_ - 1) >> (IndexBits % (8u * sizeof(std::size_t)))) == 0,
+                      "QArgMax: OutStorage cannot hold every index of the axis; use a wider type.");
 
         void forward(const InputType* in, OutputType* out) const
         {

@@ -2964,6 +2964,21 @@ namespace tinymind {
         {
         };
 
+        template<size_t... Sizes>
+        struct LargestOf;
+
+        template<size_t S>
+        struct LargestOf<S>
+        {
+            static const size_t value = S;
+        };
+
+        template<size_t S, size_t... Rest>
+        struct LargestOf<S, Rest...>
+        {
+            static const size_t value = (S > LargestOf<Rest...>::value) ? S : LargestOf<Rest...>::value;
+        };
+
         template<size_t Count, size_t Size, size_t... Accumulated>
         struct UniformHiddenLayersHelper
         {
@@ -3014,6 +3029,7 @@ namespace tinymind {
         static const size_t Count = sizeof...(Sizes);
         static const size_t FirstLayerSize = detail::FirstOf<Sizes...>::value;
         static const size_t LastLayerSize = detail::LastOf<Sizes...>::value;
+        static const size_t LargestLayerSize = detail::LargestOf<Sizes...>::value;
     };
 
     /**
@@ -4448,6 +4464,7 @@ namespace tinymind {
         static const size_t NumberOfInnerHiddenLayers = HiddenLayersDescriptor::Count - 1;
         static const size_t NumberOfInputLayerNeurons = InputLayerType::NumberOfNeuronsInLayer;
         static const size_t NumberOfHiddenLayerNeurons = LastHiddenLayerType::NumberOfNeuronsInLayer;
+        static const size_t LargestHiddenLayerNeurons = HiddenLayersDescriptor::LargestLayerSize;
         static const size_t NumberOfOutputLayerNeurons = NeuralNetworkOutputLayerType::NumberOfNeuronsInLayer;
         static const size_t NeuralNetworkRecurrentConnectionDepth = NeuralNetworkRecurrentLayerType::RecurrentLayerRecurrentConnectionDepth;
         static const size_t NeuralNetworkBatchSize = BatchSize;

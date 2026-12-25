@@ -87,8 +87,25 @@ namespace pinn {
     inline double toDouble(const NV& v) { return ValueConverter<NV, double>::convertToDestinationType(v); }
     inline double toDouble(double v) { return v; }
 
+    // The bridge above that computes a network's activation policy, or void.
+    // Specialize it for a policy of your own that one of them matches.
+    template<typename ActivationPolicy> struct BridgeOf { typedef void type; };
+    template<typename V> struct BridgeOf<TanhActivationPolicy<V> > { typedef TanhActivation type; };
+    template<typename V> struct BridgeOf<SigmoidActivationPolicy<V> > { typedef SigmoidActivation type; };
+    template<typename V> struct BridgeOf<LinearActivationPolicy<V> > { typedef LinearActivation type; };
+
+    // Whether Act may stand for ActivationPolicy: one of the bridges above
+    // only for the policy it computes, any other type always.
+    template<typename Act, typename ActivationPolicy>
+    struct BridgeMatches
+    {
+        static const bool isBridge = tinymind::is_same<Act, TanhActivation>::value || tinymind::is_same<Act, SigmoidActivation>::value ||
+                                     tinymind::is_same<Act, LinearActivation>::value;
+        static const bool value = !isBridge || tinymind::is_same<Act, typename BridgeOf<ActivationPolicy>::type>::value;
+    };
+
     /**
-     * Re-evaluate a stock single-hidden-layer feed-forward NeuralNetwork in an
+     * Re-evaluate a stock feed-forward NeuralNetwork in an
      * arbitrary scalar type S, reading its trained weights through the public
      * getters. This is ADDITIVE -- it does not touch the network's own
      * feedForward / trainNetwork / storage, so existing uses and the byte-exact
@@ -96,30 +113,36 @@ namespace pinn {
      * getLearnedValues; with S = Dual<double> (or nested) it yields the network's
      * input derivatives (du/dx, d2u/dx2) for a PDE residual.
      *
-     * HiddenAct / OutputAct must match the network's transfer-function policy
-     * (e.g. TanhActivation hidden + LinearActivation output for a PINN field).
+     * HiddenAct / OutputAct are the network's activations in type S (e.g.
+     * TanhActivation hidden + LinearActivation output for a PINN field). One of
+     * the bridges above that is not the network's own activation does not
+     * compile, and neither does a recurrent network, whose state is not read.
      * The net is taken by non-const reference because the hidden-layer getters
      * are non-const in the current library.
      */
     template<typename S, typename HiddenAct, typename OutputAct, typename NetT>
     void forwardAs(NetT& net, const S* inputs, S* outputs)
     {
-        // Supports any number of hidden layers of UNIFORM width (e.g.
-        // MultilayerPerceptron). Variable-width HiddenLayers<a,b,...> nets do
-        // not expose per-layer widths publicly and are not supported -- validate
-        // forwardAs<double> against getLearnedValues for your topology.
+        typedef typename NetT::NeuralNetworkTransferFunctionsPolicy TransferFunctions;
+        static_assert(BridgeMatches<HiddenAct, typename TransferFunctions::HiddenNeuronActivationPolicy>::value,
+                      "forwardAs: HiddenAct is not the activation of the network's hidden layers.");
+        static_assert(BridgeMatches<OutputAct, typename TransferFunctions::OutputNeuronActivationPolicy>::value,
+                      "forwardAs: OutputAct is not the activation of the network's output layer.");
+        static_assert(!NetT::NeuralNetworkHasRecurrentLayer, "forwardAs: the network must be feed-forward.");
+
+        // Any number of hidden layers, each of its own width.
         const std::size_t NI = NetT::NumberOfInputLayerNeurons;
-        const std::size_t NH = NetT::NumberOfHiddenLayerNeurons; // uniform width
         const std::size_t NL = NetT::NeuralNetworkNumberOfHiddenLayers;
         const std::size_t NO = NetT::NumberOfOutputLayerNeurons;
 
-        S bufA[NetT::NumberOfHiddenLayerNeurons];
-        S bufB[NetT::NumberOfHiddenLayerNeurons];
+        S bufA[NetT::LargestHiddenLayerNeurons];
+        S bufB[NetT::LargestHiddenLayerNeurons];
         S* cur  = bufA;
         S* prev = bufB;
 
         // First hidden layer from the inputs.
-        for (std::size_t j = 0; j < NH; ++j)
+        std::size_t width = NetT::getHiddenLayerSize(0);
+        for (std::size_t j = 0; j < width; ++j)
         {
             S z = Constant<S>::of(toDouble(net.getInputLayerBiasNeuronWeightForConnection(j)));
             for (std::size_t i = 0; i < NI; ++i)
@@ -131,10 +154,12 @@ namespace pinn {
         for (std::size_t L = 1; L < NL; ++L)
         {
             S* tmp = prev; prev = cur; cur = tmp;
-            for (std::size_t m = 0; m < NH; ++m)
+            const std::size_t previousWidth = width;
+            width = NetT::getHiddenLayerSize(L);
+            for (std::size_t m = 0; m < width; ++m)
             {
                 S z = Constant<S>::of(toDouble(net.getHiddenLayerBiasNeuronWeightForConnection(L - 1, m)));
-                for (std::size_t n = 0; n < NH; ++n)
+                for (std::size_t n = 0; n < previousWidth; ++n)
                     z = z + Constant<S>::of(toDouble(net.getHiddenLayerWeightForNeuronAndConnection(L - 1, n, m))) * prev[n];
                 cur[m] = HiddenAct::template apply<S>(z);
             }
@@ -144,7 +169,7 @@ namespace pinn {
         for (std::size_t k = 0; k < NO; ++k)
         {
             S z = Constant<S>::of(toDouble(net.getHiddenLayerBiasNeuronWeightForConnection(NL - 1, k)));
-            for (std::size_t j = 0; j < NH; ++j)
+            for (std::size_t j = 0; j < width; ++j)
                 z = z + Constant<S>::of(toDouble(net.getHiddenLayerWeightForNeuronAndConnection(NL - 1, j, k))) * cur[j];
             outputs[k] = OutputAct::template apply<S>(z);
         }

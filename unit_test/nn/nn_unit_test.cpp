@@ -4678,6 +4678,36 @@ BOOST_AUTO_TEST_CASE(test_case_forward_as_multi_hidden_layer)
     BOOST_TEST(myOut[0] == nativeOut[0], boost::test_tools::tolerance(1e-12));
 }
 
+BOOST_AUTO_TEST_CASE(test_case_forward_as_layers_of_different_widths)
+{
+    // 2 -> 3 -> 7 -> 4 -> 1. The widths used to be taken as all equal to the
+    // last one, 4: weights were skipped and neurons that do not exist read.
+    typedef double ValueType;
+    typedef FloatingPointTransferFunctions<
+                ValueType, UniformRealRandomNumberGenerator,
+                tinymind::TanhActivationPolicy, tinymind::SigmoidActivationPolicy> TF;
+    typedef tinymind::NeuralNetwork<ValueType, 2, tinymind::HiddenLayers<3, 7, 4>, 1, TF> NN;
+    static_assert(NN::LargestHiddenLayerNeurons == 7, "the widest of 3, 7 and 4");
+
+    srand(RANDOM_SEED);
+    NN nn;
+
+    double inputs[2] = { 0.4, -0.2 };
+    nn.feedForward(inputs);
+    double nativeOut[1];
+    nn.getLearnedValues(nativeOut);
+
+    double myOut[1];
+    tinymind::pinn::forwardAs<double, tinymind::pinn::TanhActivation,
+                              tinymind::pinn::SigmoidActivation>(nn, inputs, myOut);
+    BOOST_TEST(myOut[0] == nativeOut[0], boost::test_tools::tolerance(1e-12));
+
+    typedef tinymind::pinn::TanhActivation Tanh;
+    static_assert(tinymind::pinn::BridgeMatches<Tanh, tinymind::TanhActivationPolicy<double> >::value, "the same function");
+    static_assert(!tinymind::pinn::BridgeMatches<Tanh, tinymind::SigmoidActivationPolicy<double> >::value, "another function");
+    static_assert(!tinymind::pinn::BridgeMatches<Tanh, tinymind::ReluActivationPolicy<double> >::value, "no bridge computes it");
+}
+
 BOOST_AUTO_TEST_CASE(test_case_forward_as_linear_output)
 {
     // forwardAs with a LINEAR output activation -- the canonical PINN-field

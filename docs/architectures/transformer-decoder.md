@@ -21,7 +21,7 @@ exp LUT as the rest of the int8 family.
 
 | Header | Layer | Role |
 |--------|-------|------|
-| `cpp/qkvcache.hpp` | `QLinearKVState`, `QSoftmaxKVCache` | caller-owned autoregressive KV state (freestanding POD) |
+| `cpp/qkvcache.hpp` | `QLinearKVState`, `QSoftmaxKVCache` | caller-owned autoregressive KV state, empty until the first token |
 | `cpp/qcausalattention1d.hpp` | `QCausalAttention1D` | causal linear self-attention |
 | `cpp/qcausalattention_softmax.hpp` | `QCausalAttentionSoftmax1D` | causal softmax self-attention |
 | `cpp/qcrossattention.hpp` | `QCrossAttention1D`, `QCrossAttentionSoftmax1D` | cross-attention (linear + softmax) |

@@ -249,17 +249,16 @@ Done:
     gradient reverse-mode in one backward pass); `pinn::sgdStepReverse` is the
     reusable reverse-mode trainer step. Host-only (heap tape, gated `FLOAT && STD`)
     — the large-net option; `MultiDual` stays the freestanding-friendly default.
-15. ✅ `forwardAs` extended to any number of uniform-width hidden layers
-    (e.g. `MultilayerPerceptron`); validated against native forward on a
-    2→4→4→1 net.
+15. ✅ `forwardAs` extended to any number of hidden layers, of equal
+    (`MultilayerPerceptron`) or different widths (`HiddenLayers<...>`);
+    validated against native forward on a 2→4→4→1 and a 2→3→7→4→1 net. An
+    activation other than the network's own does not compile.
 7. ✅ Ergonomic Taylor-mode (`cpp/taylor.hpp`, `Jet<V,Order>`): arbitrary-order
    single-variable derivatives in one sweep (no nesting blow-up), validated to
    4th order for `sin`/`exp`/polynomials and 3rd order for `tanh`/`sqrt`.
 
-Remaining (minor, none blocking): variable-width `HiddenLayers<...>` in
-`forwardAs` (needs per-layer widths the public API doesn't expose);
-multi-variable high-order Taylor (the `Jet` is single-variable). Both are
-niche extensions, not gaps in PINN support.
+Remaining (minor, not blocking): multi-variable high-order Taylor (the `Jet`
+is single-variable), a niche extension and not a gap in PINN support.
 
 ## Caveats and sources
 
