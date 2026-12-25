@@ -24,6 +24,7 @@
 
 #include "include/tinymind_platform.hpp"
 #include "qaffine.hpp"
+#include "qexactsum.hpp"
 #include "qdense.hpp"
 #include "include/simd/simd_dispatch.hpp"
 
@@ -292,6 +293,18 @@ namespace tinymind {
             const InputType inputZeroPoint = input_zero_point;
             const Requantizer<AccumulatorType, OutputType> rq = requantizer;
 
+            if (detail::needsExactSum<detail::BiasRoom<InputType, WeightType, AccumulatorType, InChannels_> >(
+                    layerBiases, NumFilters_))
+            {
+                typedef detail::WeightArray<WeightType> Weights;
+                static const detail::SumShape shape = {H_, W_, InChannels_, 1, 1, 1, 1, 1, 1, 0, 0,
+                                                       H_, W_, NumFilters_, 1, false, false,
+                                                       Weights::tableBits, Weights::elementsPerTable, Weights::tableStride};
+                detail::exactForward<typename Weights::ExactTag, InputType, AccumulatorType, OutputType>(
+                    shape, input, output, layerWeights, layerBiases, inputZeroPoint, &requantizer);
+                return;
+            }
+
             if (H_ * W_ == 1)
             {
 #if defined(TINYMIND_SIMD_INT8_DOT_ROWS4)
@@ -440,6 +453,18 @@ namespace tinymind {
             const AccumulatorType* const layerBiases = biases;
             const InputType inputZeroPoint = input_zero_point;
             const Requantizer<AccumulatorType, OutputType>* const rqs = requantizers;
+
+            if (detail::needsExactSum<detail::BiasRoom<InputType, WeightType, AccumulatorType, InChannels_> >(
+                    layerBiases, NumFilters_))
+            {
+                typedef detail::WeightArray<WeightType> Weights;
+                static const detail::SumShape shape = {H_, W_, InChannels_, 1, 1, 1, 1, 1, 1, 0, 0,
+                                                       H_, W_, NumFilters_, 1, true, false,
+                                                       Weights::tableBits, Weights::elementsPerTable, Weights::tableStride};
+                detail::exactForward<typename Weights::ExactTag, InputType, AccumulatorType, OutputType>(
+                    shape, input, output, layerWeights, layerBiases, inputZeroPoint, rqs);
+                return;
+            }
 
             if (H_ * W_ == 1)
             {

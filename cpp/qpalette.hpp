@@ -341,11 +341,36 @@ namespace tinymind {
          * Random access to a palettized tensor, for the layers that read
          * their weights through detail::WeightArray (QDepthwiseConv2D).
          */
+        // One reader for every kind of palette: qexactsum.hpp passes the bits
+        // and table layout at run time.
+        template<>
+        struct WeightArray<PaletteTensor>
+        {
+            typedef PaletteTensor pointer;
+        };
+
+        template<>
+        struct ExactWeight<PaletteTensor>
+        {
+            static int32_t at(const PaletteTensor& weights, const SumShape& shape, std::size_t i)
+            {
+                const std::size_t table = (shape.elementsPerTable == 0u) ? 0u
+                    : (i / shape.elementsPerTable) * shape.tableStride;
+                return weights.values[table + paletteIndex(weights.indices, shape.tableBits, i)];
+            }
+        };
+
         template<std::size_t Bits, std::size_t ElementsPerTable, std::size_t TableStride>
         struct WeightArray<PaletteWeights<Bits, ElementsPerTable, TableStride> >
         {
             typedef PaletteTensor pointer;
             typedef int8_t value_type;
+
+            typedef PaletteTensor ExactTag;
+            static constexpr uint64_t largestMagnitude = 128;
+            static constexpr std::size_t tableBits = Bits;
+            static constexpr std::size_t elementsPerTable = ElementsPerTable;
+            static constexpr std::size_t tableStride = TableStride;
 
             static int8_t at(const pointer& weights, std::size_t i)
             {
@@ -465,6 +490,17 @@ namespace tinymind {
             const AccumulatorType* const layerBiases = biases;
             const InputType zp = input_zero_point;
             const Requantizer<AccumulatorType, OutputType>* const rqs = requantizers;
+
+            if (detail::needsExactSum<detail::BiasRoom<InputType, WeightStorage, AccumulatorType, NumInputs_> >(
+                    layerBiases, NumOutputs_))
+            {
+                typedef detail::WeightArray<WeightStorage> Weights;
+                static const detail::SumShape shape = {1, 1, NumInputs_, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, NumOutputs_, 1, true, false,
+                                                       Weights::tableBits, Weights::elementsPerTable, Weights::tableStride};
+                detail::exactForward<typename Weights::ExactTag, InputType, AccumulatorType, OutputType>(
+                    shape, input, output, packed, layerBiases, zp, rqs);
+                return;
+            }
 
             int8_t piece[Piece];
             for (std::size_t o = 0; o < NumOutputs_; ++o)
@@ -596,6 +632,18 @@ namespace tinymind {
             const AccumulatorType* const layerBiases = biases;
             const InputType inputZeroPoint = input_zero_point;
             const Requantizer<AccumulatorType, OutputType>* const rqs = requantizers;
+
+            if (detail::needsExactSum<detail::BiasRoom<InputType, WeightStorage, AccumulatorType, WeightsPerFilter> >(
+                    layerBiases, NumFilters_))
+            {
+                typedef detail::WeightArray<WeightStorage> Weights;
+                static const detail::SumShape shape = {H_, W_, InChannels_, KH_, KW_, StrideH_, StrideW_, 1, 1, PadTop_, PadLeft_,
+                                                       OutputHeight, OutputWidth, NumFilters_, 1, true, false,
+                                                       Weights::tableBits, Weights::elementsPerTable, Weights::tableStride};
+                detail::exactForward<typename Weights::ExactTag, InputType, AccumulatorType, OutputType>(
+                    shape, input, output, packed, layerBiases, inputZeroPoint, rqs);
+                return;
+            }
 
             const InputType* rows[KH_];
             int8_t filter[WeightsPerFilter];

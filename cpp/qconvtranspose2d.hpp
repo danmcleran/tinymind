@@ -25,6 +25,7 @@
 #include "include/tinymind_platform.hpp"
 #include "include/simd/simd_dispatch.hpp"
 #include "qaffine.hpp"
+#include "qexactsum.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -102,6 +103,19 @@ namespace tinymind {
             const AccumulatorType* const layerBiases = biases;
             const InputType zp = input_zero_point;
             const Requantizer<AccumulatorType, OutputType>* const rqs = requantizers;
+
+            if (detail::needsExactSum<detail::BiasRoom<InputType, WeightType, AccumulatorType, WeightsPerFilter> >(
+                    layerBiases, NumFilters_))
+            {
+                typedef detail::WeightArray<WeightType> Weights;
+                static const detail::SumShape shape = {H_, W_, InChannels_, KH_, KW_, StrideH_, StrideW_, 1, 1, PadTop_, PadLeft_,
+                                                       OutputHeight_, OutputWidth_, NumFilters_, 1, true, true,
+                                                       Weights::tableBits, Weights::elementsPerTable, Weights::tableStride};
+                detail::exactForward<typename Weights::ExactTag, InputType, AccumulatorType, OutputType>(
+                    shape, input, output, layerWeights, layerBiases, zp, rqs);
+                return;
+            }
+
             for (std::size_t oy = 0; oy < OutputHeight_; ++oy)
             {
                 for (std::size_t ox = 0; ox < OutputWidth_; ++ox)

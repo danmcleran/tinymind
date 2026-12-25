@@ -638,6 +638,14 @@ namespace tinymind {
             typedef const WeightStorage* pointer;
             typedef WeightStorage value_type;
 
+            // For qexactsum.hpp: the largest |weight|, how it reads the
+            // weights, and the value tables of palettized ones.
+            typedef WeightStorage ExactTag;
+            static constexpr uint64_t largestMagnitude = StorageMagnitude<WeightStorage>::weight;
+            static constexpr std::size_t tableBits = 0;
+            static constexpr std::size_t elementsPerTable = 0;
+            static constexpr std::size_t tableStride = 0;
+
             static WeightStorage at(pointer weights, std::size_t i)
             {
                 return weights[i];
@@ -649,6 +657,12 @@ namespace tinymind {
         {
             typedef const uint8_t* pointer;
             typedef int8_t value_type;
+
+            typedef Int4Weights ExactTag;
+            static constexpr uint64_t largestMagnitude = 8;
+            static constexpr std::size_t tableBits = 0;
+            static constexpr std::size_t elementsPerTable = 0;
+            static constexpr std::size_t tableStride = 0;
 
             static int8_t at(pointer weights, std::size_t i)
             {
