@@ -380,6 +380,7 @@ namespace tinymind {
     {
         typedef InputStorage_ InputType;
         typedef AccumType_ AccumulatorType;
+        typedef typename detail::LayerSum<InputStorage_, AccumType_>::type SumType;
         typedef OutputStorage_ OutputType;
         typedef PaletteWeights<Bits_, PerChannelTables_ ? NumInputs_ : 0u, TableStride_> WeightStorage;
 
@@ -468,14 +469,14 @@ namespace tinymind {
             int8_t piece[Piece];
             for (std::size_t o = 0; o < NumOutputs_; ++o)
             {
-                AccumulatorType acc = (layerBiases != nullptr) ? layerBiases[o] : static_cast<AccumulatorType>(0);
+                SumType acc = (layerBiases != nullptr) ? layerBiases[o] : static_cast<SumType>(0);
                 for (std::size_t i = 0; i < NumInputs_; i += Piece)
                 {
                     const std::size_t n = (NumInputs_ - i < Piece) ? NumInputs_ - i : Piece;
                     decodePalette<WeightStorage>(packed, o * NumInputs_ + i, n, piece);
-                    acc += simd::dotProductWithZeroPoint<InputType, int8_t, AccumulatorType>(input + i, piece, n, zp);
+                    acc += simd::dotProductWithZeroPoint<InputType, int8_t, SumType>(input + i, piece, n, zp);
                 }
-                output[o] = rqs[o].apply(acc);
+                output[o] = rqs[o].apply(detail::SumLimit<AccumulatorType>::of(acc));
             }
         }
     };
@@ -540,6 +541,7 @@ namespace tinymind {
     {
         typedef InputStorage_ InputType;
         typedef AccumType_ AccumulatorType;
+        typedef typename detail::LayerSum<InputStorage_, AccumType_>::type SumType;
         typedef OutputStorage_ OutputType;
 
         static constexpr std::size_t OutputHeight = (H_ + PadTop_ + PadBottom_ - KH_) / StrideH_ + 1;
@@ -604,7 +606,7 @@ namespace tinymind {
                 typename detail::ConvRowSource<InputType, H_, W_, InChannels_, KH_, StrideH_,
                                                PadTop_, PadBottom_, PadLeft_, PadRight_>::type source(input, inputZeroPoint);
                 decodePalette<WeightStorage>(packed, f * WeightsPerFilter, WeightsPerFilter, filter);
-                const AccumulatorType bias = (layerBiases != nullptr) ? layerBiases[f] : static_cast<AccumulatorType>(0);
+                const SumType bias = (layerBiases != nullptr) ? layerBiases[f] : static_cast<SumType>(0);
                 const Requantizer<AccumulatorType, OutputType> rq = rqs[f];
                 for (std::size_t oh = 0; oh < OutputHeight; ++oh)
                 {
@@ -612,13 +614,13 @@ namespace tinymind {
                     for (std::size_t ow = 0; ow < OutputWidth; ++ow)
                     {
                         const std::size_t offset = ow * StrideW_ * InChannels_;
-                        AccumulatorType acc = bias;
+                        SumType acc = bias;
                         for (std::size_t kh = 0; kh < KH_; ++kh)
                         {
-                            acc += simd::dotProductWithZeroPoint<InputType, int8_t, AccumulatorType>(
+                            acc += simd::dotProductWithZeroPoint<InputType, int8_t, SumType>(
                                 rows[kh] + offset, filter + kh * RowLength, RowLength, inputZeroPoint);
                         }
-                        output[(oh * OutputWidth + ow) * NumFilters_ + f] = rq.apply(acc);
+                        output[(oh * OutputWidth + ow) * NumFilters_ + f] = rq.apply(detail::SumLimit<AccumulatorType>::of(acc));
                     }
                 }
             }

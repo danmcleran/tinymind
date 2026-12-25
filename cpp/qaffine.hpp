@@ -907,10 +907,74 @@ namespace tinymind {
             typedef FastRequantizer<Dst_> type;
         };
 
+        // Zeroed, for the reason given at FastRequantizer64: g++ 13 reports
+        // the fields of the plain one as maybe used uninitialized in a 16x8
+        // depthwise layer with int32 biases. The int8 layers keep the plain
+        // one, whose generated code this would change.
+        struct FastRequantizerInt16 : public FastRequantizer<int16_t>
+        {
+            FastRequantizerInt16() : FastRequantizer<int16_t>()
+            {
+            }
+        };
+
+        template<>
+        struct FastRequantizerFor<int32_t, int16_t>
+        {
+            typedef FastRequantizerInt16 type;
+        };
+
         template<typename Dst_>
         struct FastRequantizerFor<int64_t, Dst_>
         {
             typedef FastRequantizer64<Dst_> type;
+        };
+
+        /**
+         * The type a layer sums its weighted inputs and its bias in. It is
+         * the accumulator, except for int16 inputs with an int32 accumulator
+         * (a 16x8 model with int32 biases): 512 full-scale products pass
+         * int32, so those are summed exactly in int64 and limitSum() then
+         * gives the requantizer the nearest int32 value. TensorFlow Lite
+         * Micro sums them in int32, which wraps; the results are the same
+         * wherever its sum fits.
+         */
+        template<typename Input_, typename Accum_>
+        struct LayerSum
+        {
+            typedef Accum_ type;
+        };
+
+        template<>
+        struct LayerSum<int16_t, int32_t>
+        {
+            typedef int64_t type;
+        };
+
+        /** sum, or the end of Accum_ nearest to it. */
+        template<typename Accum_>
+        struct SumLimit
+        {
+            static Accum_ of(Accum_ sum)
+            {
+                return sum;
+            }
+        };
+
+        template<>
+        struct SumLimit<int32_t>
+        {
+            static int32_t of(int32_t sum)
+            {
+                return sum;
+            }
+
+            static int32_t of(int64_t sum)
+            {
+                const int64_t largest = 0x7FFFFFFF;
+                const int64_t smallest = -largest - 1;
+                return static_cast<int32_t>((sum > largest) ? largest : ((sum < smallest) ? smallest : sum));
+            }
         };
 
         // Windows and weight rows up to this many bytes are copied into a

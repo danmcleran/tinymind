@@ -81,6 +81,7 @@ namespace tinymind {
         typedef InputStorage_ InputType;
         typedef int8_t WeightType;
         typedef AccumType_ AccumulatorType;
+        typedef typename detail::LayerSum<InputStorage_, AccumType_>::type SumType;
         typedef OutputStorage_ OutputType;
 
         static constexpr std::size_t GroupChannels = InChannels_ / Groups_;
@@ -122,8 +123,7 @@ namespace tinymind {
                     {
                         const std::size_t channel0 = (f / FiltersPerGroup) * GroupChannels;
                         const WeightType* const filter = layerWeights + f * WeightsPerFilter;
-                        AccumulatorType acc = (layerBiases != nullptr) ? layerBiases[f]
-                                                                       : static_cast<AccumulatorType>(0);
+                        SumType acc = (layerBiases != nullptr) ? layerBiases[f] : static_cast<SumType>(0);
                         for (std::size_t kh = 0; kh < KH_; ++kh)
                         {
                             // Padded coordinates: an input row exists from PadTop on.
@@ -141,12 +141,12 @@ namespace tinymind {
                                     continue;
                                 }
                                 const std::size_t ix = px - PadLeft_;
-                                acc += simd::dotProductWithZeroPoint<InputType, WeightType, AccumulatorType>(
+                                acc += simd::dotProductWithZeroPoint<InputType, WeightType, SumType>(
                                     input + (iy * W_ + ix) * InChannels_ + channel0,
                                     filter + (kh * KW_ + kw) * GroupChannels, GroupChannels, zp);
                             }
                         }
-                        out[f] = rqs[f].apply(acc);
+                        out[f] = rqs[f].apply(detail::SumLimit<AccumulatorType>::of(acc));
                     }
                 }
             }

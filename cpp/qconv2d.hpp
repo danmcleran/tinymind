@@ -261,11 +261,13 @@ namespace tinymind {
         template<typename InputType, typename WeightType, typename AccumType, typename OutputType,
                  std::size_t NumFilters_, std::size_t WindowLength_, std::size_t Slot_>
         inline void convTileFilterSweep(const InputType* patches, std::size_t count,
-                                        const WeightType* filterWeights, AccumType bias,
+                                        const WeightType* filterWeights,
+                                        typename LayerSum<InputType, AccumType>::type bias,
                                         InputType zeroPoint,
                                         const Requantizer<AccumType, OutputType>& rq,
                                         OutputType* out)
         {
+            typedef typename LayerSum<InputType, AccumType>::type SumType;
             // The filter's weights go in a local: an int8 store through out
             // may alias the caller's weight array, and a local it cannot, so
             // the weights can stay in registers across the outputs.
@@ -290,24 +292,25 @@ namespace tinymind {
             constexpr bool foldZeroPoint = false;
 #endif
             typename FastRequantizerFor<AccumType, OutputType>::type fast;
-            if (fast.template initWindow<WeightType>(rq, bias, WindowLength_, zeroPoint))
+            if (fast.template initWindow<WeightType>(
+                    rq, SumLimit<AccumType>::of(bias), WindowLength_, zeroPoint))
             {
-                AccumType sumW = 0;
+                SumType sumW = 0;
                 for (std::size_t i = 0; i < WindowLength_; ++i)
                 {
                     w[i] = filterWeights[i];
-                    sumW += static_cast<AccumType>(filterWeights[i]);
+                    sumW += static_cast<SumType>(filterWeights[i]);
                 }
-                const AccumType sweepBias = foldZeroPoint
-                    ? static_cast<AccumType>(bias - static_cast<AccumType>(zeroPoint) * sumW)
+                const SumType sweepBias = foldZeroPoint
+                    ? static_cast<SumType>(bias - static_cast<SumType>(zeroPoint) * sumW)
                     : bias;
                 const InputType sweepZeroPoint = foldZeroPoint ? static_cast<InputType>(0) : zeroPoint;
                 for (std::size_t t = 0; t < count; ++t)
                 {
-                    const AccumType acc = sweepBias +
-                        simd::dotProductWithZeroPoint<InputType, WeightType, AccumType>(
+                    const SumType acc = sweepBias +
+                        simd::dotProductWithZeroPoint<InputType, WeightType, SumType>(
                             patches + t * Slot_, w, WindowLength_, sweepZeroPoint);
-                    out[t * NumFilters_] = fast.apply(acc);
+                    out[t * NumFilters_] = fast.apply(SumLimit<AccumType>::of(acc));
                 }
             }
             else
@@ -318,10 +321,10 @@ namespace tinymind {
                 }
                 for (std::size_t t = 0; t < count; ++t)
                 {
-                    const AccumType acc = bias +
-                        simd::dotProductWithZeroPoint<InputType, WeightType, AccumType>(
+                    const SumType acc = bias +
+                        simd::dotProductWithZeroPoint<InputType, WeightType, SumType>(
                             patches + t * Slot_, w, WindowLength_, zeroPoint);
-                    out[t * NumFilters_] = rq.apply(acc);
+                    out[t * NumFilters_] = rq.apply(SumLimit<AccumType>::of(acc));
                 }
             }
         }
@@ -340,6 +343,7 @@ namespace tinymind {
                                            InputType zeroPoint,
                                            const Requantizer<AccumType, OutputType>* rqs)
         {
+            typedef typename LayerSum<InputType, AccumType>::type SumType;
             constexpr std::size_t windowLength = KH_ * KW_ * InChannels_;
             constexpr std::size_t slot = (windowLength + 3u) & ~static_cast<std::size_t>(3u);
             constexpr std::size_t tileCap = kConvTileMaxBytes / (slot * sizeof(InputType));
@@ -381,9 +385,9 @@ namespace tinymind {
                     for (std::size_t f = 0; f < NumFilters_; ++f)
                     {
                         const WeightType* const filterWeights = weights + f * windowLength;
-                        const AccumType bias = (biases != nullptr)
+                        const SumType bias = (biases != nullptr)
                             ? biases[f]
-                            : static_cast<AccumType>(0);
+                            : static_cast<SumType>(0);
                         const Requantizer<AccumType, OutputType> rq = rqs[PerChannel ? f : 0];
 
                         convTileFilterSweep<InputType, WeightType, AccumType, OutputType,
@@ -858,57 +862,64 @@ namespace tinymind {
                  std::size_t StrideW_, std::size_t NumFilters_, std::size_t OutputWidth>
         inline void convRowsFilterPairRow(const InputType* const* rows, OutputType* rowOut,
                                           const WeightType* w0,
-                                          AccumType bias0, AccumType bias1, InputType zeroPoint,
+                                          typename LayerSum<InputType, AccumType>::type bias0,
+                                          typename LayerSum<InputType, AccumType>::type bias1,
+                                          InputType zeroPoint,
                                           const Requantizer<AccumType, OutputType>& rq0,
                                           const Requantizer<AccumType, OutputType>& rq1)
         {
+            typedef typename LayerSum<InputType, AccumType>::type SumType;
             constexpr std::size_t rowLength = KW_ * InChannels_;
             constexpr std::size_t windowLength = KH_ * rowLength;
             constexpr std::size_t pixelStep = StrideW_ * InChannels_;
             constexpr std::size_t pairedWidth = OutputWidth & ~static_cast<std::size_t>(1u);
-            typedef simd::ConvRows2x2<InputType, WeightType, AccumType, KH_, rowLength, pixelStep, windowLength>
+            typedef simd::ConvRows2x2<InputType, WeightType, SumType, KH_, rowLength, pixelStep, windowLength>
                 Kernel;
 
             // Value-initialized: GCC cannot see that both are set whenever
             // the fast forms are used, and warns.
             typename FastRequantizerFor<AccumType, OutputType>::type fast0 = {};
             typename FastRequantizerFor<AccumType, OutputType>::type fast1 = {};
-            const bool fast0Ready = fast0.template initWindow<WeightType>(rq0, bias0, windowLength, zeroPoint);
-            const bool fast1Ready = fast1.template initWindow<WeightType>(rq1, bias1, windowLength, zeroPoint);
+            const bool fast0Ready = fast0.template initWindow<WeightType>(
+                    rq0, SumLimit<AccumType>::of(bias0), windowLength, zeroPoint);
+            const bool fast1Ready = fast1.template initWindow<WeightType>(
+                    rq1, SumLimit<AccumType>::of(bias1), windowLength, zeroPoint);
             if (fast0Ready && fast1Ready)
             {
                 for (std::size_t ow = 0; ow < pairedWidth; ow += 2)
                 {
-                    AccumType acc[4] = {bias0, bias1, bias0, bias1};
+                    SumType acc[4] = {bias0, bias1, bias0, bias1};
                     Kernel::apply(rows, ow * pixelStep, w0, zeroPoint, acc);
                     OutputType* const o = rowOut + ow * NumFilters_;
-                    o[0] = fast0.apply(acc[0]);
-                    o[1] = fast1.apply(acc[1]);
-                    o[NumFilters_] = fast0.apply(acc[2]);
-                    o[NumFilters_ + 1] = fast1.apply(acc[3]);
+                    o[0] = fast0.apply(SumLimit<AccumType>::of(acc[0]));
+                    o[1] = fast1.apply(SumLimit<AccumType>::of(acc[1]));
+                    o[NumFilters_] = fast0.apply(SumLimit<AccumType>::of(acc[2]));
+                    o[NumFilters_ + 1] = fast1.apply(SumLimit<AccumType>::of(acc[3]));
                 }
             }
             else
             {
                 for (std::size_t ow = 0; ow < pairedWidth; ow += 2)
                 {
-                    AccumType acc[4] = {bias0, bias1, bias0, bias1};
+                    SumType acc[4] = {bias0, bias1, bias0, bias1};
                     Kernel::apply(rows, ow * pixelStep, w0, zeroPoint, acc);
                     OutputType* const o = rowOut + ow * NumFilters_;
-                    o[0] = rq0.apply(acc[0]);
-                    o[1] = rq1.apply(acc[1]);
-                    o[NumFilters_] = rq0.apply(acc[2]);
-                    o[NumFilters_ + 1] = rq1.apply(acc[3]);
+                    o[0] = rq0.apply(SumLimit<AccumType>::of(acc[0]));
+                    o[1] = rq1.apply(SumLimit<AccumType>::of(acc[1]));
+                    o[NumFilters_] = rq0.apply(SumLimit<AccumType>::of(acc[2]));
+                    o[NumFilters_ + 1] = rq1.apply(SumLimit<AccumType>::of(acc[3]));
                 }
             }
             if (pairedWidth < OutputWidth)
             {
                 const std::size_t ow = pairedWidth;
                 OutputType* const o = rowOut + ow * NumFilters_;
-                o[0] = rq0.apply(bias0 + convRowsDot<InputType, WeightType, AccumType, InChannels_, KH_, KW_>(
-                                             rows, ow * pixelStep, w0, zeroPoint));
-                o[1] = rq1.apply(bias1 + convRowsDot<InputType, WeightType, AccumType, InChannels_, KH_, KW_>(
-                                             rows, ow * pixelStep, w0 + windowLength, zeroPoint));
+                o[0] = rq0.apply(SumLimit<AccumType>::of(
+                    bias0 + convRowsDot<InputType, WeightType, SumType, InChannels_, KH_, KW_>(
+                                 rows, ow * pixelStep, w0, zeroPoint)));
+                o[1] = rq1.apply(SumLimit<AccumType>::of(
+                    bias1 + convRowsDot<InputType, WeightType, SumType, InChannels_, KH_, KW_>(
+                                 rows, ow * pixelStep, w0 + windowLength, zeroPoint)));
             }
         }
 
@@ -927,6 +938,7 @@ namespace tinymind {
                                     InputType zeroPoint,
                                     const Requantizer<AccumType, OutputType>* rqs)
         {
+            typedef typename LayerSum<InputType, AccumType>::type SumType;
             constexpr std::size_t windowLength = KH_ * KW_ * InChannels_;
             constexpr std::size_t pixelStep = StrideW_ * InChannels_;
 
@@ -944,8 +956,8 @@ namespace tinymind {
                 for (std::size_t pair = 0; pair < NumFilters_ / 2; ++pair)
                 {
                     const std::size_t f = 2 * pair;
-                    const AccumType bias0 = (biases != nullptr) ? biases[f] : static_cast<AccumType>(0);
-                    const AccumType bias1 = (biases != nullptr) ? biases[f + 1] : static_cast<AccumType>(0);
+                    const SumType bias0 = (biases != nullptr) ? biases[f] : static_cast<SumType>(0);
+                    const SumType bias1 = (biases != nullptr) ? biases[f + 1] : static_cast<SumType>(0);
                     const Requantizer<AccumType, OutputType> rq0 = rqs[PerChannel ? f : 0];
                     const Requantizer<AccumType, OutputType> rq1 = rqs[PerChannel ? f + 1 : 0];
                     const WeightType* const w0 = weights + f * windowLength;
@@ -958,13 +970,13 @@ namespace tinymind {
                 {
                     // Odd filter count: the last filter alone.
                     const std::size_t f = NumFilters_ - 1;
-                    const AccumType bias = (biases != nullptr) ? biases[f] : static_cast<AccumType>(0);
+                    const SumType bias = (biases != nullptr) ? biases[f] : static_cast<SumType>(0);
                     const Requantizer<AccumType, OutputType> rq = rqs[PerChannel ? f : 0];
                     for (std::size_t ow = 0; ow < OutputWidth; ++ow)
                     {
-                        rowOut[ow * NumFilters_ + f] = rq.apply(bias +
-                            convRowsDot<InputType, WeightType, AccumType, InChannels_, KH_, KW_>(
-                                rows, ow * pixelStep, weights + f * windowLength, zeroPoint));
+                        rowOut[ow * NumFilters_ + f] = rq.apply(SumLimit<AccumType>::of(bias +
+                            convRowsDot<InputType, WeightType, SumType, InChannels_, KH_, KW_>(
+                                rows, ow * pixelStep, weights + f * windowLength, zeroPoint)));
                     }
                 }
             }

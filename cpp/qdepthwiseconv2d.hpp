@@ -150,6 +150,35 @@ namespace tinymind {
             }
         };
 
+        template<bool Narrow>
+        struct DepthwiseWideWindow
+        {
+            typedef int64_t type;
+        };
+
+        template<>
+        struct DepthwiseWideWindow<true>
+        {
+            typedef int32_t type;
+        };
+
+        // int16 inputs with an int32 accumulator (16x8 with int32 biases): the
+        // same int32 windows, or int64 ones past 256 taps, added to the bias
+        // in int64 and then limited to int32 (see LayerSum in qaffine.hpp).
+        template<typename Weight, std::size_t Taps, bool Narrow>
+        struct DepthwiseWindow<int16_t, Weight, int32_t, Taps, Narrow>
+        {
+            typedef typename DepthwiseWideWindow<Narrow>::type type;
+            static type start(int64_t)
+            {
+                return 0;
+            }
+            static int32_t finish(int64_t bias, type window)
+            {
+                return SumLimit<int32_t>::of(bias + static_cast<int64_t>(window));
+            }
+        };
+
         template<bool>
         struct DepthwiseLineTag
         {
@@ -219,6 +248,7 @@ namespace tinymind {
         typedef InputStorage_ InputType;
         typedef WeightStorage_ WeightType;
         typedef AccumType_ AccumulatorType;
+        typedef typename detail::LayerSum<InputStorage_, AccumType_>::type SumType;
         typedef OutputStorage_ OutputType;
 
         static constexpr std::size_t InputHeight  = H_;
@@ -274,7 +304,7 @@ namespace tinymind {
         // On one output, subtracting the zero point from each input costs
         // less than a second pass over the weights to fold it into the bias.
         // Not for the int16 window, whose bound assumes the raw inputs.
-        static constexpr bool FoldZeroPoint = sizeof(WindowType) == sizeof(AccumulatorType);
+        static constexpr bool FoldZeroPoint = sizeof(WindowType) == sizeof(SumType);
 
         // A one-dimensional kernel at stride 1 runs down the rows (KW == 1) or
         // along them (KH == 1), see DepthwiseUsesLines.
@@ -329,20 +359,20 @@ namespace tinymind {
 
             for (std::size_t c = 0; c < Channels_; ++c)
             {
-                AccumulatorType weightSum = static_cast<AccumulatorType>(0);
+                SumType weightSum = static_cast<SumType>(0);
                 for (std::size_t k = 0; k < Taps; ++k)
                 {
                     taps[k] = static_cast<int16_t>(WeightAccess::at(layerWeights, c * WeightsPerChannel + k));
-                    weightSum += static_cast<AccumulatorType>(taps[k]);
+                    weightSum += static_cast<SumType>(taps[k]);
                 }
-                const AccumulatorType bias = ((layerBiases != nullptr)
+                const SumType bias = ((layerBiases != nullptr)
                     ? layerBiases[c]
-                    : static_cast<AccumulatorType>(0)) -
-                    static_cast<AccumulatorType>(inputZeroPoint) * weightSum;
+                    : static_cast<SumType>(0)) -
+                    static_cast<SumType>(inputZeroPoint) * weightSum;
                 const Requantizer<AccumulatorType, OutputType> rq = rqs[c];
                 typename detail::FastRequantizerFor<AccumulatorType, OutputType>::type fast = {};
                 const bool useFast = fast.template initWindow<WeightType>(
-                    rq, bias, WeightsPerChannel, static_cast<InputType>(0));
+                    rq, detail::SumLimit<AccumulatorType>::of(bias), WeightsPerChannel, static_cast<InputType>(0));
 
                 for (std::size_t l = 0; l < Lines; ++l)
                 {
@@ -442,20 +472,20 @@ namespace tinymind {
             for (std::size_t c = 0; c < Channels_; ++c)
             {
                 WindowType taps[WeightsPerChannel];
-                AccumulatorType weightSum = static_cast<AccumulatorType>(0);
+                SumType weightSum = static_cast<SumType>(0);
                 for (std::size_t k = 0; k < WeightsPerChannel; ++k)
                 {
                     taps[k] = static_cast<WindowType>(WeightAccess::at(layerWeights, c * WeightsPerChannel + k));
-                    weightSum += static_cast<AccumulatorType>(taps[k]);
+                    weightSum += static_cast<SumType>(taps[k]);
                 }
-                const AccumulatorType bias = ((layerBiases != nullptr)
+                const SumType bias = ((layerBiases != nullptr)
                     ? layerBiases[c]
-                    : static_cast<AccumulatorType>(0)) -
-                    static_cast<AccumulatorType>(inputZeroPoint) * weightSum;
+                    : static_cast<SumType>(0)) -
+                    static_cast<SumType>(inputZeroPoint) * weightSum;
                 const Requantizer<AccumulatorType, OutputType> rq = rqs[c];
                 typename detail::FastRequantizerFor<AccumulatorType, OutputType>::type fast;
                 const bool useFast = fast.template initWindow<WeightType>(
-                    rq, bias, WeightsPerChannel, static_cast<InputType>(0));
+                    rq, detail::SumLimit<AccumulatorType>::of(bias), WeightsPerChannel, static_cast<InputType>(0));
 
                 for (std::size_t oh = 0; oh < OutputHeight; ++oh)
                 {
@@ -531,22 +561,22 @@ namespace tinymind {
             for (std::size_t c = 0; c < Channels_; ++c)
             {
                 WindowType taps[WeightsPerChannel];
-                AccumulatorType weightSum = static_cast<AccumulatorType>(0);
+                SumType weightSum = static_cast<SumType>(0);
                 for (std::size_t k = 0; k < WeightsPerChannel; ++k)
                 {
                     taps[k] = static_cast<WindowType>(WeightAccess::at(layerWeights, c * WeightsPerChannel + k));
-                    weightSum += static_cast<AccumulatorType>(taps[k]);
+                    weightSum += static_cast<SumType>(taps[k]);
                 }
-                const AccumulatorType bias = ((layerBiases != nullptr)
+                const SumType bias = ((layerBiases != nullptr)
                     ? layerBiases[c]
-                    : static_cast<AccumulatorType>(0)) -
-                    static_cast<AccumulatorType>(inputZeroPoint) * weightSum;
+                    : static_cast<SumType>(0)) -
+                    static_cast<SumType>(inputZeroPoint) * weightSum;
                 const Requantizer<AccumulatorType, OutputType> rq = rqs[c];
                 // The zero point is in the bias, so the window's products are
                 // of x by w, and their bound is that of a zero point of 0.
                 typename detail::FastRequantizerFor<AccumulatorType, OutputType>::type fast;
                 const bool useFast = fast.template initWindow<WeightType>(
-                    rq, bias, WeightsPerChannel, static_cast<InputType>(0));
+                    rq, detail::SumLimit<AccumulatorType>::of(bias), WeightsPerChannel, static_cast<InputType>(0));
 
                 std::size_t next = 0; // the next padded row to build
                 for (std::size_t oh = 0; oh < OutputHeight; ++oh)
@@ -632,24 +662,25 @@ namespace tinymind {
             for (std::size_t c = 0; c < Channels_; ++c)
             {
                 WindowType taps[WeightsPerChannel];
-                AccumulatorType weightSum = static_cast<AccumulatorType>(0);
+                SumType weightSum = static_cast<SumType>(0);
                 for (std::size_t k = 0; k < WeightsPerChannel; ++k)
                 {
                     taps[k] = static_cast<WindowType>(WeightAccess::at(layerWeights, c * WeightsPerChannel + k));
-                    weightSum += static_cast<AccumulatorType>(taps[k]);
+                    weightSum += static_cast<SumType>(taps[k]);
                 }
 
-                const AccumulatorType bias = ((layerBiases != nullptr)
+                const SumType bias = ((layerBiases != nullptr)
                     ? layerBiases[c]
-                    : static_cast<AccumulatorType>(0)) -
-                    static_cast<AccumulatorType>(inputZeroPoint) * weightSum;
+                    : static_cast<SumType>(0)) -
+                    static_cast<SumType>(inputZeroPoint) * weightSum;
                 const Requantizer<AccumulatorType, OutputType> rq = rqs[c];
 
                 // The pixel loop is written out twice, once with the
                 // requantizer's FastRequantizer form and once with the
                 // Requantizer itself, chosen per channel.
                 typename detail::FastRequantizerFor<AccumulatorType, OutputType>::type fast;
-                if (fast.template initWindow<WeightType>(rq, bias, WeightsPerChannel, static_cast<InputType>(0)))
+                if (fast.template initWindow<WeightType>(
+                        rq, detail::SumLimit<AccumulatorType>::of(bias), WeightsPerChannel, static_cast<InputType>(0)))
                 {
                     for (std::size_t oh = 0; oh < OutputHeight; ++oh)
                     {
@@ -810,19 +841,19 @@ namespace tinymind {
                                                                        AccumulatorType, OutputType>::value>());
             for (; c < Channels_; ++c)
             {
-                AccumulatorType weightSum = static_cast<AccumulatorType>(0);
+                SumType weightSum = static_cast<SumType>(0);
                 if (!FoldZeroPoint)
                 {
                     for (std::size_t k = 0; k < WeightsPerChannel; ++k)
                     {
-                        weightSum += static_cast<AccumulatorType>(
+                        weightSum += static_cast<SumType>(
                             WeightAccess::at(layerWeights, c * WeightsPerChannel + k));
                     }
                 }
-                const AccumulatorType bias = ((layerBiases != nullptr)
+                const SumType bias = ((layerBiases != nullptr)
                     ? layerBiases[c]
-                    : static_cast<AccumulatorType>(0)) -
-                    static_cast<AccumulatorType>(inputZeroPoint) * weightSum;
+                    : static_cast<SumType>(0)) -
+                    static_cast<SumType>(inputZeroPoint) * weightSum;
                 const WindowType zp = FoldZeroPoint ? static_cast<WindowType>(inputZeroPoint)
                                                     : static_cast<WindowType>(0);
 

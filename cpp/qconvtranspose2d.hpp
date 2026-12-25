@@ -76,6 +76,7 @@ namespace tinymind {
         typedef InputStorage_ InputType;
         typedef int8_t WeightType;
         typedef AccumType_ AccumulatorType;
+        typedef typename detail::LayerSum<InputStorage_, AccumType_>::type SumType;
         typedef OutputStorage_ OutputType;
 
         static constexpr std::size_t OutputHeight = OutputHeight_;
@@ -108,8 +109,7 @@ namespace tinymind {
                     OutputType* const out = output + (oy * OutputWidth_ + ox) * NumFilters_;
                     for (std::size_t f = 0; f < NumFilters_; ++f)
                     {
-                        AccumulatorType acc = (layerBiases != nullptr) ? layerBiases[f]
-                                                                       : static_cast<AccumulatorType>(0);
+                        SumType acc = (layerBiases != nullptr) ? layerBiases[f] : static_cast<SumType>(0);
                         for (std::size_t ky = 0; ky < KH_; ++ky)
                         {
                             // Source row: (oy + PadTop - ky) / StrideH, when it divides.
@@ -127,12 +127,12 @@ namespace tinymind {
                                     continue;
                                 }
                                 const std::size_t ix = (tx - kx) / StrideW_;
-                                acc += simd::dotProductWithZeroPoint<InputType, WeightType, AccumulatorType>(
+                                acc += simd::dotProductWithZeroPoint<InputType, WeightType, SumType>(
                                     input + (iy * W_ + ix) * InChannels_,
                                     layerWeights + ((f * KH_ + ky) * KW_ + kx) * InChannels_, InChannels_, zp);
                             }
                         }
-                        out[f] = rqs[f].apply(acc);
+                        out[f] = rqs[f].apply(detail::SumLimit<AccumulatorType>::of(acc));
                     }
                 }
             }

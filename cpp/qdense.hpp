@@ -139,6 +139,7 @@ namespace tinymind {
         typedef InputStorage_ InputType;
         typedef WeightStorage_ WeightType;
         typedef AccumType_ AccumulatorType;
+        typedef typename detail::LayerSum<InputStorage_, AccumType_>::type SumType;
         typedef OutputStorage_ OutputType;
 
         static constexpr std::size_t InputLength = NumInputs_;
@@ -176,16 +177,15 @@ namespace tinymind {
             {
                 for (std::size_t o = 0; o < NumOutputs_; ++o)
                 {
-                    AccumulatorType acc = (layerBiases != nullptr)
+                    SumType acc = (layerBiases != nullptr)
                         ? layerBiases[o]
-                        : static_cast<AccumulatorType>(0);
+                        : static_cast<SumType>(0);
 
                     const WeightType* w_row = layerWeights + o * NumInputs_;
-                    acc += simd::dotProductWithZeroPoint<InputType, WeightType,
-                                                         AccumulatorType>(
+                    acc += simd::dotProductWithZeroPoint<InputType, WeightType, SumType>(
                         input, w_row, NumInputs_, inputZeroPoint);
 
-                    output[o] = rq.applyOneRounding(acc);
+                    output[o] = rq.applyOneRounding(detail::SumLimit<AccumulatorType>::of(acc));
                 }
                 return;
             }
@@ -193,16 +193,15 @@ namespace tinymind {
 
             for (std::size_t o = 0; o < NumOutputs_; ++o)
             {
-                AccumulatorType acc = (layerBiases != nullptr)
+                SumType acc = (layerBiases != nullptr)
                     ? layerBiases[o]
-                    : static_cast<AccumulatorType>(0);
+                    : static_cast<SumType>(0);
 
                 const WeightType* w_row = layerWeights + o * NumInputs_;
-                acc += simd::dotProductWithZeroPoint<InputType, WeightType,
-                                                     AccumulatorType>(
+                acc += simd::dotProductWithZeroPoint<InputType, WeightType, SumType>(
                     input, w_row, NumInputs_, inputZeroPoint);
 
-                output[o] = rq.apply(acc);
+                output[o] = rq.apply(detail::SumLimit<AccumulatorType>::of(acc));
             }
         }
     };
