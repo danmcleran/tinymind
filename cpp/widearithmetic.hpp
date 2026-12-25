@@ -26,6 +26,7 @@
 
 #include <cstdint>
 
+#include "include/tinymind_traits.hpp"
 #include "qformat.hpp"
 
 namespace tinymind {
@@ -97,6 +98,59 @@ namespace tinymind {
                 const SumType largest = static_cast<SumType>(ValueType::QFormatMaxValue());
 
                 return ValueType(static_cast<WordType>((sum > largest) ? largest : sum));
+            }
+        };
+
+        // a - b, or the nearest value the format has if that does not fit.
+        // For an error that training follows: wrapped, it has the wrong sign,
+        // and the weights move away from the target. Types other than QValue
+        // subtract as usual.
+        template<typename ValueType, bool IsFixedPoint = IsQValue<ValueType>::value>
+        struct LimitedDifference
+        {
+            static ValueType of(ValueType const& a, ValueType const& b)
+            {
+                return a - b;
+            }
+        };
+
+        template<typename ValueType>
+        struct LimitedDifference<ValueType, true>
+        {
+            static ValueType of(ValueType const& a, ValueType const& b)
+            {
+                typedef typename ValueType::FullWidthValueType FullWidthValueType;
+
+                ValueType difference;
+                difference.setValue(MinMaxSaturatePolicy<FullWidthValueType>::saturate(
+                    a.getValue(), b.getValue(), ValueType::QFormatMinValue(), ValueType::QFormatMaxValue(), SubtractionOp));
+
+                return difference;
+            }
+        };
+
+        // numerator / denominator for constants such as a percentage over 100.
+        // Neither has to fit the format, as 100 does not in Q4.12; a quotient
+        // that does not fit is the format's largest value.
+        template<typename ValueType, bool IsFloat = tinymind::is_floating_point<ValueType>::value>
+        struct ConstantRatio
+        {
+            static ValueType of(const unsigned numerator, const unsigned denominator)
+            {
+                typedef WideArithmetic<ValueType> Wide;
+                typedef typename Wide::SumType SumType;
+
+                return Wide::narrow(static_cast<SumType>((static_cast<SumType>(numerator) << ValueType::NumberOfFractionalBits)
+                                                         / static_cast<SumType>(denominator)));
+            }
+        };
+
+        template<typename ValueType>
+        struct ConstantRatio<ValueType, true>
+        {
+            static ValueType of(const unsigned numerator, const unsigned denominator)
+            {
+                return static_cast<ValueType>(numerator) / static_cast<ValueType>(denominator);
             }
         };
     }

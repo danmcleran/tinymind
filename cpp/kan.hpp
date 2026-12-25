@@ -28,6 +28,7 @@
 
 #include "bspline.hpp"
 #include "kanTransferFunctions.hpp"
+#include "widearithmetic.hpp"
 
 namespace tinymind {
 
@@ -853,7 +854,7 @@ namespace tinymind {
             for (size_t neuron = 0; neuron < OutputLayerType::NumberOfNeuronsInLayer; ++neuron)
             {
                 const ValueType outputValue = outputLayer.getOutputValueForNeuron(neuron);
-                const ValueType delta = targetValues[neuron] - outputValue;
+                const ValueType delta = detail::LimitedDifference<ValueType>::of(targetValues[neuron], outputValue);
                 outputLayer.setNodeDeltaForNeuron(neuron, delta);
             }
         }

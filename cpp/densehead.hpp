@@ -30,6 +30,7 @@
 #include "include/tinymind_rounding.hpp"
 #include "include/tinymind_traits.hpp"
 #include "activationFunctions.hpp"
+#include "widearithmetic.hpp"
 
 namespace tinymind {
     namespace detail
@@ -117,7 +118,8 @@ namespace tinymind {
     /**
      * Linear output with squared-error loss L = 0.5 x sum((t - z)^2), for a
      * regression head or a classifier that regresses a one-hot target.
-     * delta = t - z. Arithmetic only: no lookup table, no <cmath>.
+     * delta = t - z, limited to the range of a fixed-point format. Arithmetic
+     * only: no lookup table, no <cmath>.
      */
     template<typename ValueType>
     struct SquaredErrorHeadLoss
@@ -126,7 +128,7 @@ namespace tinymind {
         {
             for (size_t k = 0; k < count; ++k)
             {
-                deltas[k] = targets[k] - logits[k];
+                deltas[k] = detail::LimitedDifference<ValueType>::of(targets[k], logits[k]);
             }
         }
     };
