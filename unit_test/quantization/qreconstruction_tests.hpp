@@ -160,6 +160,44 @@ BOOST_AUTO_TEST_CASE(qreconstruction_error_extremes)
     BOOST_TEST(Narrow::score(UINT64_MAX, 7u) == 65535u);
 }
 
+BOOST_AUTO_TEST_CASE(qreconstruction_error_of_very_long_inputs)
+{
+    // The largest int16 error wrapped the sum past 53,025,905 values, and the
+    // score fell from 65535 to 5182 (#423).
+    typedef ::tinymind::QReconstructionError<int16_t> Wide;
+    const Wide wide = {8 << 20, -32768, 32767};
+    const size_t fits = 53025905u;
+    const size_t count = 53030000u;
+    {
+        const std::vector<int16_t> top(count, static_cast<int16_t>(32767));
+        const std::vector<int16_t> bottom(count, static_cast<int16_t>(-32768));
+        BOOST_TEST(wide.squaredError(top.data(), bottom.data(), fits) == fits * (589815ull * 589815ull));
+        const uint64_t sum = wide.squaredError(top.data(), bottom.data(), count);
+        BOOST_TEST(sum == UINT64_MAX);
+        BOOST_TEST(Wide::score(sum, static_cast<uint32_t>(count)) == 65535u);
+        BOOST_TEST(wide.score(top.data(), bottom.data(), count) == 65535u);
+        BOOST_TEST(wide.score(top.data(), bottom.data(), fits) == 65535u);
+    }
+
+    // The sum does not depend on the blocks it is formed in.
+    const int8_t x[7] = {10, -20, 30, 127, -128, 5, 0};
+    const int8_t y[7] = {13, -20, 26, -128, 127, 5, 1};
+    const ::tinymind::QReconstructionError<int8_t> narrow = {1 << 20, 3, 3};
+    for (size_t block = 1; block <= 8; ++block)
+    {
+        BOOST_TEST(narrow.squaredErrorInBlocks(x, y, 7, block) == narrow.squaredError(x, y, 7));
+    }
+
+    // Counts past 32 bits: 2^32 values were scored as 0 values, which is 0.
+    const uint64_t many = static_cast<uint64_t>(1) << 32;
+    BOOST_TEST(Wide::scoreOfMany(many * 10000u, many) == 100u);
+    BOOST_TEST(Wide::scoreOfMany(many * 6u * 10000u, many * 6u) == 100u);
+    BOOST_TEST(Wide::scoreOfMany(UINT64_MAX, many * 6u) == 65535u);
+    BOOST_TEST(Wide::scoreOfMany(30000u, 3u) == 100u);
+    typedef ::tinymind::QReconstructionError<int8_t> Narrow;
+    BOOST_TEST(Narrow::scoreOfMany(many * 256u * 25u, many) == 1280u);  // 5 steps
+}
+
 BOOST_AUTO_TEST_CASE(qreconstruction_error_builder_refuses_grids_it_cannot_score)
 {
     const ::tinymind::QReconstructionError<int8_t> before = {11, 12, 13};
