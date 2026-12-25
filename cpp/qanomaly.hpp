@@ -588,6 +588,7 @@ namespace tinymind {
             typedef uint32_t SquareType;
             static const int32_t fractionBits = 4;
             static const int32_t scoreShift = 8;   // a mean in Q8 to one in Q16, whose root is Q8
+            static const uint64_t safeCount = static_cast<uint64_t>(1) << 33;   // values whose sum always fits
         };
 
         // int16: whole output steps, at most 65535 * 9, so a square is below
@@ -599,6 +600,7 @@ namespace tinymind {
             typedef uint64_t SquareType;
             static const int32_t fractionBits = 0;
             static const int32_t scoreShift = 0;
+            static const uint64_t safeCount = static_cast<uint64_t>(1) << 25;
         };
 
     } // namespace qanomaly_detail
@@ -627,9 +629,10 @@ namespace tinymind {
      * input_zero_point,
      * output_zero_point : the two grids' zero points
      *
-     * To score a clip of several windows by its mean squared error, add up
-     * squaredError() over the windows and pass the sum and the number of
-     * values to score(sum, count); 2^25 values never overflow the sum.
+     * To score a clip of several windows by its mean squared error, pass each
+     * window's total on to the next squaredError(), and the last total with
+     * the number of values to score(). The total stops at UINT64_MAX,
+     * which scores 65535, so a clip has no length limit.
      */
     template<typename T = int8_t>
     struct QReconstructionError
@@ -640,9 +643,84 @@ namespace tinymind {
         int32_t input_zero_point;
         int32_t output_zero_point;
 
-        // The sum of e_i^2, in 1/256 of a squared output step (int8_t) or
-        // squared output steps (int16_t).
-        uint64_t squaredError(const T* input, const T* output, std::size_t n) const
+        // total plus the sum of e_i^2, in 1/256 of a squared output step
+        // (int8_t) or squared output steps (int16_t); UINT64_MAX when it does
+        // not fit.
+        uint64_t squaredError(const T* input, const T* output, std::size_t n, uint64_t total = 0) const
+        {
+            // One comparison per call instead of one per value. With a 32-bit
+            // size_t it is always true for int8_t, and the compiler drops it.
+            const uint64_t safeCount = Traits::safeCount;
+            if (static_cast<uint64_t>(n) <= safeCount)
+            {
+                return addLimited(total, sumOfSquares(input, output, n));
+            }
+            return squaredErrorInBlocks(input, output, n, static_cast<std::size_t>(safeCount), total);
+        }
+
+        // squaredError() of any number of values, checking the total after every
+        // blockSize of them. A blockSize outside 1 to Traits::safeCount counts
+        // as Traits::safeCount.
+        TINYMIND_NOINLINE uint64_t squaredErrorInBlocks(const T* input, const T* output, std::size_t n, std::size_t blockSize, uint64_t total = 0) const
+        {
+            const uint64_t safeCount = Traits::safeCount;
+            const uint64_t block = ((blockSize == 0u) || (static_cast<uint64_t>(blockSize) > safeCount))
+                ? safeCount : static_cast<uint64_t>(blockSize);
+            while (n > 0u)
+            {
+                const std::size_t count = (static_cast<uint64_t>(n) < block) ? n : static_cast<std::size_t>(block);
+                total = addLimited(total, sumOfSquares(input, output, count));
+                input += count;
+                output += count;
+                n -= count;
+            }
+            return total;
+        }
+
+        // The score of count values whose squaredError() adds up to sum; 0
+        // when count is 0.
+        static uint16_t score(uint64_t sum, uint64_t count)
+        {
+            if (count == 0u)
+            {
+                return 0u;
+            }
+            if (count > UINT32_MAX)
+            {
+                if (sum == UINT64_MAX)
+                {
+                    return 65535u;
+                }
+                // Halving the sum and the count together keeps their quotient.
+                while (count > UINT32_MAX)
+                {
+                    sum >>= 1;
+                    count >>= 1;
+                }
+            }
+            if (sum >= (count << (32 - Traits::scoreShift)))
+            {
+                return 65535u;
+            }
+            uint32_t remainder = 0;
+            return static_cast<uint16_t>(
+                detail::isqrt32(static_cast<uint32_t>((sum << Traits::scoreShift) / static_cast<uint32_t>(count)), remainder));
+        }
+
+        uint16_t score(const T* input, const T* output, std::size_t n) const
+        {
+            return score(squaredError(input, output, n), static_cast<uint64_t>(n));
+        }
+
+    private:
+        static uint64_t addLimited(uint64_t total, uint64_t sum)
+        {
+            return (sum > (UINT64_MAX - total)) ? UINT64_MAX : (total + sum);
+        }
+
+        // The sum of e_i^2 of at most Traits::safeCount values, which both
+        // callers above limit it to.
+        uint64_t sumOfSquares(const T* input, const T* output, std::size_t n) const
         {
             typedef typename Traits::ProductType ProductType;
             typedef typename Traits::SquareType SquareType;
@@ -657,28 +735,6 @@ namespace tinymind {
                 sum += static_cast<SquareType>(static_cast<ProductType>(e) * e);
             }
             return sum;
-        }
-
-        // The score of count values whose squaredError() adds up to sum; 0
-        // when count is 0.
-        static uint16_t score(uint64_t sum, uint32_t count)
-        {
-            if (count == 0u)
-            {
-                return 0u;
-            }
-            if (sum >= (static_cast<uint64_t>(count) << (32 - Traits::scoreShift)))
-            {
-                return 65535u;
-            }
-            uint32_t remainder = 0;
-            return static_cast<uint16_t>(
-                detail::isqrt32(static_cast<uint32_t>((sum << Traits::scoreShift) / count), remainder));
-        }
-
-        uint16_t score(const T* input, const T* output, std::size_t n) const
-        {
-            return score(squaredError(input, output, n), static_cast<uint32_t>(n));
         }
     };
 
