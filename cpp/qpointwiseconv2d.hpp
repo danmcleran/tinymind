@@ -72,10 +72,11 @@ namespace tinymind {
         template<typename InputType, typename WeightType, typename AccumType, typename OutputType,
                  std::size_t Pixels_, std::size_t InChannels_, std::size_t NumFilters_>
         inline void pointwiseFilterSweep(const InputType* input, const WeightType* filterWeights,
-                                         AccumType bias, InputType zeroPoint,
+                                         typename LayerSum<InputType, AccumType>::type bias, InputType zeroPoint,
                                          const Requantizer<AccumType, OutputType>& rq,
                                          OutputType* out)
         {
+            typedef typename LayerSum<InputType, AccumType>::type SumType;
 #if defined(TINYMIND_SIMD_SCALAR_ONLY)
             // Without a SIMD backend the dot product is the inlined scalar
             // loop, so the zero point is folded into the bias once per
@@ -90,25 +91,26 @@ namespace tinymind {
             // qconv2d.hpp, where longer folded windows ran slower).
             if (InChannels_ <= 16)
             {
-                AccumType weightSum = static_cast<AccumType>(0);
+                SumType weightSum = static_cast<SumType>(0);
                 for (std::size_t i = 0; i < InChannels_; ++i)
                 {
-                    weightSum += static_cast<AccumType>(filterWeights[i]);
+                    weightSum += static_cast<SumType>(filterWeights[i]);
                 }
-                bias -= static_cast<AccumType>(zeroPoint) * weightSum;
+                bias -= static_cast<SumType>(zeroPoint) * weightSum;
                 zeroPoint = static_cast<InputType>(0);
             }
 #endif
             typename FastRequantizerFor<AccumType, OutputType>::type fast;
-            if (fast.template initWindow<WeightType>(rq, bias, InChannels_, zeroPoint))
+            if (fast.template initWindow<WeightType>(
+                    rq, SumLimit<AccumType>::of(bias), InChannels_, zeroPoint))
             {
                 const FilterWeights<WeightType, InChannels_> w(filterWeights);
                 for (std::size_t p = 0; p < Pixels_; ++p)
                 {
-                    const AccumType acc = bias +
-                        simd::dotProductWithZeroPoint<InputType, WeightType, AccumType>(
+                    const SumType acc = bias +
+                        simd::dotProductWithZeroPoint<InputType, WeightType, SumType>(
                             input + p * InChannels_, w.data(), InChannels_, zeroPoint);
-                    out[p * NumFilters_] = fast.apply(acc);
+                    out[p * NumFilters_] = fast.apply(SumLimit<AccumType>::of(acc));
                 }
             }
             else
@@ -116,10 +118,10 @@ namespace tinymind {
                 const FilterWeights<WeightType, InChannels_> w(filterWeights);
                 for (std::size_t p = 0; p < Pixels_; ++p)
                 {
-                    const AccumType acc = bias +
-                        simd::dotProductWithZeroPoint<InputType, WeightType, AccumType>(
+                    const SumType acc = bias +
+                        simd::dotProductWithZeroPoint<InputType, WeightType, SumType>(
                             input + p * InChannels_, w.data(), InChannels_, zeroPoint);
-                    out[p * NumFilters_] = rq.apply(acc);
+                    out[p * NumFilters_] = rq.apply(SumLimit<AccumType>::of(acc));
                 }
             }
         }
@@ -148,33 +150,38 @@ namespace tinymind {
         template<typename InputType, typename WeightType, typename AccumType, typename OutputType,
                  std::size_t Pixels_, std::size_t InChannels_, std::size_t NumFilters_>
         inline void pointwiseFilterPairSweep(const InputType* input, const WeightType* w0,
-                                             AccumType bias0, AccumType bias1, InputType zeroPoint,
+                                             typename LayerSum<InputType, AccumType>::type bias0,
+                                             typename LayerSum<InputType, AccumType>::type bias1,
+                                             InputType zeroPoint,
                                              const Requantizer<AccumType, OutputType>& rq0,
                                              const Requantizer<AccumType, OutputType>& rq1,
                                              OutputType* out)
         {
+            typedef typename LayerSum<InputType, AccumType>::type SumType;
             constexpr std::size_t pairedPixels = Pixels_ & ~static_cast<std::size_t>(1u);
-            typedef simd::ConvRows2x2<InputType, WeightType, AccumType, 1, InChannels_, InChannels_, InChannels_>
+            typedef simd::ConvRows2x2<InputType, WeightType, SumType, 1, InChannels_, InChannels_, InChannels_>
                 Kernel;
 
             // Value-initialized: GCC cannot see that both are set whenever
             // the fast forms are used, and warns.
             typename FastRequantizerFor<AccumType, OutputType>::type fast0 = {};
             typename FastRequantizerFor<AccumType, OutputType>::type fast1 = {};
-            const bool fast0Ready = fast0.template initWindow<WeightType>(rq0, bias0, InChannels_, zeroPoint);
-            const bool fast1Ready = fast1.template initWindow<WeightType>(rq1, bias1, InChannels_, zeroPoint);
+            const bool fast0Ready = fast0.template initWindow<WeightType>(
+                    rq0, SumLimit<AccumType>::of(bias0), InChannels_, zeroPoint);
+            const bool fast1Ready = fast1.template initWindow<WeightType>(
+                    rq1, SumLimit<AccumType>::of(bias1), InChannels_, zeroPoint);
             if (fast0Ready && fast1Ready)
             {
                 for (std::size_t p = 0; p < pairedPixels; p += 2)
                 {
                     const InputType* const rows[1] = {input + p * InChannels_};
-                    AccumType acc[4] = {bias0, bias1, bias0, bias1};
+                    SumType acc[4] = {bias0, bias1, bias0, bias1};
                     Kernel::apply(rows, 0, w0, zeroPoint, acc);
                     OutputType* const o = out + p * NumFilters_;
-                    o[0] = fast0.apply(acc[0]);
-                    o[1] = fast1.apply(acc[1]);
-                    o[NumFilters_] = fast0.apply(acc[2]);
-                    o[NumFilters_ + 1] = fast1.apply(acc[3]);
+                    o[0] = fast0.apply(SumLimit<AccumType>::of(acc[0]));
+                    o[1] = fast1.apply(SumLimit<AccumType>::of(acc[1]));
+                    o[NumFilters_] = fast0.apply(SumLimit<AccumType>::of(acc[2]));
+                    o[NumFilters_ + 1] = fast1.apply(SumLimit<AccumType>::of(acc[3]));
                 }
             }
             else
@@ -182,23 +189,25 @@ namespace tinymind {
                 for (std::size_t p = 0; p < pairedPixels; p += 2)
                 {
                     const InputType* const rows[1] = {input + p * InChannels_};
-                    AccumType acc[4] = {bias0, bias1, bias0, bias1};
+                    SumType acc[4] = {bias0, bias1, bias0, bias1};
                     Kernel::apply(rows, 0, w0, zeroPoint, acc);
                     OutputType* const o = out + p * NumFilters_;
-                    o[0] = rq0.apply(acc[0]);
-                    o[1] = rq1.apply(acc[1]);
-                    o[NumFilters_] = rq0.apply(acc[2]);
-                    o[NumFilters_ + 1] = rq1.apply(acc[3]);
+                    o[0] = rq0.apply(SumLimit<AccumType>::of(acc[0]));
+                    o[1] = rq1.apply(SumLimit<AccumType>::of(acc[1]));
+                    o[NumFilters_] = rq0.apply(SumLimit<AccumType>::of(acc[2]));
+                    o[NumFilters_ + 1] = rq1.apply(SumLimit<AccumType>::of(acc[3]));
                 }
             }
             if (pairedPixels < Pixels_)
             {
                 const InputType* const x = input + pairedPixels * InChannels_;
                 OutputType* const o = out + pairedPixels * NumFilters_;
-                o[0] = rq0.apply(bias0 + simd::dotProductWithZeroPoint<InputType, WeightType, AccumType>(
-                                             x, w0, InChannels_, zeroPoint));
-                o[1] = rq1.apply(bias1 + simd::dotProductWithZeroPoint<InputType, WeightType, AccumType>(
-                                             x, w0 + InChannels_, InChannels_, zeroPoint));
+                o[0] = rq0.apply(SumLimit<AccumType>::of(
+                    bias0 + simd::dotProductWithZeroPoint<InputType, WeightType, SumType>(
+                                 x, w0, InChannels_, zeroPoint)));
+                o[1] = rq1.apply(SumLimit<AccumType>::of(
+                    bias1 + simd::dotProductWithZeroPoint<InputType, WeightType, SumType>(
+                                 x, w0 + InChannels_, InChannels_, zeroPoint)));
             }
         }
 
@@ -211,11 +220,12 @@ namespace tinymind {
                                         const WeightType* weights, const AccumType* biases,
                                         InputType zeroPoint, const Requantizer<AccumType, OutputType>* rqs)
         {
+            typedef typename LayerSum<InputType, AccumType>::type SumType;
             for (std::size_t pair = 0; pair < NumFilters_ / 2; ++pair)
             {
                 const std::size_t f = 2 * pair;
-                const AccumType bias0 = (biases != nullptr) ? biases[f] : static_cast<AccumType>(0);
-                const AccumType bias1 = (biases != nullptr) ? biases[f + 1] : static_cast<AccumType>(0);
+                const SumType bias0 = (biases != nullptr) ? biases[f] : static_cast<SumType>(0);
+                const SumType bias1 = (biases != nullptr) ? biases[f + 1] : static_cast<SumType>(0);
                 const Requantizer<AccumType, OutputType> rq0 = rqs[PerChannel ? f : 0];
                 const Requantizer<AccumType, OutputType> rq1 = rqs[PerChannel ? f + 1 : 0];
                 pointwiseFilterPairSweep<InputType, WeightType, AccumType, OutputType,
@@ -225,7 +235,7 @@ namespace tinymind {
             if ((NumFilters_ & 1u) != 0)
             {
                 const std::size_t f = NumFilters_ - 1;
-                const AccumType bias = (biases != nullptr) ? biases[f] : static_cast<AccumType>(0);
+                const SumType bias = (biases != nullptr) ? biases[f] : static_cast<SumType>(0);
                 pointwiseFilterSweep<InputType, WeightType, AccumType, OutputType,
                                      Pixels_, InChannels_, NumFilters_>(
                     input, weights + f * InChannels_, bias, zeroPoint, rqs[PerChannel ? f : 0], output + f);
@@ -248,6 +258,7 @@ namespace tinymind {
         typedef InputStorage_ InputType;
         typedef WeightStorage_ WeightType;
         typedef AccumType_ AccumulatorType;
+        typedef typename detail::LayerSum<InputStorage_, AccumType_>::type SumType;
         typedef OutputStorage_ OutputType;
 
         static constexpr std::size_t InputHeight   = H_;
@@ -305,28 +316,28 @@ namespace tinymind {
                 {
                     for (std::size_t f = 0; f < NumFilters_; ++f)
                     {
-                        const AccumulatorType bias = (layerBiases != nullptr)
+                        const SumType bias = (layerBiases != nullptr)
                             ? layerBiases[f]
-                            : static_cast<AccumulatorType>(0);
-                        const AccumulatorType acc = bias +
-                            simd::dotProductWithZeroPoint<InputType, WeightType, AccumulatorType>(
+                            : static_cast<SumType>(0);
+                        const SumType acc = bias +
+                            simd::dotProductWithZeroPoint<InputType, WeightType, SumType>(
                                 input, layerWeights + f * WeightsPerFilter, InChannels_,
                                 inputZeroPoint);
-                        output[f] = rq.applyOneRounding(acc);
+                        output[f] = rq.applyOneRounding(detail::SumLimit<AccumulatorType>::of(acc));
                     }
                     return;
                 }
 #endif
                 for (std::size_t f = 0; f < NumFilters_; ++f)
                 {
-                    const AccumulatorType bias = (layerBiases != nullptr)
+                    const SumType bias = (layerBiases != nullptr)
                         ? layerBiases[f]
-                        : static_cast<AccumulatorType>(0);
-                    const AccumulatorType acc = bias +
-                        simd::dotProductWithZeroPoint<InputType, WeightType, AccumulatorType>(
+                        : static_cast<SumType>(0);
+                    const SumType acc = bias +
+                        simd::dotProductWithZeroPoint<InputType, WeightType, SumType>(
                             input, layerWeights + f * WeightsPerFilter, InChannels_,
                             inputZeroPoint);
-                    output[f] = rq.apply(acc);
+                    output[f] = rq.apply(detail::SumLimit<AccumulatorType>::of(acc));
                 }
                 return;
             }
@@ -362,9 +373,9 @@ namespace tinymind {
             for (std::size_t f = 0; f < NumFilters_; ++f)
             {
                 const WeightType* const filterWeights = layerWeights + f * WeightsPerFilter;
-                const AccumulatorType bias = (layerBiases != nullptr)
+                const SumType bias = (layerBiases != nullptr)
                     ? layerBiases[f]
-                    : static_cast<AccumulatorType>(0);
+                    : static_cast<SumType>(0);
 
                 detail::pointwiseFilterSweep<InputType, WeightType, AccumulatorType, OutputType,
                                              H_ * W_, InChannels_, NumFilters_>(
@@ -396,6 +407,7 @@ namespace tinymind {
         typedef InputStorage_ InputType;
         typedef WeightStorage_ WeightType;
         typedef AccumType_ AccumulatorType;
+        typedef typename detail::LayerSum<InputStorage_, AccumType_>::type SumType;
         typedef OutputStorage_ OutputType;
 
         static constexpr std::size_t InputHeight   = H_;
@@ -459,28 +471,28 @@ namespace tinymind {
                 {
                     for (std::size_t f = 0; f < NumFilters_; ++f)
                     {
-                        const AccumulatorType bias = (layerBiases != nullptr)
+                        const SumType bias = (layerBiases != nullptr)
                             ? layerBiases[f]
-                            : static_cast<AccumulatorType>(0);
-                        const AccumulatorType acc = bias +
-                            simd::dotProductWithZeroPoint<InputType, WeightType, AccumulatorType>(
+                            : static_cast<SumType>(0);
+                        const SumType acc = bias +
+                            simd::dotProductWithZeroPoint<InputType, WeightType, SumType>(
                                 input, layerWeights + f * WeightsPerFilter, InChannels_,
                                 inputZeroPoint);
-                        output[f] = rqs[f].applyOneRounding(acc);
+                        output[f] = rqs[f].applyOneRounding(detail::SumLimit<AccumulatorType>::of(acc));
                     }
                     return;
                 }
 #endif
                 for (std::size_t f = 0; f < NumFilters_; ++f)
                 {
-                    const AccumulatorType bias = (layerBiases != nullptr)
+                    const SumType bias = (layerBiases != nullptr)
                         ? layerBiases[f]
-                        : static_cast<AccumulatorType>(0);
-                    const AccumulatorType acc = bias +
-                        simd::dotProductWithZeroPoint<InputType, WeightType, AccumulatorType>(
+                        : static_cast<SumType>(0);
+                    const SumType acc = bias +
+                        simd::dotProductWithZeroPoint<InputType, WeightType, SumType>(
                             input, layerWeights + f * WeightsPerFilter, InChannels_,
                             inputZeroPoint);
-                    output[f] = rqs[f].apply(acc);
+                    output[f] = rqs[f].apply(detail::SumLimit<AccumulatorType>::of(acc));
                 }
                 return;
             }
@@ -516,9 +528,9 @@ namespace tinymind {
             for (std::size_t f = 0; f < NumFilters_; ++f)
             {
                 const WeightType* const filterWeights = layerWeights + f * WeightsPerFilter;
-                const AccumulatorType bias = (layerBiases != nullptr)
+                const SumType bias = (layerBiases != nullptr)
                     ? layerBiases[f]
-                    : static_cast<AccumulatorType>(0);
+                    : static_cast<SumType>(0);
                 const Requantizer<AccumulatorType, OutputType> rq = rqs[f];
 
                 detail::pointwiseFilterSweep<InputType, WeightType, AccumulatorType, OutputType,
