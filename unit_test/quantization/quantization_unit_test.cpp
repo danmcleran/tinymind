@@ -8566,6 +8566,71 @@ BOOST_AUTO_TEST_CASE(qcausal_linear_sum_saturates_on_a_long_sequence)
     BOOST_TEST(wide.kv[0] == INT64_MIN);
 }
 
+BOOST_AUTO_TEST_CASE(qattention_int16_projections_sum_in_64_bits)
+{
+    // Three tokens of large int16 projections: K^T V is 3 * 32258^2, past
+    // INT32_MAX. An int32_t AccumType wrapped it to a negative number, and is
+    // refused at compile time now (qattention_static_regressions).
+    typedef tinymind::QAttention1D<int8_t, int8_t, int64_t, int16_t, int16_t, int16_t, 3, 16, 1> Attention;
+    int8_t weights[Attention::TotalWeights];
+    std::fill(weights, weights + Attention::TotalWeights, static_cast<int8_t>(127));
+    int8_t input[Attention::InputSize];
+    std::fill(input, input + Attention::InputSize, static_cast<int8_t>(127));
+
+    typedef tinymind::Requantizer<int64_t, int16_t> ToInt16;
+    const ToInt16 projection = {1 << 30, 2, 0, -32768, 32767};   // 1 / 8
+    const ToInt16 toKV       = {1 << 30, 17, 0, -32768, 32767};  // 2^-18
+    const ToInt16 toOutput   = {1 << 30, 14, 0, -32768, 32767};  // 2^-15
+    const Attention attn = {weights, nullptr, 0, 0, 0, 0, 0, projection, projection, projection, toKV, toOutput};
+
+    int16_t q[3], k[3], v[3], kv[1], output[3];
+    attn.forward(input, q, k, v, kv, output);
+    for (int t = 0; t < 3; ++t)
+    {
+        BOOST_TEST(q[t] == 32258);   // 16 * 127 * 127 / 8
+        BOOST_TEST(k[t] == 32258);
+        BOOST_TEST(v[t] == 32258);
+        BOOST_TEST(output[t] == 11723);
+    }
+    BOOST_TEST(kv[0] == 11908);      // 3 * 32258^2 / 2^18
+}
+
+BOOST_AUTO_TEST_CASE(qattention_softmax_largest_sums)
+{
+    const tinymind::Requantizer<int32_t, int8_t> high = {INT32_MAX, 0, 0, 127, 127};
+    std::vector<int32_t> lut(256, 0);
+    lut[255] = 1 << 30;
+
+    // The most projection values an int32_t holds, all at their extreme: one
+    // more turned the score from 127 into -128 (#426), and is refused at
+    // compile time now.
+    {
+        typedef tinymind::QAttentionSoftmax1D<int8_t, int8_t, int32_t, int8_t, int8_t, int8_t, int8_t, 1, 1, 33025> Layer;
+        const tinymind::Requantizer<int32_t, int8_t> scaled = {INT32_MAX, 24, 0, -128, 127};
+        const std::vector<int8_t> weights(Layer::TotalWeights, 0);
+        const Layer layer = {weights.data(), nullptr, 0, -128, -128, -128, -128, high, high, high, scaled, lut.data(), -128, 127, scaled};
+        const int8_t input[1] = {0};
+        std::vector<int8_t> q(33025), k(33025), v(33025), output(33025);
+        int8_t score[1], attention[1];
+        layer.forward(input, q.data(), k.data(), v.data(), score, attention, output.data());
+        BOOST_TEST(static_cast<int>(score[0]) == 127);
+    }
+
+    // The largest sum of a row of attention weights: 512 equal scores have
+    // shares of half a step each, which all round up to 1.
+    {
+        typedef tinymind::QAttentionSoftmax1D<int8_t, int8_t, int32_t, int8_t, int8_t, int8_t, int8_t, 512, 1, 1> Layer;
+        const tinymind::Requantizer<int32_t, int8_t> scaled = {1 << 30, 9, 0, -128, 127};  // 1 / 1024
+        const int8_t weights[3] = {0, 0, 0};
+        const Layer layer = {weights, nullptr, 0, -128, -128, -128, -128, high, high, high, scaled, lut.data(), -128, 127, scaled};
+        const std::vector<int8_t> input(512, 0);
+        std::vector<int8_t> q(512), k(512), v(512), score(512 * 512), attention(512 * 512), output(512);
+        layer.forward(input.data(), q.data(), k.data(), v.data(), score.data(), attention.data(), output.data());
+        BOOST_TEST((std::count(attention.begin(), attention.end(), static_cast<int8_t>(-127)) == 512 * 512));
+        BOOST_TEST((std::count(output.begin(), output.end(), static_cast<int8_t>(127)) == 512));  // 512 * 255 / 1024
+    }
+}
+
 BOOST_AUTO_TEST_CASE(qcausal_softmax_parity_with_float_reference)
 {
     constexpr std::size_t S = 5, E = 6, P = 4;

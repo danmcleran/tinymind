@@ -24,8 +24,10 @@
 
 #include "include/tinymind_platform.hpp"
 
+#include <cstddef>
 #include <cstdint>
 
+#include "include/tinymind_rounding.hpp"
 #include "include/tinymind_traits.hpp"
 #include "qformat.hpp"
 
@@ -127,6 +129,226 @@ namespace tinymind {
 
                 return difference;
             }
+        };
+
+        // A raw value in a wider type as a ValueType, or the nearest value the
+        // format has if it does not fit. Where the format fills its word, a
+        // value fits if it survives the trip through the word, which costs a
+        // 32-bit processor one comparison instead of four.
+        template<typename ValueType>
+        struct LimitToFormat
+        {
+            typedef typename ValueType::FullWidthValueType WordType;
+            static constexpr bool FillsWord = (ValueType::NumberOfFixedBits + ValueType::NumberOfFractionalBits) == (8u * sizeof(WordType));
+
+            template<typename WideType>
+            static WordType raw(const WideType value)
+            {
+                if (FillsWord && (static_cast<WideType>(static_cast<WordType>(value)) == value))
+                {
+                    return static_cast<WordType>(value);
+                }
+
+                const WideType smallest = static_cast<WideType>(ValueType::QFormatMinValue());
+                const WideType largest = static_cast<WideType>(ValueType::QFormatMaxValue());
+
+                return static_cast<WordType>((value < smallest) ? smallest : ((value > largest) ? largest : value));
+            }
+
+            template<typename WideType>
+            static ValueType of(const WideType value)
+            {
+                ValueType result;
+                result.setValue(raw(value));
+
+                return result;
+            }
+        };
+
+        // One SGD step for a weight or a bias. The products are rounded as the
+        // library's other SGD steps are. In fixed point, delta * input and the
+        // new weight stop at the ends of the format instead of wrapping, which
+        // would turn a large weight into one of the opposite sign. Types other
+        // than QValue compute as usual.
+        template<typename ValueType>
+        struct LimitedStep
+        {
+            // weight + rate * (delta * input)
+            static ValueType weight(ValueType const& weight, ValueType const& rate, ValueType const& delta, ValueType const& input)
+            {
+                return weight + multiplyRoundNearest(rate, static_cast<ValueType>(delta * input));
+            }
+
+            // bias + rate * delta
+            static ValueType bias(ValueType const& bias, ValueType const& rate, ValueType const& delta)
+            {
+                return bias + multiplyRoundNearest(rate, delta);
+            }
+        };
+
+        template<unsigned NumFixedBits, unsigned NumFractionalBits, bool QValueIsSigned,
+            template<typename, unsigned> class QValueRoundingPolicy,
+            template<typename> class QValueSaturatePolicy>
+        struct LimitedStep<QValue<NumFixedBits, NumFractionalBits, QValueIsSigned, QValueRoundingPolicy, QValueSaturatePolicy> >
+        {
+            typedef QValue<NumFixedBits, NumFractionalBits, QValueIsSigned, QValueRoundingPolicy, QValueSaturatePolicy> ValueType;
+            typedef typename ValueType::MultiplicationResultFullWidthValueType ProductType;
+
+            static ValueType weight(ValueType const& weight, ValueType const& rate, ValueType const& delta, ValueType const& input)
+            {
+                const ProductType product = static_cast<ProductType>(static_cast<ProductType>(delta.getValue()) * static_cast<ProductType>(input.getValue()));
+
+                return step(weight, rate, LimitToFormat<ValueType>::raw(ValueType::RoundingPolicy::round(product)));
+            }
+
+            static ValueType bias(ValueType const& bias, ValueType const& rate, ValueType const& delta)
+            {
+                return step(bias, rate, delta.getValue());
+            }
+
+        private:
+            // The product of two values of the format fits ProductType, and so
+            // does the sum of the shifted product and one more value.
+            static ValueType step(ValueType const& parameter, ValueType const& rate, const typename ValueType::FullWidthValueType gradient)
+            {
+                const ProductType product = static_cast<ProductType>(static_cast<ProductType>(rate.getValue()) * static_cast<ProductType>(gradient));
+                const ProductType change = ShiftNearest<ProductType, NumFractionalBits, QValueIsSigned>::shift(product);
+
+                return LimitToFormat<ValueType>::of(static_cast<ProductType>(static_cast<ProductType>(parameter.getValue()) + change));
+            }
+        };
+
+        // start + a[0] * b[0] + a[1] * b[1] + ... for up to Count products,
+        // each rounded as ValueType's operator* rounds it. In fixed point the
+        // sum is exact in a wider integer, and value() limits it to the format
+        // at the end, so neither a product nor a partial sum has to fit. Types
+        // other than QValue add up in their own type.
+        template<typename ValueType, size_t Count, bool IsFixedPoint = IsQValue<ValueType>::value>
+        class LimitedDot
+        {
+        public:
+            explicit LimitedDot(ValueType const& start) : mSum(start)
+            {
+            }
+
+            void add(ValueType const& a, ValueType const& b)
+            {
+                mSum += a * b;
+            }
+
+            ValueType value() const
+            {
+                return mSum;
+            }
+
+            bool operator>(LimitedDot const& other) const
+            {
+                return mSum > other.mSum;
+            }
+
+        private:
+            ValueType mSum;
+        };
+
+        // sum + term where the number of terms guarantees that it fits.
+        template<typename SumType, bool AlwaysFits>
+        struct DotAccumulator
+        {
+            static SumType add(const SumType sum, const SumType term)
+            {
+                return static_cast<SumType>(sum + term);
+            }
+        };
+
+        // Formats with many fixed bits and long sums: a sum that would leave
+        // SumType stays at its end.
+        template<typename SumType>
+        struct DotAccumulator<SumType, false>
+        {
+            static SumType add(const SumType sum, const SumType term)
+            {
+                typedef typename UnsignedCounterpart<SumType>::Type UnsignedType;
+                const bool isSigned = static_cast<SumType>(-1) < static_cast<SumType>(1);
+                const SumType largest = static_cast<SumType>(static_cast<UnsignedType>(~static_cast<UnsignedType>(0)) >> (isSigned ? 1 : 0));
+                const SumType smallest = isSigned ? static_cast<SumType>(-largest - 1) : static_cast<SumType>(0);
+
+                return MinMaxSaturatePolicy<SumType>::saturate(sum, term, smallest, largest, AdditionOp);
+            }
+        };
+
+        // TrueType if Condition holds, else FalseType.
+        template<bool Condition, typename TrueType, typename FalseType>
+        struct SumTypeSelector
+        {
+            typedef TrueType Type;
+        };
+
+        template<typename TrueType, typename FalseType>
+        struct SumTypeSelector<false, TrueType, FalseType>
+        {
+            typedef FalseType Type;
+        };
+
+        // The type a sum of Count products of ValueType is formed in, signed or
+        // unsigned as ValueType is: the product's own type, of at least 32
+        // bits, if every sum fits there, and else one of at least 64 bits.
+        template<typename ValueType, size_t Count>
+        struct DotSum
+        {
+            typedef typename ValueType::MultiplicationResultFullWidthValueType ProductType;
+            static constexpr bool IsSigned = static_cast<ProductType>(-1) < static_cast<ProductType>(1);
+            typedef typename SumTypeSelector<IsSigned, int32_t, uint32_t>::Type NarrowUnit;
+            typedef typename SumTypeSelector<IsSigned, int64_t, uint64_t>::Type WideUnit;
+            typedef decltype(static_cast<ProductType>(0) + static_cast<NarrowUnit>(0)) NarrowType;
+            typedef decltype(static_cast<ProductType>(0) + static_cast<WideUnit>(0)) WideType;
+
+            // A rounded product is below 2^ProductBits. The start of the sum
+            // counts as one more term.
+            static constexpr unsigned FormatBits = ValueType::NumberOfFixedBits + ValueType::NumberOfFractionalBits;
+            static constexpr unsigned ProductBits = (2u * FormatBits) - ValueType::NumberOfFractionalBits - (IsSigned ? 1u : 0u);
+
+            template<typename T>
+            struct Holds
+            {
+                static constexpr unsigned HeadroomBits = static_cast<unsigned>(8u * sizeof(T)) - (IsSigned ? 1u : 0u) - ProductBits;
+                static constexpr bool value = (HeadroomBits >= 64u) || (static_cast<uint64_t>(Count) < (static_cast<uint64_t>(1) << (HeadroomBits % 64u)));
+            };
+
+            static constexpr bool NarrowFits = Holds<NarrowType>::value;
+            typedef typename SumTypeSelector<NarrowFits, NarrowType, WideType>::Type Type;
+            static constexpr bool AlwaysFits = Holds<Type>::value;
+        };
+
+        template<typename ValueType, size_t Count>
+        class LimitedDot<ValueType, Count, true>
+        {
+        public:
+            explicit LimitedDot(ValueType const& start) : mSum(static_cast<SumType>(start.getValue()))
+            {
+            }
+
+            void add(ValueType const& a, ValueType const& b)
+            {
+                const ProductType product = static_cast<ProductType>(static_cast<ProductType>(a.getValue()) * static_cast<ProductType>(b.getValue()));
+                mSum = DotAccumulator<SumType, AlwaysFits>::add(mSum, static_cast<SumType>(ValueType::RoundingPolicy::round(product)));
+            }
+
+            ValueType value() const
+            {
+                return LimitToFormat<ValueType>::of(mSum);
+            }
+
+            bool operator>(LimitedDot const& other) const
+            {
+                return mSum > other.mSum;
+            }
+
+        private:
+            typedef typename DotSum<ValueType, Count>::ProductType ProductType;
+            typedef typename DotSum<ValueType, Count>::Type SumType;
+            static constexpr bool AlwaysFits = DotSum<ValueType, Count>::AlwaysFits;
+
+            SumType mSum;
         };
 
         // numerator / denominator for constants such as a percentage over 100.

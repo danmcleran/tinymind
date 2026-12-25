@@ -306,6 +306,15 @@ namespace tinymind
         static_assert(SequenceLength_ > 0, "Sequence length must be > 0.");
         static_assert(EmbeddingDim_   > 0, "Embedding dimension must be > 0.");
         static_assert(ProjectionDim_  > 0, "Projection dimension must be > 0.");
+        // Every sum fits AccumType with each value at its extreme. For int8_t
+        // and int32_t that is 65,793 products of a weight and 33,025 of two
+        // values; int16_t projections need an int64_t.
+        static_assert(EmbeddingDim_ <= detail::WeightedSum<AccumType, WeightType, InputType>::maxCount,
+                      "QCausalAttentionSoftmax1D: AccumType cannot hold the projection sum; use int64_t.");
+        static_assert(ProjectionDim_ <= detail::ValueProductSum<AccumType, ProjType, ProjType>::maxCount,
+                      "QCausalAttentionSoftmax1D: AccumType cannot hold the Q K^T sum; use int64_t.");
+        static_assert(MaxSeq_ <= detail::ValueProductSum<AccumType, AttnType, ProjType>::maxCount,
+                      "QCausalAttentionSoftmax1D: AccumType cannot hold the A V sum; use int64_t.");
         static_assert(MaxSeq_ >= SequenceLength_,
                       "Cache MaxSeq must cover the full-sequence forward pass.");
     };

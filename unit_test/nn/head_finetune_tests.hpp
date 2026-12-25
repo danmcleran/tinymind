@@ -251,6 +251,143 @@ namespace head_finetune_tests
         }
     };
 
+    // DenseHead against exact integer arithmetic, with weights, inputs and
+    // deltas anywhere in the format: every result is the exact one, or the
+    // nearest value the format has. Up to 32-bit formats, so that every exact
+    // sum fits int64_t.
+    template<typename ValueType>
+    struct DenseHeadRange
+    {
+        static const size_t Inputs = 5;
+        static const size_t Outputs = 3;
+        typedef tinymind::DenseHead<ValueType, Inputs, Outputs, tinymind::SquaredErrorHeadLoss<ValueType>> HeadType;
+        typedef typename ValueType::MultiplicationResultFullWidthValueType ProductType;
+
+        static int64_t lowest()
+        {
+            return static_cast<int64_t>(ValueType::QFormatMinValue());
+        }
+
+        static int64_t highest()
+        {
+            return static_cast<int64_t>(ValueType::QFormatMaxValue());
+        }
+
+        static int64_t limit(const int64_t value)
+        {
+            return std::min(std::max(value, lowest()), highest());
+        }
+
+        static int64_t raw(const ValueType& value)
+        {
+            return static_cast<int64_t>(value.getValue());
+        }
+
+        static ValueType fromRaw(const int64_t value)
+        {
+            ValueType result;
+            result.setValue(static_cast<typename ValueType::FullWidthValueType>(value));
+            return result;
+        }
+
+        // Mostly small values, now and then an end of the format.
+        static ValueType draw(std::mt19937_64& generator, const unsigned shift)
+        {
+            const uint64_t span = static_cast<uint64_t>(highest() - lowest()) + 1u;
+            const uint64_t pick = generator() % 40u;
+            if (pick < 2u)
+            {
+                return fromRaw((pick == 0u) ? lowest() : highest());
+            }
+            const int64_t value = lowest() + static_cast<int64_t>(generator() % span);
+            return fromRaw(value / (static_cast<int64_t>(1) << shift));
+        }
+
+        static int64_t product(const ValueType& a, const ValueType& b)
+        {
+            return static_cast<int64_t>(ValueType::RoundingPolicy::round(static_cast<ProductType>(raw(a) * raw(b))));
+        }
+
+        static int64_t stepped(const ValueType& weight, const ValueType& rate, const int64_t gradient)
+        {
+            const int64_t scaled = raw(rate) * limit(gradient);
+            const int64_t half = static_cast<int64_t>(1) << (ValueType::NumberOfFractionalBits - 1);
+            const int64_t change = (scaled < 0) ? -((half - scaled) >> ValueType::NumberOfFractionalBits)
+                                                : ((scaled + half) >> ValueType::NumberOfFractionalBits);
+            return limit(raw(weight) + change);
+        }
+
+        static void check()
+        {
+            std::mt19937_64 generator(1);
+            const unsigned bits = ValueType::NumberOfFixedBits + ValueType::NumberOfFractionalBits;
+            HeadType head;
+            size_t wrong = 0;
+            size_t limited = 0;
+
+            for (unsigned trial = 0; trial < 4000u; ++trial)
+            {
+                const unsigned shift = trial % (bits - 1u);
+                ValueType weights[Outputs][Inputs];
+                ValueType biases[Outputs];
+                ValueType input[Inputs];
+                ValueType deltas[Outputs];
+                ValueType logits[Outputs];
+                ValueType inputDeltas[Inputs];
+                const ValueType rate = fromRaw(static_cast<int64_t>(generator() % (static_cast<uint64_t>(1) << ValueType::NumberOfFractionalBits)));
+                for (size_t o = 0; o < Outputs; ++o)
+                {
+                    for (size_t i = 0; i < Inputs; ++i)
+                    {
+                        weights[o][i] = draw(generator, shift);
+                    }
+                    biases[o] = draw(generator, shift);
+                    deltas[o] = draw(generator, shift);
+                }
+                for (size_t i = 0; i < Inputs; ++i)
+                {
+                    input[i] = draw(generator, shift);
+                }
+                head.loadWeights(&weights[0][0], &biases[0]);
+
+                size_t best = 0;
+                int64_t sums[Outputs];
+                head.forward(&input[0], &logits[0]);
+                for (size_t o = 0; o < Outputs; ++o)
+                {
+                    sums[o] = raw(biases[o]);
+                    for (size_t i = 0; i < Inputs; ++i)
+                    {
+                        sums[o] += product(weights[o][i], input[i]);
+                    }
+                    best = (sums[o] > sums[best]) ? o : best;
+                    wrong += (raw(logits[o]) != limit(sums[o])) ? 1u : 0u;
+                    limited += (sums[o] != limit(sums[o])) ? 1u : 0u;
+                }
+                wrong += (head.predict(&input[0]) != best) ? 1u : 0u;
+
+                head.backward(&deltas[0], &inputDeltas[0]);
+                head.update(&deltas[0], &input[0], rate);
+                for (size_t i = 0; i < Inputs; ++i)
+                {
+                    int64_t sum = 0;
+                    for (size_t o = 0; o < Outputs; ++o)
+                    {
+                        sum += product(weights[o][i], deltas[o]);
+                        wrong += (raw(head.getWeight(o, i)) != stepped(weights[o][i], rate, product(deltas[o], input[i]))) ? 1u : 0u;
+                    }
+                    wrong += (raw(inputDeltas[i]) != limit(sum)) ? 1u : 0u;
+                }
+                for (size_t o = 0; o < Outputs; ++o)
+                {
+                    wrong += (raw(head.getBias(o)) != stepped(biases[o], rate, raw(deltas[o]))) ? 1u : 0u;
+                }
+            }
+            BOOST_TEST(wrong == 0u);
+            BOOST_TEST(limited > 1000u);    // the cases that used to wrap
+        }
+    };
+
     // A user's own distance policy: only the last input counts.
     template<typename ValueType>
     struct LastInputDistance
@@ -441,6 +578,21 @@ BOOST_AUTO_TEST_CASE(test_case_softmax_head_loss_class_limit)
     }
     BOOST_TEST(wrong == 0u);
 
+    // Past the limit, in a direct call, the sum stops at 127 instead of
+    // wrapping to -128, which made every probability negative. No classes at
+    // all is no work.
+    const std::vector<Q8> logits300(300u, Q8(3, 0));
+    std::vector<Q8> p300(logits300.size());
+    Loss8::probabilities(&logits300[0], &p300[0], p300.size());
+    size_t wrong300 = 0;
+    for (size_t k = 0; k < p300.size(); ++k)
+    {
+        wrong300 += (p300[k].getValue() == 256 / 127) ? 0 : 1;
+    }
+    BOOST_TEST(wrong300 == 0u);
+    Loss8::probabilities(&logits300[0], &p300[0], 0u);
+    BOOST_TEST(p300[0].getValue() == 256 / 127);
+
     // A training step at the limit raises the right class and lowers the rest.
     static tinymind::DenseHead<Q8, 1, 127> head;
     const Q8 input[1] = {Q8(1, 0)};
@@ -455,6 +607,89 @@ BOOST_AUTO_TEST_CASE(test_case_softmax_head_loss_class_limit)
     static tinymind::DenseHead<Q8, 1, 200> wide;
     wide.setBias(199, Q8(1, 0));
     BOOST_TEST(wide.predict(&input[0]) == 199u);
+}
+
+// Logits, input deltas and weights that do not fit the format stop at its ends.
+// They used to wrap: a logit of 200 in Q8.8 became -56, and the head predicted
+// another class.
+BOOST_AUTO_TEST_CASE(test_case_dense_head_values_beyond_the_format)
+{
+    typedef tinymind::QValue<8, 8, true> Q8;
+    typedef tinymind::DenseHead<Q8, 2, 3, tinymind::SquaredErrorHeadLoss<Q8>> HeadType;
+    HeadType head;
+    const Q8 weights[6] = {Q8(10, 0), Q8(10, 0), Q8(1, 0), Q8(1, 0), Q8(11, 0), Q8(10, 0)};
+    const Q8 biases[3] = {Q8(0, 0), Q8(0, 0), Q8(0, 0)};
+    head.loadWeights(&weights[0], &biases[0]);
+
+    const Q8 input[2] = {Q8(10, 0), Q8(10, 0)};
+    Q8 logits[3];
+    head.forward(&input[0], &logits[0]);        // 200, 20, 210
+    BOOST_TEST(logits[0].getValue() == 32767);
+    BOOST_TEST(logits[1].getValue() == 20 * 256);
+    BOOST_TEST(logits[2].getValue() == 32767);
+    BOOST_TEST(head.predict(&input[0]) == 2u);  // 210 beats 200
+
+    const Q8 deltas[3] = {Q8(-10, 0), Q8(0, 0), Q8(-10, 0)};
+    Q8 inputDeltas[2];
+    head.backward(&deltas[0], &inputDeltas[0]);  // -210, -200
+    BOOST_TEST(inputDeltas[0].getValue() == -32768);
+    BOOST_TEST(inputDeltas[1].getValue() == -32768);
+
+    // delta x input = -100, and the weight 10 - 100 = -90; then -190.
+    head.update(&deltas[0], &input[0], Q8(1, 0));
+    BOOST_TEST(head.getWeight(0, 0).getValue() == -90 * 256);
+    head.update(&deltas[0], &input[0], Q8(1, 0));
+    BOOST_TEST(head.getWeight(0, 0).getValue() == -32768);
+    BOOST_TEST(head.getWeight(1, 0).getValue() == 256);
+}
+
+BOOST_AUTO_TEST_CASE(test_case_dense_head_whole_range)
+{
+    using namespace head_finetune_tests;
+
+    DenseHeadRange<tinymind::QValue<8, 8, true>>::check();
+    DenseHeadRange<tinymind::QValue<8, 8, true, tinymind::RoundUpPolicy>>::check();
+    DenseHeadRange<tinymind::QValue<8, 8, true, tinymind::TruncatePolicy, tinymind::MinMaxSaturatePolicy>>::check();
+    DenseHeadRange<tinymind::QValue<4, 4, true>>::check();
+    DenseHeadRange<tinymind::QValue<5, 7, true>>::check();
+    DenseHeadRange<tinymind::QValue<8, 8, false>>::check();
+}
+
+// A long sum in a format with many fixed bits can leave even 64 bits, and then
+// stops there. A format without a 1.0 trains towards its largest value.
+BOOST_AUTO_TEST_CASE(test_case_dense_head_wide_sum_and_unit)
+{
+    typedef tinymind::QValue<24, 8, true> Q24;
+    typedef tinymind::detail::LimitedDot<Q24, (static_cast<size_t>(1) << 10)> Dot;
+    Q24 lowest;
+    lowest.setValue(Q24::QFormatMinValue());
+    Q24 zero;
+    zero.setValue(0);
+
+    // Each product is 2^54 raw, so 512 of them reach 2^63.
+    Dot dot(zero);
+    static_assert(!tinymind::detail::DotSum<Q24, (static_cast<size_t>(1) << 10)>::AlwaysFits, "the sum has to be checked");
+    static_assert(tinymind::detail::DotSum<Q24, 32>::AlwaysFits, "32 products always fit");
+    for (size_t i = 0; i < 1024u; ++i)
+    {
+        dot.add(lowest, lowest);
+    }
+    BOOST_TEST(dot.value().getValue() == Q24::QFormatMaxValue());
+    BOOST_TEST((dot > Dot(zero)));
+
+    typedef tinymind::QValue<1, 15, true> Q1;
+    tinymind::DenseHead<Q1, 1, 2, tinymind::SquaredErrorHeadLoss<Q1>> head;
+    Q1 input[1];
+    Q1 rate;
+    input[0].setValue(16384);
+    rate.setValue(16384);
+    Q1 inputDeltas[1];
+    head.setWeight(1, 0, rate);
+    head.trainClass(&input[0], 1, rate, &inputDeltas[0]);
+    BOOST_TEST(head.predict(&input[0]) == 1u);
+    // The logit was 1/4 and the target 32767/32768, so delta is 24575 raw.
+    BOOST_TEST(inputDeltas[0].getValue() == 24575 / 2);
+    BOOST_TEST(head.getBias(1).getValue() == (24575 + 1) / 2);
 }
 
 BOOST_AUTO_TEST_CASE(test_case_dense_head_learns_clusters)

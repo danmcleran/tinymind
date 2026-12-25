@@ -35,13 +35,14 @@
 namespace tinymind {
     namespace detail
     {
-        // 1.0 in ValueType: QValue(1, 0) for fixed point, a cast for float.
+        // 1.0 and 0 in ValueType. A format without a 1.0, such as Q1.15, has
+        // its largest value instead.
         template<typename ValueType, bool IsFloat = tinymind::is_floating_point<ValueType>::value>
         struct HeadUnit
         {
             static ValueType one()
             {
-                return ValueType(1, 0);
+                return ConstantRatio<ValueType>::of(1u, 1u);
             }
 
             static ValueType zero()
@@ -85,9 +86,10 @@ namespace tinymind {
      * format.
      * The exps are summed in ValueType, so in fixed point the number of
      * classes must not exceed MaximumNumberOfClasses: 127 in Q8.8, 32,767 in
-     * Q16.16. DenseHead checks this at compile time. A direct call to
-     * probabilities() or outputDeltas() must keep count within it: past it
-     * the sum can overflow, and the results are then wrong.
+     * Q16.16. DenseHead checks this at compile time. In a direct call to
+     * probabilities() or outputDeltas() with more, the sum stops where it
+     * would leave the format: every probability is still in [0, 1], but they
+     * add up to more than 1.
      * QValue types use the exp lookup table (define TINYMIND_USE_EXP_<I>_<F>
      * and link lookupTables.cpp); float and double need TINYMIND_ENABLE_FLOAT
      * and TINYMIND_ENABLE_STD.
@@ -98,7 +100,8 @@ namespace tinymind {
         static constexpr size_t MaximumNumberOfClasses = SoftmaxActivationPolicy<ValueType>::MaximumNumberOfClasses;
 
         /**
-         * @param count Number of classes, at most MaximumNumberOfClasses
+         * @param count Number of classes. With more than
+         *              MaximumNumberOfClasses the results do not add up to 1.
          */
         static void probabilities(ValueType const* const logits, ValueType* probabilities, const size_t count)
         {
@@ -110,7 +113,7 @@ namespace tinymind {
             probabilities(logits, deltas, count);
             for (size_t k = 0; k < count; ++k)
             {
-                deltas[k] = targets[k] - deltas[k];
+                deltas[k] = detail::LimitedDifference<ValueType>::of(targets[k], deltas[k]);
             }
         }
     };
@@ -159,9 +162,12 @@ namespace tinymind {
      * The SGD step is plain gradient descent: learningRate x (delta x input)
      * rounded to nearest by multiplyRoundNearest, as every trainable layer in
      * the library does (see tinymind_rounding.hpp). There is no momentum.
-     * Overflow follows ValueType: QValue wraps by default, so keep the
-     * embedding and the logits well inside the format's range (z-scored
-     * inputs and a Q16.16 head are the working recipe). Training with the
+     * In fixed point nothing wraps, whatever the input and the weights: a
+     * logit or an input delta is summed in a wider integer and then limited
+     * to the format, and so are the steps and the weights. predict() compares
+     * the sums before they are limited. A limited value is still not the true
+     * one, so training works best well inside the format: z-scored inputs and
+     * a Q16.16 head are the working recipe. Training with the
      * softmax loss needs NumberOfOutputs <= 127 in Q8.8 and <= 32,767 in
      * Q16.16, checked at compile time; a head that only predicts has no limit.
      *
@@ -239,31 +245,21 @@ namespace tinymind {
         }
 
         /**
-         * logits[o] = bias[o] + sum_i weight[o][i] x input[i]
+         * logits[o] = bias[o] + sum_i weight[o][i] x input[i], or the nearest
+         * value the format has.
          */
         void forward(ValueType const* const input, ValueType* logits) const
         {
-            for (size_t o = 0; o < NumberOfOutputs; ++o)
-            {
-                ValueType const* const row = &mWeights[o * NumberOfInputs];
-                ValueType sum = mBiases[o];
-                for (size_t i = 0; i < NumberOfInputs; ++i)
-                {
-                    sum += row[i] * input[i];
-                }
-                logits[o] = sum;
-            }
+            evaluate(input, logits);
         }
 
         /**
-         * Index of the largest logit (the first one on a tie).
+         * Index of the largest logit (the first one on a tie). Logits too
+         * large for the format still compare correctly.
          */
         size_t predict(ValueType const* const input) const
         {
-            ValueType logits[NumberOfOutputs];
-            forward(input, &logits[0]);
-
-            return argmax(&logits[0]);
+            return evaluate(input, nullptr);
         }
 
         /**
@@ -285,16 +281,12 @@ namespace tinymind {
         {
             for (size_t i = 0; i < NumberOfInputs; ++i)
             {
-                inputDeltas[i] = detail::HeadUnit<ValueType>::zero();
-            }
-            for (size_t o = 0; o < NumberOfOutputs; ++o)
-            {
-                ValueType const* const row = &mWeights[o * NumberOfInputs];
-                const ValueType delta = outputDeltas[o];
-                for (size_t i = 0; i < NumberOfInputs; ++i)
+                detail::LimitedDot<ValueType, NumberOfOutputs> sum(detail::HeadUnit<ValueType>::zero());
+                for (size_t o = 0; o < NumberOfOutputs; ++o)
                 {
-                    inputDeltas[i] += row[i] * delta;
+                    sum.add(mWeights[o * NumberOfInputs + i], outputDeltas[o]);
                 }
+                inputDeltas[i] = sum.value();
             }
         }
 
@@ -311,9 +303,9 @@ namespace tinymind {
                 const ValueType delta = outputDeltas[o];
                 for (size_t i = 0; i < NumberOfInputs; ++i)
                 {
-                    row[i] += multiplyRoundNearest(learningRate, static_cast<ValueType>(delta * input[i]));
+                    row[i] = detail::LimitedStep<ValueType>::weight(row[i], learningRate, delta, input[i]);
                 }
-                mBiases[o] += multiplyRoundNearest(learningRate, delta);
+                mBiases[o] = detail::LimitedStep<ValueType>::bias(mBiases[o], learningRate, delta);
             }
         }
 
@@ -328,8 +320,7 @@ namespace tinymind {
             ValueType logits[NumberOfOutputs];
             ValueType deltas[NumberOfOutputs];
 
-            forward(input, &logits[0]);
-            const size_t predicted = argmax(&logits[0]);
+            const size_t predicted = evaluate(input, &logits[0]);
             outputDeltas(&logits[0], targets, &deltas[0]);
             if (inputDeltas != nullptr)
             {
@@ -375,18 +366,40 @@ namespace tinymind {
         }
 
     private:
-        static size_t argmax(ValueType const* const logits)
+        typedef detail::LimitedDot<ValueType, NumberOfInputs> LogitSum;
+
+        // The index of the largest logit, and the logits if a caller wants them.
+        size_t evaluate(ValueType const* const input, ValueType* logits) const
         {
             size_t best = 0;
-            for (size_t o = 1; o < NumberOfOutputs; ++o)
+            LogitSum largest(detail::HeadUnit<ValueType>::zero());
+            for (size_t o = 0; o < NumberOfOutputs; ++o)
             {
-                if (logits[o] > logits[best])
+                const LogitSum sum = sumForOutput(input, o);
+                if ((o == 0) || (sum > largest))
                 {
+                    largest = sum;
                     best = o;
+                }
+                if (logits != nullptr)
+                {
+                    logits[o] = sum.value();
                 }
             }
 
             return best;
+        }
+
+        LogitSum sumForOutput(ValueType const* const input, const size_t output) const
+        {
+            ValueType const* const row = &mWeights[output * NumberOfInputs];
+            LogitSum sum(mBiases[output]);
+            for (size_t i = 0; i < NumberOfInputs; ++i)
+            {
+                sum.add(row[i], input[i]);
+            }
+
+            return sum;
         }
 
         ValueType mWeights[NumberOfWeights];
