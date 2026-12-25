@@ -265,6 +265,58 @@ BOOST_AUTO_TEST_CASE(test_case_softmax_head_loss_far_apart_logits)
     BOOST_TEST(pw[1].getValue() == 0);
 }
 
+// The softmax sums one exp of up to 1 per class in the head's own type. At the
+// limit the sum still fits; one class more does not compile in a DenseHead
+// (unit_test/embedded/head_static_regressions.cpp). Found by the proofs of the
+// Rust port (tinymind-rattle).
+BOOST_AUTO_TEST_CASE(test_case_softmax_head_loss_class_limit)
+{
+    using namespace head_finetune_tests;
+    typedef tinymind::QValue<8, 8, true> Q8;
+    typedef tinymind::SoftmaxCrossEntropyHeadLoss<Q8> Loss8;
+    typedef tinymind::SoftmaxCrossEntropyHeadLoss<Q16> Loss16;
+
+    static_assert(Loss8::MaximumNumberOfClasses == 127, "Q8.8");
+    static_assert(Loss16::MaximumNumberOfClasses == 32767, "Q16.16");
+    static_assert(tinymind::SoftmaxCrossEntropyHeadLoss<tinymind::QValue<24, 8, true>>::MaximumNumberOfClasses == 8388607, "Q24.8");
+    static_assert(tinymind::SoftmaxCrossEntropyHeadLoss<tinymind::QValue<8, 8, false>>::MaximumNumberOfClasses == 255, "unsigned Q8.8");
+    static_assert(tinymind::SoftmaxCrossEntropyHeadLoss<double>::MaximumNumberOfClasses == ~static_cast<size_t>(0), "double");
+
+    // Equal logits make the sum as large as it can be.
+    const std::vector<Q8> logits8(Loss8::MaximumNumberOfClasses, Q8(3, 0));
+    std::vector<Q8> p8(logits8.size());
+    Loss8::probabilities(&logits8[0], &p8[0], p8.size());
+    for (size_t k = 0; k < p8.size(); ++k)
+    {
+        BOOST_TEST(p8[k].getValue() == 256 / 127);
+    }
+
+    const std::vector<Q16> logits16(Loss16::MaximumNumberOfClasses, q16(3.0));
+    std::vector<Q16> p16(logits16.size());
+    Loss16::probabilities(&logits16[0], &p16[0], p16.size());
+    size_t wrong = 0;
+    for (size_t k = 0; k < p16.size(); ++k)
+    {
+        wrong += (p16[k].getValue() == 65536 / 32767) ? 0 : 1;
+    }
+    BOOST_TEST(wrong == 0u);
+
+    // A training step at the limit raises the right class and lowers the rest.
+    static tinymind::DenseHead<Q8, 1, 127> head;
+    const Q8 input[1] = {Q8(1, 0)};
+    Q8 inputDeltas[1];
+    head.trainClass(&input[0], 126, Q8(1, 0), &inputDeltas[0]);
+    BOOST_TEST(inputDeltas[0].getValue() == 0);     // the weights were 0
+    BOOST_TEST(head.predict(&input[0]) == 126u);
+    BOOST_TEST(head.getBias(126).getValue() == 254);
+    BOOST_TEST(head.getBias(0).getValue() == -2);
+
+    // A head that only predicts may have more classes.
+    static tinymind::DenseHead<Q8, 1, 200> wide;
+    wide.setBias(199, Q8(1, 0));
+    BOOST_TEST(wide.predict(&input[0]) == 199u);
+}
+
 BOOST_AUTO_TEST_CASE(test_case_dense_head_learns_clusters)
 {
     using namespace head_finetune_tests;

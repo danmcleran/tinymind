@@ -167,7 +167,7 @@ freestanding_headers:
 # before the static_assert fires — that is still a compile failure and
 # satisfies the regression.
 # Marks a build that is meant to fail to compile (the prerequisite,
-# qtree_static_regressions and qpool_static_regressions checks below). The top-level `tidy` target drops
+# qtree_, qpool_ and head_static_regressions checks below). The top-level `tidy` target drops
 # every compile command carrying it from compile_commands.json: clang-tidy
 # would otherwise report the planted failures as errors in the library, and
 # analyse those files under flags that cannot compile.
@@ -241,6 +241,29 @@ qpool_static_regressions:
 	@echo "[qpool] a padded window past its accumulator must fail"
 	@$(CC) $(WARN) $(EXPECT_FAIL) -DQPOOL_BAD_PADDED -c $(QPOOL_REG) -o /dev/null $(INCLUDES) 2>&1 | grep -q "QAvgPool2D: AccumType cannot hold the sum"
 	@echo "[qpool] all accumulator checks behaved as expected"
+
+# -----------------------------------------------------------------------------
+# Compile-time class limit of a softmax DenseHead (cpp/densehead.hpp).
+# -----------------------------------------------------------------------------
+# Clean, head_static_regressions.cpp must build at C++14 and C++17 and run. Each
+# HEAD_BAD_* build trains a softmax head with one class more than its type can
+# sum and must be refused with the head's own message.
+HEAD_REG      = head_static_regressions.cpp
+HEAD_REG_OUT  = ./output/head_static_regressions
+HEAD_REG_DEFS = -DTINYMIND_USE_EXP_8_8=1 -DTINYMIND_USE_EXP_16_16=1
+
+.PHONY: head_static_regressions
+head_static_regressions:
+	$(MKDIR)
+	@for std in c++14 c++17; do \
+		echo "[head] clean build at -std=$$std"; \
+		$(CC) -std=$$std $(WARN) $(HEAD_REG_DEFS) -o $(HEAD_REG_OUT) $(HEAD_REG) ../../cpp/lookupTables.cpp $(INCLUDES) && $(HEAD_REG_OUT) || exit 1; \
+	done
+	@for bad in TRAIN WIDE DELTAS; do \
+		echo "[head] HEAD_BAD_$$bad must fail"; \
+		$(CC) $(WARN) $(HEAD_REG_DEFS) $(EXPECT_FAIL) -DHEAD_BAD_$$bad -c $(HEAD_REG) -o /dev/null $(INCLUDES) 2>&1 | grep -q "DenseHead: too many outputs for this loss" || exit 1; \
+	done
+	@echo "[head] the class limit behaved as expected"
 
 # -----------------------------------------------------------------------------
 # ARM cross-compilation (build-only). HARD gate.
