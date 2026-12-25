@@ -355,6 +355,95 @@ namespace tinymind {
     template<typename ValueType>
     const typename TanhValuesTableSelector<ValueType::NumberOfFixedBits, ValueType::NumberOfFractionalBits, ValueType::IsSigned>::TanhTableType TanhActivationPolicy<ValueType>::tanhActivationTable;
 
+    namespace detail
+    {
+        // exp(x) for x <= 0, the softmax's shifted logits. The fixed-point
+        // exp table spans [MIN_X_TABLE_VALUE, MAX_X_TABLE_VALUE] = [-6, 6] and
+        // clamps below, so every class more than 6 behind the largest would
+        // keep e^-6 ~ 0.0025 of the probability: the softmax never reaches
+        // a one-hot, the gradient never reaches 0, and the logits of a well
+        // separated classifier grow without bound until the format wraps.
+        // Below the table the true value is under 0.0025, so it is taken as 0.
+        template<typename ValueType, bool IsFloat = tinymind::is_floating_point<ValueType>::value>
+        struct SoftmaxExp
+        {
+            static ValueType exp(const ValueType& value)
+            {
+                static_assert(ValueType::IsSigned, "Softmax needs a signed QValue: every logit but the largest is below 0 once the largest is subtracted.");
+
+                // A value above 0 is a difference too large for the format,
+                // which wrapped: that class is far beyond the table as well.
+                if ((value <= ActivationWholeNumber<ValueType>::make(MIN_X_TABLE_VALUE)) || (value > ActivationWholeNumber<ValueType>::make(0)))
+                {
+                    return ActivationWholeNumber<ValueType>::make(0);
+                }
+
+                return ActivationExp<ValueType>::exp(value);
+            }
+        };
+
+        template<typename ValueType>
+        struct SoftmaxExp<ValueType, true>
+        {
+            static ValueType exp(const ValueType& value)
+            {
+                return ActivationExp<ValueType>::exp(value);
+            }
+        };
+
+        // The largest number of classes whose softmax sum fits ValueType.
+        // Each exp is at most 1, so the sum is at most the number of classes:
+        // 127 in Q8.8, 32,767 in Q16.16.
+        template<typename ValueType, bool IsFloat = tinymind::is_floating_point<ValueType>::value>
+        struct SoftmaxClasses
+        {
+            static constexpr unsigned ValueBits = ValueType::NumberOfFixedBits - (ValueType::IsSigned ? 1 : 0);
+            static constexpr unsigned SizeBits = 8 * sizeof(size_t);
+            static constexpr size_t maximum = (ValueBits >= SizeBits)
+                                                  ? ~static_cast<size_t>(0)
+                                                  : ((static_cast<size_t>(1) << (ValueBits % SizeBits)) - 1);
+        };
+
+        template<typename ValueType>
+        struct SoftmaxClasses<ValueType, true>
+        {
+            static constexpr size_t maximum = ~static_cast<size_t>(0);
+        };
+
+        // Policy::MaximumNumberOfClasses, or no limit for a policy without one.
+        template<typename Policy>
+        struct MaximumClasses
+        {
+            template<size_t Maximum>
+            struct Constant
+            {
+                static constexpr size_t value = Maximum;
+            };
+
+            template<typename P>
+            static Constant<P::MaximumNumberOfClasses> test(int);
+
+            template<typename P>
+            static Constant<~static_cast<size_t>(0)> test(...);
+
+            static constexpr size_t value = decltype(test<Policy>(0))::value;
+        };
+
+        // The same for the output activation of a transfer-functions policy,
+        // which need not expose OutputNeuronActivationPolicy.
+        template<typename TransferFunctionsPolicy, typename Enable = void>
+        struct OutputMaximumClasses
+        {
+            static constexpr size_t value = ~static_cast<size_t>(0);
+        };
+
+        template<typename TransferFunctionsPolicy>
+        struct OutputMaximumClasses<TransferFunctionsPolicy, typename ActivationVoidType<typename TransferFunctionsPolicy::OutputNeuronActivationPolicy>::type>
+        {
+            static constexpr size_t value = MaximumClasses<typename TransferFunctionsPolicy::OutputNeuronActivationPolicy>::value;
+        };
+    }
+
     /**
      * Softmax output for ClassifierOutputLayerConfiguration, trained with
      * cross-entropy loss L = -sum(t * log(y)).
@@ -365,25 +454,49 @@ namespace tinymind {
      * +learningRate * delta * input, so activationFunctionDerivative() returns
      * t - y. Targets need not be one-hot; they should sum to 1.
      *
-     * QValue types use the exp lookup table; float/double use std::exp
-     * (TINYMIND_ENABLE_FLOAT and TINYMIND_ENABLE_STD).
+     * The largest logit is subtracted before exp, so every exp argument is
+     * <= 0 and every exp lies in (0, 1]: neither a fixed-point format nor a
+     * float overflows however large the logits grow. In fixed point a class
+     * more than 6 behind the largest logit, beyond the exp table, gets
+     * probability 0 (its true value is under 0.0025), and so does one so far
+     * behind that the difference does not fit the format.
+     *
+     * The exps are summed in ValueType, so in fixed point the number of
+     * classes must not exceed MaximumNumberOfClasses: 127 in Q8.8, 32,767 in
+     * Q16.16. NeuralNetwork checks this at compile time; a direct call to
+     * activationFunction() must keep to it.
+     *
+     * QValue types must be signed and use the exp lookup table; float/double
+     * use std::exp (TINYMIND_ENABLE_FLOAT and TINYMIND_ENABLE_STD).
      */
     template<typename ValueType>
     struct SoftmaxActivationPolicy
     {
+        static constexpr size_t MaximumNumberOfClasses = detail::SoftmaxClasses<ValueType>::maximum;
+
+        // results may be the same array as values.
         static void activationFunction(ValueType const* const values, ValueType* results, const size_t numberOfNerons)
         {
             const ValueType zeroValue = detail::ActivationWholeNumber<ValueType>::make(0);
-            ValueType result;
+            ValueType largest = values[0];
             ValueType sum = zeroValue;
+
+            for(size_t neuron = 1;neuron < numberOfNerons;++neuron)
+            {
+                if (values[neuron] > largest)
+                {
+                    largest = values[neuron];
+                }
+            }
 
             for(size_t neuron = 0;neuron < numberOfNerons;++neuron)
             {
-                result = detail::ActivationExp<ValueType>::exp(values[neuron]);
-                results[neuron] = result;
-                sum += result;
+                results[neuron] = detail::SoftmaxExp<ValueType>::exp(values[neuron] - largest);
+                sum += results[neuron];
             }
 
+            // exp(0) = 1 is in the sum, so it is 0 only if the caller passed
+            // more than MaximumNumberOfClasses.
             if (sum != zeroValue)
             {
                 for(size_t neuron = 0;neuron < numberOfNerons;++neuron)
