@@ -44,6 +44,8 @@ typedef tinymind::FixedPointTransferFunctions<
 
 The last four parameters (gradient clipping, weight decay, learning rate schedule, and optimizer) are the new training policies. Each has a null/no-op default, so you only need to specify the ones you want.
 
+In fixed point, `MeanSquaredErrorCalculator` sums the squared differences in a wider integer and returns the format's largest value when the mean does not fit: 127.99 in Q8.8, where a single difference of 11.4 is enough. A loop that trains until the error is small therefore keeps going when the error is too large for the format.
+
 # Adam Optimizer
 
 Adam (Adaptive Moment Estimation) maintains per-parameter running averages of the first moment (mean) and second moment (variance) of the gradient.

@@ -1106,6 +1106,7 @@ tinymind/
     densehead.hpp               # DenseHead: trainable classifier head for on-device fine-tuning
     prototypehead.hpp           # PrototypeHead: nearest-class-mean head, gradient-free adaptation
     qformat.hpp                 # Fixed-point arithmetic
+    widearithmetic.hpp          # Differences and sums of squares in a wider integer (mean squared error, batch norm, prototypes)
     qlearn.hpp                  # Q-learning and DQN
     qaffine.hpp                 # Affine quantization primitives + Requantizer (TINYMIND_ENABLE_QUANTIZATION)
     qconv2d.hpp                 # Quantized 2D convolution (per-tensor + per-channel)
