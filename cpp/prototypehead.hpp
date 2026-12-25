@@ -28,6 +28,7 @@
 #include <cstdint>
 
 #include "include/tinymind_traits.hpp"
+#include "qformat.hpp"
 
 namespace tinymind {
     namespace detail
@@ -50,54 +51,222 @@ namespace tinymind {
                 return static_cast<ValueType>(0);
             }
         };
+
+        // The head's arithmetic in fixed point. Two values can be further
+        // apart than their format can express (100 and -100 in Q8.8, or any
+        // smaller value minus a larger one in an unsigned format), and a sum
+        // of squares leaves a narrow format much sooner: in Q8.8 one
+        // difference of 11.4 is enough. QValue wraps by default, so a far
+        // prototype came out with a distance below 0 and won. Differences are
+        // therefore taken as unsigned magnitudes, which always fit the word,
+        // and distances are summed in a wider integer. Where everything fits
+        // the format, the results are those of QValue's own operators.
+        template<typename ValueType, bool IsFloat = tinymind::is_floating_point<ValueType>::value>
+        struct PrototypeArithmetic
+        {
+            typedef typename ValueType::FullWidthFieldType WordType;
+            typedef typename ValueType::MultiplicationResultFullWidthValueType ProductValueType;
+            typedef typename UnsignedCounterpart<ProductValueType>::Type ProductType;
+
+            // At least 64 bits, so that no embedding of a format of up to 32
+            // bits gets near the limit. A sum beyond it stays at the limit.
+            typedef decltype(static_cast<ProductType>(0) + static_cast<uint64_t>(0)) SumType;
+
+            // |a - b| in raw units.
+            static WordType magnitude(ValueType const& a, ValueType const& b)
+            {
+                const WordType left = static_cast<WordType>(a.getValue());
+                const WordType right = static_cast<WordType>(b.getValue());
+
+                return static_cast<WordType>((a.getValue() > b.getValue()) ? (left - right) : (right - left));
+            }
+
+            // sum + term, or the largest sum if that does not fit.
+            static SumType add(const SumType sum, const SumType term)
+            {
+                const SumType largest = static_cast<SumType>(~static_cast<SumType>(0));
+
+                return (term > static_cast<SumType>(largest - sum)) ? largest : static_cast<SumType>(sum + term);
+            }
+
+            // magnitude^2 in raw units, rounded by the format's own policy. The
+            // product type is always twice as wide as the word: QValue refuses
+            // formats for which the compiler has no such type.
+            static SumType square(const WordType magnitude)
+            {
+                const ProductType largest = static_cast<ProductType>(~static_cast<ProductType>(0));
+                const ProductType factor = static_cast<ProductType>(magnitude);
+                const ProductType product = static_cast<ProductType>(factor * factor);
+                if (product > (largest >> 2))
+                {
+                    // Too large for the policy's signed type. This far out,
+                    // the rounding of the last bit does not matter.
+                    return static_cast<SumType>(product >> ValueType::NumberOfFractionalBits);
+                }
+
+                return static_cast<SumType>(ValueType::RoundingPolicy::round(static_cast<ProductValueType>(product)));
+            }
+
+            static SumType squaredDistance(ValueType const* const a, ValueType const* const b, const size_t count)
+            {
+                SumType sum = 0;
+                for (size_t i = 0; i < count; ++i)
+                {
+                    sum = add(sum, square(magnitude(a[i], b[i])));
+                }
+
+                return sum;
+            }
+
+            static SumType absoluteDistance(ValueType const* const a, ValueType const* const b, const size_t count)
+            {
+                SumType sum = 0;
+                for (size_t i = 0; i < count; ++i)
+                {
+                    sum = add(sum, static_cast<SumType>(magnitude(a[i], b[i])));
+                }
+
+                return sum;
+            }
+
+            // The sum as a ValueType, or the format's largest value.
+            static ValueType narrow(const SumType sum)
+            {
+                const SumType largest = static_cast<SumType>(ValueType::QFormatMaxValue());
+
+                return ValueType(static_cast<WordType>((sum > largest) ? largest : sum));
+            }
+
+            // from + (to - from) / count, the quotient truncated toward zero.
+            // The result lies between the two, so it always fits.
+            static ValueType moveToward(ValueType const& from, ValueType const& to, const uint16_t count)
+            {
+                typedef decltype(static_cast<WordType>(0) + static_cast<uint32_t>(0)) QuotientType;
+
+                const WordType step = static_cast<WordType>(static_cast<QuotientType>(magnitude(to, from)) / static_cast<QuotientType>(count));
+                const WordType start = static_cast<WordType>(from.getValue());
+
+                return ValueType(static_cast<WordType>((to.getValue() > from.getValue()) ? (start + step) : (start - step)));
+            }
+        };
+
+        template<typename ValueType>
+        struct PrototypeArithmetic<ValueType, true>
+        {
+            typedef ValueType SumType;
+
+            static SumType squaredDistance(ValueType const* const a, ValueType const* const b, const size_t count)
+            {
+                ValueType sum = static_cast<ValueType>(0);
+                for (size_t i = 0; i < count; ++i)
+                {
+                    const ValueType difference = a[i] - b[i];
+                    sum += difference * difference;
+                }
+
+                return sum;
+            }
+
+            static SumType absoluteDistance(ValueType const* const a, ValueType const* const b, const size_t count)
+            {
+                const ValueType zero = static_cast<ValueType>(0);
+                ValueType sum = zero;
+                for (size_t i = 0; i < count; ++i)
+                {
+                    const ValueType difference = a[i] - b[i];
+                    sum += (difference < zero) ? (zero - difference) : difference;
+                }
+
+                return sum;
+            }
+
+            static ValueType narrow(const SumType sum)
+            {
+                return sum;
+            }
+
+            static ValueType moveToward(ValueType const& from, ValueType const& to, const uint16_t count)
+            {
+                return from + ((to - from) / static_cast<int>(count));
+            }
+        };
     }
 
     /**
-     * Distance policies for PrototypeHead.
+     * Distance policies for PrototypeHead. distance() returns a ValueType: a
+     * distance that does not fit the format comes out as its largest value.
+     * PrototypeHead::predict() compares the two policies below in a wider
+     * integer, so it finds the nearest prototype either way. Any other policy
+     * needs only a static distance() with this signature; predict() compares
+     * what it returns, and keeping that inside the format is up to the policy.
      */
 
     /**
-     * sum_i (a[i] - b[i])^2. The usual nearest-class-mean distance. In a
-     * fixed-point format the sum must stay inside the format's range (QValue
-     * wraps by default): with Q16.16, NumberOfInputs x (largest difference)^2
-     * below 32767.
+     * sum_i (a[i] - b[i])^2. The usual nearest-class-mean distance.
      */
     template<typename ValueType>
     struct SquaredEuclideanDistance
     {
         static ValueType distance(ValueType const* const a, ValueType const* const b, const size_t count)
         {
-            ValueType sum = detail::PrototypeZero<ValueType>::value();
-            for (size_t i = 0; i < count; ++i)
-            {
-                const ValueType difference = a[i] - b[i];
-                sum += difference * difference;
-            }
+            typedef detail::PrototypeArithmetic<ValueType> Arithmetic;
 
-            return sum;
+            return Arithmetic::narrow(Arithmetic::squaredDistance(a, b, count));
         }
     };
 
     /**
      * sum_i |a[i] - b[i]|. No multiplies, so it is cheaper on a core without
-     * a fast multiplier and has far more headroom before it overflows.
+     * a fast multiplier.
      */
     template<typename ValueType>
     struct ManhattanDistance
     {
         static ValueType distance(ValueType const* const a, ValueType const* const b, const size_t count)
         {
-            const ValueType zero = detail::PrototypeZero<ValueType>::value();
-            ValueType sum = zero;
-            for (size_t i = 0; i < count; ++i)
-            {
-                const ValueType difference = a[i] - b[i];
-                sum += (difference < zero) ? (zero - difference) : difference;
-            }
+            typedef detail::PrototypeArithmetic<ValueType> Arithmetic;
 
-            return sum;
+            return Arithmetic::narrow(Arithmetic::absoluteDistance(a, b, count));
         }
     };
+
+    namespace detail
+    {
+        // The distance predict() compares: what the policy returns, or for
+        // the two policies above the sum before it is narrowed to ValueType.
+        template<typename DistancePolicy, typename ValueType>
+        struct PrototypeComparison
+        {
+            typedef ValueType Type;
+
+            static Type distance(ValueType const* const a, ValueType const* const b, const size_t count)
+            {
+                return DistancePolicy::distance(a, b, count);
+            }
+        };
+
+        template<typename ValueType>
+        struct PrototypeComparison<SquaredEuclideanDistance<ValueType>, ValueType>
+        {
+            typedef typename PrototypeArithmetic<ValueType>::SumType Type;
+
+            static Type distance(ValueType const* const a, ValueType const* const b, const size_t count)
+            {
+                return PrototypeArithmetic<ValueType>::squaredDistance(a, b, count);
+            }
+        };
+
+        template<typename ValueType>
+        struct PrototypeComparison<ManhattanDistance<ValueType>, ValueType>
+        {
+            typedef typename PrototypeArithmetic<ValueType>::SumType Type;
+
+            static Type distance(ValueType const* const a, ValueType const* const b, const size_t count)
+            {
+                return PrototypeArithmetic<ValueType>::absoluteDistance(a, b, count);
+            }
+        };
+    }
 
     /**
      * A nearest-class-mean (prototype) classifier to put on top of a frozen
@@ -174,11 +343,10 @@ namespace tinymind {
             {
                 ++mCounts[classIndex];
             }
-            const int count = static_cast<int>(mCounts[classIndex]);
+            const uint16_t count = mCounts[classIndex];
             for (size_t i = 0; i < NumberOfInputs; ++i)
             {
-                const ValueType difference = input[i] - prototype[i];
-                prototype[i] += difference / count;
+                prototype[i] = detail::PrototypeArithmetic<ValueType>::moveToward(prototype[i], input[i], count);
             }
         }
 
@@ -188,15 +356,17 @@ namespace tinymind {
          */
         size_t predict(ValueType const* const input) const
         {
+            typedef detail::PrototypeComparison<DistancePolicy, ValueType> Comparison;
+
             size_t best = NumberOfClasses;
-            ValueType bestDistance = detail::PrototypeZero<ValueType>::value();
+            typename Comparison::Type bestDistance = typename Comparison::Type();
             for (size_t c = 0; c < NumberOfClasses; ++c)
             {
                 if (mCounts[c] == 0)
                 {
                     continue;
                 }
-                const ValueType d = distance(input, c);
+                const typename Comparison::Type d = Comparison::distance(input, &mPrototypes[c * NumberOfInputs], NumberOfInputs);
                 if ((best == NumberOfClasses) || (d < bestDistance))
                 {
                     best = c;
@@ -207,6 +377,10 @@ namespace tinymind {
             return best;
         }
 
+        /**
+         * The distance to one class's prototype, limited to the largest value
+         * of the format.
+         */
         ValueType distance(ValueType const* const input, const size_t classIndex) const
         {
             return DistancePolicy::distance(input, &mPrototypes[classIndex * NumberOfInputs], NumberOfInputs);
