@@ -113,7 +113,8 @@ BOOST_AUTO_TEST_CASE(qreconstruction_error_exact_values)
     BOOST_TEST(scaled.score(coarse, off, 3) == 147u);  // floor(256 / sqrt(3))
 
     // A clip: the mean squared error over two windows, not the mean score.
-    const uint64_t clip = same.squaredError(x, y, 4) + same.squaredError(x, x, 4);
+    const uint64_t clip = same.squaredError(x, x, 4, same.squaredError(x, y, 4));
+    BOOST_TEST(clip == same.squaredError(x, y, 4));
     BOOST_TEST(::tinymind::QReconstructionError<int8_t>::score(clip, 8u) == 452u);  // floor(256 sqrt(25 / 8))
     BOOST_TEST(::tinymind::QReconstructionError<int8_t>::score(5u, 0u) == 0u);
 
@@ -177,6 +178,13 @@ BOOST_AUTO_TEST_CASE(qreconstruction_error_of_very_long_inputs)
         BOOST_TEST(Wide::score(sum, static_cast<uint32_t>(count)) == 65535u);
         BOOST_TEST(wide.score(top.data(), bottom.data(), count) == 65535u);
         BOOST_TEST(wide.score(top.data(), bottom.data(), fits) == 65535u);
+
+        // Two windows that each fit: their total stops at the end too.
+        const uint64_t half = wide.squaredError(top.data(), bottom.data(), count / 2u);
+        BOOST_TEST(half == (count / 2u) * (589815ull * 589815ull));
+        BOOST_TEST(wide.squaredError(top.data(), bottom.data(), count / 2u, half) == UINT64_MAX);
+        BOOST_TEST(wide.squaredError(top.data(), bottom.data(), 1u, UINT64_MAX - 1u) == UINT64_MAX);
+        BOOST_TEST(wide.squaredErrorInBlocks(top.data(), bottom.data(), 3u, 1u, UINT64_MAX - 1u) == UINT64_MAX);
     }
 
     // The sum does not depend on the blocks it is formed in.
@@ -187,15 +195,18 @@ BOOST_AUTO_TEST_CASE(qreconstruction_error_of_very_long_inputs)
     {
         BOOST_TEST(narrow.squaredErrorInBlocks(x, y, 7, block) == narrow.squaredError(x, y, 7));
     }
+    // A block size that cannot be used does not hang or overflow.
+    BOOST_TEST(narrow.squaredErrorInBlocks(x, y, 7, 0) == narrow.squaredError(x, y, 7));
+    BOOST_TEST(narrow.squaredErrorInBlocks(x, y, 7, SIZE_MAX) == narrow.squaredError(x, y, 7));
 
     // Counts past 32 bits: 2^32 values were scored as 0 values, which is 0.
     const uint64_t many = static_cast<uint64_t>(1) << 32;
-    BOOST_TEST(Wide::scoreOfMany(many * 10000u, many) == 100u);
-    BOOST_TEST(Wide::scoreOfMany(many * 6u * 10000u, many * 6u) == 100u);
-    BOOST_TEST(Wide::scoreOfMany(UINT64_MAX, many * 6u) == 65535u);
-    BOOST_TEST(Wide::scoreOfMany(30000u, 3u) == 100u);
+    BOOST_TEST(Wide::score(many * 10000u, many) == 100u);
+    BOOST_TEST(Wide::score(many * 6u * 10000u, many * 6u) == 100u);
+    BOOST_TEST(Wide::score(UINT64_MAX, many * 6u) == 65535u);
+    BOOST_TEST(Wide::score(30000u, 3u) == 100u);
     typedef ::tinymind::QReconstructionError<int8_t> Narrow;
-    BOOST_TEST(Narrow::scoreOfMany(many * 256u * 25u, many) == 1280u);  // 5 steps
+    BOOST_TEST(Narrow::score(many * 256u * 25u, many) == 1280u);  // 5 steps
 }
 
 BOOST_AUTO_TEST_CASE(qreconstruction_error_builder_refuses_grids_it_cannot_score)

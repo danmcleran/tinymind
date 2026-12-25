@@ -446,7 +446,7 @@ if (gate.abstain(model::modelReconstructionError(frame, out) >> 4))
 }
 ```
 
-The shift trades resolution for histogram bins: 1,024 bins of 1/16 step cover errors up to 64 output steps, and larger ones share the last bin. The bound on false alarms is `QScoreHistogram`'s, and holds when the calibration frames and the frames seen later are exchangeable. To score a clip of several windows by its mean squared error, add up `kModelReconstruction.squaredError(frame, out, n)` over the windows and pass the sum to `score(sum, count)`.
+The shift trades resolution for histogram bins: 1,024 bins of 1/16 step cover errors up to 64 output steps, and larger ones share the last bin. The bound on false alarms is `QScoreHistogram`'s, and holds when the calibration frames and the frames seen later are exchangeable. To score a clip of several windows by its mean squared error, pass the total on from window to window, `total = kModelReconstruction.squaredError(frame, out, n, total)`, and the last one to `score(total, count)`. The total stops at the largest 64-bit value, so a clip has no length limit.
 
 The generators refuse a model whose output does not have its input's shape, one that ends in a softmax, an argmax or detections, and a ratio of input to output scale above 8, where the output could not cover the input's range. The ONNX importer also refuses a model that maps a multi-channel image to a vector or back, because the generated model keeps the image in NHWC order and the vector in the graph's order. Weight blobs, whose grids are known only once a blob is bound, and streaming models are not covered. On the host, `reconstruction_scores()` in `tinymind_model_codegen.py` computes the same scores bit for bit.
 
