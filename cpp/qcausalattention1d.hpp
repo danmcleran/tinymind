@@ -251,6 +251,17 @@ namespace tinymind
         static_assert(SequenceLength_ > 0, "Sequence length must be > 0.");
         static_assert(EmbeddingDim_   > 0, "Embedding dimension must be > 0.");
         static_assert(ProjectionDim_  > 0, "Projection dimension must be > 0.");
+        // Every sum fits AccumType with each value at its extreme. For int8_t
+        // and int32_t that is 65,793 products of a weight and 33,025 of two
+        // values; int16_t projections need an int64_t.
+        // The K^T V sum has no fixed length: QLinearKVState::add() stops it at the
+        // end of AccumType, which one product has to fit.
+        static_assert(EmbeddingDim_ <= detail::WeightedSum<AccumType, WeightType, InputType>::maxCount,
+                      "QCausalAttention1D: AccumType cannot hold the projection sum; use int64_t.");
+        static_assert(1u <= detail::ValueProductSum<AccumType, ProjType, ProjType>::maxCount,
+                      "QCausalAttention1D: AccumType cannot hold the K^T V sum; use int64_t.");
+        static_assert(ProjectionDim_ <= detail::ValueProductSum<AccumType, ProjType, IntermType>::maxCount,
+                      "QCausalAttention1D: AccumType cannot hold the Q' KV sum; use int64_t.");
     };
 
 } // namespace tinymind

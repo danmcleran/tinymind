@@ -282,4 +282,6 @@ tinymind ships pure-integer int8 attention alongside `SelfAttention1D`:
 - `QAttentionSoftmax1D` — standard softmax attention. Score requantizer folds the `1 / sqrt(d_k)` factor via `qAttentionInvSqrt(P)`; softmax uses the same 256-entry int32 exp LUT as `QSoftmax1D`.
 - `QMultiHeadLinearAttention1D` — stacks `NumHeads` independent `QAttention1D` heads along the projection axis. Scratch buffers reused across heads since they run sequentially.
 
+`AccumType` has to hold every sum of the layer with each value at its extreme, and a layer whose sums could overflow does not compile. For int8 projections and an `int32_t` that is up to 65,793 embedding values and 33,025 projection values per token, and 33,025 tokens. `int16_t` projections need an `int64_t`. The causal and cross-attention layers have the same checks, except that the causal linear form has no limit on tokens: its running sum stops at the end of the type. The checks do not count a bias, so keep biases well below the end of `AccumType`.
+
 See [Int8 Affine Quantization]({{ site.baseurl }}/architectures/int8-quantization) for the full int8 layer family and the `examples/transformer_encoder_int8/` end-to-end encoder block.

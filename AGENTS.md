@@ -60,6 +60,10 @@ The `BOOST_HOME` environment variable must be set to the Boost installation path
 
 The rules for headers under `cpp/` (include `tinymind_platform.hpp` first, feature gates default to 0, `#pragma once`, no dynamic allocation, policy-based design) and the map of the library are in `cpp/AGENTS.md`.
 
+### Constraints
+
+**Every constraint is enforced, at compile time or at run time.** A comment that states a limit ("at most 2^25 values", "the caller has to ...") enforces nothing. Use a `static_assert` when the values are template parameters. Otherwise the function handles a bad value itself: it saturates, clamps, or refuses and returns `false`. Better still, change the interface so that the constraint disappears. Test the limit and one past it; a build that must be refused goes into the matching `*_static_regressions` target (`unit_test/embedded/AGENTS.md`).
+
 ### Fixed-point training arithmetic
 
 - **Never write a raw `learningRate * gradient` in an SGD update.** The gradient step uses `multiplyRoundNearest` and the momentum and acceleration terms use `multiplyRoundTowardZero`, both from `cpp/include/tinymind_rounding.hpp` (the QValue overloads are in `qformat.hpp`, found by argument-dependent lookup). The default `TruncatePolicy` floors, so a raw product turns a sub-LSB step into 0 when positive and -1 LSB when negative, and every weight drifts down; in Q8.8 that stops training (#267). Rounding the momentum term to nearest instead lets a one-LSB delta reproduce itself forever (#266). A new trainable layer needs a case in `unit_test/nn/sgd_step_rounding_tests.hpp`; the rules are documented in `docs/neural-networks.md`.

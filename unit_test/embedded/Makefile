@@ -242,6 +242,52 @@ qpool_static_regressions:
 	@$(CC) $(WARN) $(EXPECT_FAIL) -DQPOOL_BAD_PADDED -c $(QPOOL_REG) -o /dev/null $(INCLUDES) 2>&1 | grep -q "QAvgPool2D: AccumType cannot hold the sum"
 	@echo "[qpool] all accumulator checks behaved as expected"
 
+# Accumulator checks of the attention layers (cpp/q*attention*.hpp).
+#
+# Clean, qattention_static_regressions.cpp must build at C++14 and C++17. Each
+# QATTENTION_BAD=n build asks one sum of one layer for more than its accumulator
+# holds, and must be refused with the message that names the layer and the sum.
+QATT_REG     = qattention_static_regressions.cpp
+QATT_REG_OUT = ./output/qattention_static_regressions
+QATT_BAD     = \
+                 "1|QAttention1D: AccumType cannot hold the projection sum" \
+                 "2|QAttention1D: AccumType cannot hold the K^T V sum" \
+                 "3|QAttention1D: AccumType cannot hold the Q' KV sum" \
+                 "4|QAttention1D: AccumType cannot hold the K^T V sum" \
+                 "5|QAttentionSoftmax1D: AccumType cannot hold the projection sum" \
+                 "6|QAttentionSoftmax1D: AccumType cannot hold the Q K^T sum" \
+                 "7|QAttentionSoftmax1D: AccumType cannot hold the A V sum" \
+                 "8|QAttentionSoftmax1D: AccumType cannot hold the Q K^T sum" \
+                 "9|QCausalAttention1D: AccumType cannot hold the projection sum" \
+                 "10|QCausalAttention1D: AccumType cannot hold the Q' KV sum" \
+                 "11|QCausalAttention1D: AccumType cannot hold the K^T V sum" \
+                 "12|QCausalAttentionSoftmax1D: AccumType cannot hold the projection sum" \
+                 "13|QCausalAttentionSoftmax1D: AccumType cannot hold the Q K^T sum" \
+                 "14|QCausalAttentionSoftmax1D: AccumType cannot hold the A V sum" \
+                 "15|QCausalAttentionSoftmax1D: AccumType cannot hold the Q K^T sum" \
+                 "16|QCrossAttention1D: AccumType cannot hold the projection sum" \
+                 "17|QCrossAttention1D: AccumType cannot hold the K^T V sum" \
+                 "18|QCrossAttention1D: AccumType cannot hold the Q' KV sum" \
+                 "19|QCrossAttention1D: AccumType cannot hold the K^T V sum" \
+                 "20|QCrossAttentionSoftmax1D: AccumType cannot hold the projection sum" \
+                 "21|QCrossAttentionSoftmax1D: AccumType cannot hold the Q K^T sum" \
+                 "22|QCrossAttentionSoftmax1D: AccumType cannot hold the A V sum" \
+                 "23|QCrossAttentionSoftmax1D: AccumType cannot hold the Q K^T sum" \
+                 "24|QAttention1D: AccumType cannot hold the K^T V sum"
+
+.PHONY: qattention_static_regressions
+qattention_static_regressions:
+	$(MKDIR)
+	@for std in c++14 c++17; do \
+		echo "[qattention] clean build at -std=$$std"; \
+		$(CC) -std=$$std $(WARN) -o $(QATT_REG_OUT) $(QATT_REG) $(INCLUDES) && $(QATT_REG_OUT) || exit 1; \
+	done
+	@for bad in $(QATT_BAD); do \
+		echo "[qattention] must fail: $${bad#*|}"; \
+		$(CC) $(WARN) $(EXPECT_FAIL) -DQATTENTION_BAD=$${bad%%|*} -c $(QATT_REG) -o /dev/null $(INCLUDES) 2>&1 | grep -qF "$${bad#*|}" || { echo "[qattention] FAIL: bad build $${bad%%|*} was not refused as expected"; exit 1; }; \
+	done
+	@echo "[qattention] all accumulator checks behaved as expected"
+
 # -----------------------------------------------------------------------------
 # Compile-time class limit of the softmax in a DenseHead (cpp/densehead.hpp)
 # and in a network with a classifier output layer.
