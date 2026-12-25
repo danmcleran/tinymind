@@ -30,8 +30,9 @@
 // that reloading the shipped weights undoes an adaptation exactly. The SGD
 // step's rounding is pinned in sgd_step_rounding_tests.hpp with the other
 // trainable layers. The PrototypeHead cases check the running mean, the
-// count cap that turns it into a moving average, and that a class never
-// learned is never predicted.
+// count cap that turns it into a moving average, that a class never learned
+// is never predicted, and learn(), predict() and distance() against exact
+// integer arithmetic with values anywhere in the format.
 //
 // Included from nn_unit_test.cpp.
 
@@ -120,6 +121,145 @@ namespace head_finetune_tests
 
         return static_cast<double>(correct) / static_cast<double>(trials);
     }
+    // PrototypeHead against exact arithmetic on raw words, for a format of at
+    // most 32 bits whose rounding policy truncates. The values lie anywhere in
+    // the format, at several magnitudes, and every seventh trial uses only the
+    // ends of the range, 0 and 1 LSB.
+    template<typename ValueType>
+    struct PrototypeRange
+    {
+        static constexpr size_t Inputs = 4;
+        static constexpr size_t Classes = 3;
+        static constexpr unsigned Bits = ValueType::NumberOfFixedBits + ValueType::NumberOfFractionalBits;
+
+        static int64_t lowest()
+        {
+            return static_cast<int64_t>(ValueType::QFormatMinValue());
+        }
+
+        static int64_t highest()
+        {
+            return static_cast<int64_t>(ValueType::QFormatMaxValue());
+        }
+
+        static ValueType fromRaw(const int64_t raw)
+        {
+            ValueType value;
+            value = static_cast<typename ValueType::FullWidthValueType>(raw);
+            return value;
+        }
+
+        static int64_t toRaw(const ValueType& value)
+        {
+            return static_cast<int64_t>(value.getValue());
+        }
+
+        static int64_t draw(std::mt19937& generator, const size_t trial, const unsigned shift)
+        {
+            if ((trial % 7) == 0)
+            {
+                const int64_t ends[4] = {lowest(), highest(), 0, 1};
+                return ends[generator() % 4u];
+            }
+
+            const int64_t range = highest() - lowest() + 1;
+            const int64_t value = lowest() + (static_cast<int64_t>(generator()) % range);
+            return value / (static_cast<int64_t>(1) << shift);
+        }
+
+        // Exact distances; one squared term is below 2^64 and is truncated to
+        // the format's fractional bits, as the product of two QValues is.
+        static void distances(const int64_t* const a, const int64_t* const b, uint64_t& squared, uint64_t& absolute)
+        {
+            squared = 0;
+            absolute = 0;
+            for (size_t i = 0; i < Inputs; ++i)
+            {
+                const uint64_t magnitude = static_cast<uint64_t>((a[i] > b[i]) ? (a[i] - b[i]) : (b[i] - a[i]));
+                squared += (magnitude * magnitude) >> ValueType::NumberOfFractionalBits;
+                absolute += magnitude;
+            }
+        }
+
+        static size_t nearest(const uint64_t* const distance)
+        {
+            size_t best = 0;
+            for (size_t c = 1; c < Classes; ++c)
+            {
+                best = (distance[c] < distance[best]) ? c : best;
+            }
+
+            return best;
+        }
+
+        static void check()
+        {
+            typedef tinymind::PrototypeHead<ValueType, Inputs, Classes> EuclideanHead;
+            typedef tinymind::PrototypeHead<ValueType, Inputs, Classes, tinymind::ManhattanDistance<ValueType> > ManhattanHead;
+
+            std::mt19937 generator(20261225u);
+            size_t wrongClasses = 0;
+            size_t wrongDistances = 0;
+            size_t wrongMeans = 0;
+            for (size_t trial = 0; trial < 20000; ++trial)
+            {
+                EuclideanHead euclidean;
+                ManhattanHead manhattan;
+                const unsigned shift = static_cast<unsigned>(generator() % Bits);
+                const uint16_t count = static_cast<uint16_t>(1u + (generator() % (((trial % 5) == 0) ? 65535u : 6u)));
+                int64_t input[Inputs];
+                int64_t prototypes[Classes][Inputs];
+                ValueType inputValues[Inputs];
+                uint64_t squared[Classes];
+                uint64_t absolute[Classes];
+
+                for (size_t i = 0; i < Inputs; ++i)
+                {
+                    input[i] = draw(generator, trial, shift);
+                    inputValues[i] = fromRaw(input[i]);
+                }
+                for (size_t c = 0; c < Classes; ++c)
+                {
+                    ValueType prototype[Inputs];
+                    for (size_t i = 0; i < Inputs; ++i)
+                    {
+                        prototypes[c][i] = draw(generator, trial, shift);
+                        prototype[i] = fromRaw(prototypes[c][i]);
+                    }
+                    euclidean.setPrototype(c, &prototype[0], count);
+                    manhattan.setPrototype(c, &prototype[0], count);
+                    distances(&input[0], &prototypes[c][0], squared[c], absolute[c]);
+
+                    const uint64_t limit = static_cast<uint64_t>(highest());
+                    wrongDistances += (static_cast<uint64_t>(toRaw(euclidean.distance(&inputValues[0], c))) != std::min(squared[c], limit)) ? 1u : 0u;
+                    wrongDistances += (static_cast<uint64_t>(toRaw(manhattan.distance(&inputValues[0], c))) != std::min(absolute[c], limit)) ? 1u : 0u;
+                }
+
+                wrongClasses += (euclidean.predict(&inputValues[0]) != nearest(&squared[0])) ? 1u : 0u;
+                wrongClasses += (manhattan.predict(&inputValues[0]) != nearest(&absolute[0])) ? 1u : 0u;
+
+                euclidean.learn(&inputValues[0], 0);
+                for (size_t i = 0; i < Inputs; ++i)
+                {
+                    const int64_t mean = prototypes[0][i] + ((input[i] - prototypes[0][i]) / static_cast<int64_t>(euclidean.getCount(0)));
+                    wrongMeans += (toRaw(euclidean.getPrototype(0, i)) != mean) ? 1u : 0u;
+                }
+            }
+            BOOST_TEST(wrongClasses == 0u);
+            BOOST_TEST(wrongDistances == 0u);
+            BOOST_TEST(wrongMeans == 0u);
+        }
+    };
+
+    // A user's own distance policy: only the last input counts.
+    template<typename ValueType>
+    struct LastInputDistance
+    {
+        static ValueType distance(ValueType const* const a, ValueType const* const b, const size_t count)
+        {
+            return (a[count - 1] > b[count - 1]) ? (a[count - 1] - b[count - 1]) : (b[count - 1] - a[count - 1]);
+        }
+    };
 }
 
 BOOST_AUTO_TEST_SUITE(test_suite_head_finetune)
@@ -529,6 +669,85 @@ BOOST_AUTO_TEST_CASE(test_case_prototype_head_fixed_point)
     }
     BOOST_TEST(correctEuclidean == 400u);
     BOOST_TEST(correctManhattan == 400u);
+}
+
+// In Q8.8 a squared distance wrapped from 128 up, which one difference of 11.4
+// is enough for, and a far prototype then won with a distance below 0.
+BOOST_AUTO_TEST_CASE(test_case_prototype_head_far_prototype_does_not_win)
+{
+    typedef tinymind::QValue<8, 8, true> Q8;
+    tinymind::PrototypeHead<Q8, 1, 2> head;
+    const Q8 one(1, 0);
+    const Q8 fourteen(14, 0);
+    const Q8 two(2, 0);
+    head.learn(&one, 0);
+    head.learn(&fourteen, 1);
+    BOOST_TEST(head.predict(&two) == 0u);
+    BOOST_TEST(head.distance(&two, 0).getValue() == 256);
+    BOOST_TEST(head.distance(&two, 1).getValue() == 32767); // 144 does not fit
+
+    // Both distances are past the format's largest value: 169 and 361.
+    const Q8 far(20, 0);
+    head.forget(1);
+    head.learn(&two, 1);
+    head.forget(0);
+    const Q8 seven(7, 0);
+    head.learn(&seven, 0);
+    BOOST_TEST(head.predict(&far) == 0u);
+}
+
+// input - prototype wrapped when the two were half the format apart, and the
+// prototype moved away from the sample: 100 learned -60 and went to -108.
+BOOST_AUTO_TEST_CASE(test_case_prototype_head_learns_a_far_sample)
+{
+    typedef tinymind::QValue<8, 8, true> Q8;
+    tinymind::PrototypeHead<Q8, 1, 1> head;
+    const Q8 high(100, 0);
+    const Q8 low(-60, 0);
+    head.learn(&high, 0);
+    head.learn(&low, 0);
+    BOOST_TEST(head.getPrototype(0, 0).getValue() == 20 * 256);
+}
+
+BOOST_AUTO_TEST_CASE(test_case_prototype_head_whole_range)
+{
+    using head_finetune_tests::PrototypeRange;
+    PrototypeRange<tinymind::QValue<8, 8, true> >::check();
+    PrototypeRange<tinymind::QValue<16, 16, true> >::check();
+    PrototypeRange<tinymind::QValue<4, 4, true> >::check();
+    PrototypeRange<tinymind::QValue<8, 16, true> >::check(); // narrower than its word
+    PrototypeRange<tinymind::QValue<1, 15, true> >::check();
+    PrototypeRange<tinymind::QValue<8, 8, false> >::check();
+    PrototypeRange<tinymind::QValue<16, 16, false> >::check();
+    PrototypeRange<tinymind::QValue<8, 8, true, tinymind::TruncatePolicy, tinymind::MinMaxSaturatePolicy> >::check();
+}
+
+// Q32.32: the difference of the input and the first prototype is most of the
+// format, and its square needs 126 bits.
+BOOST_AUTO_TEST_CASE(test_case_prototype_head_q32_32)
+{
+    typedef tinymind::QValue<32, 32, true> Q32;
+    tinymind::PrototypeHead<Q32, 1, 2> head;
+    const Q32 near(-1000000000, 0);
+    const Q32 far(2000000000, 0);
+    const Q32 input(-1900000000, 0);
+    head.learn(&far, 0);
+    head.learn(&near, 1);
+    BOOST_TEST(head.predict(&input) == 1u);
+    head.learn(&input, 0);
+    BOOST_TEST((head.getPrototype(0, 0) == Q32(50000000, 0)));
+}
+
+BOOST_AUTO_TEST_CASE(test_case_prototype_head_custom_distance)
+{
+    typedef tinymind::QValue<8, 8, true> Q8;
+    tinymind::PrototypeHead<Q8, 2, 2, head_finetune_tests::LastInputDistance<Q8> > head;
+    const Q8 a[2] = {Q8(0, 0), Q8(9, 0)};
+    const Q8 b[2] = {Q8(50, 0), Q8(1, 0)};
+    const Q8 input[2] = {Q8(0, 0), Q8(2, 0)};
+    head.learn(&a[0], 0);
+    head.learn(&b[0], 1);
+    BOOST_TEST(head.predict(&input[0]) == 1u);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

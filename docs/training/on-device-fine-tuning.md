@@ -59,7 +59,8 @@ const size_t predicted = head.predict(embedding);  // nearest prototype
 - A class can be added on the device at any time, and a class never learned is never predicted. `predict()` returns the number of classes when nothing has been learned.
 - `setMaximumCount(n)` caps each class's count. Past the cap the prototype becomes an exponential moving average with weight 1/n, so it keeps tracking a slowly drifting input instead of freezing on old samples.
 - `setPrototype()` loads a shipped prototype with the weight it carries against new samples. `forget()` removes one class.
-- `ManhattanDistance` replaces the default `SquaredEuclideanDistance` when multiplies are expensive or the squared distance would overflow the format.
+- `ManhattanDistance` replaces the default `SquaredEuclideanDistance` when multiplies are expensive.
+- The embedding can lie anywhere in the format. `predict()` compares the distances of these two policies in a wider integer, so a narrow format such as Q8.8 still finds the nearest prototype when a squared distance is past its largest value; `distance()` then returns that largest value. A distance policy of your own is compared as it returns, so its result must fit the format.
 
 ## Which one, measured
 
