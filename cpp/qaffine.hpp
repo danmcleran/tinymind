@@ -590,6 +590,44 @@ namespace tinymind {
         };
 
         /**
+         * How many products of two magnitudes a signed Accum can add up when
+         * every one is at its largest. For static_asserts, as WeightedSum and
+         * ValueProductSum; a sum with a bias starts from the bias, which the
+         * caller chooses and this does not count.
+         */
+        template<typename Accum, uint64_t MaxA, uint64_t MaxB>
+        struct ProductSum
+        {
+            static constexpr uint64_t maxSum = (static_cast<uint64_t>(1) << (8u * sizeof(Accum) - 1u)) - 1u;
+            static constexpr uint64_t maxCount = (maxSum / MaxA) / MaxB;
+        };
+
+        /**
+         * The largest magnitude of a Storage as a value minus its zero point
+         * (255 for int8_t, whatever the zero point), and as a weight, which has
+         * no zero point (128 for int8_t).
+         */
+        template<typename Storage>
+        struct StorageMagnitude
+        {
+            static constexpr uint64_t difference = ((static_cast<uint64_t>(1) << (8u * sizeof(Storage) - 1u)) * 2u) - 1u;
+            static constexpr uint64_t weight = (static_cast<Storage>(-1) < static_cast<Storage>(1))
+                ? (static_cast<uint64_t>(1) << (8u * sizeof(Storage) - 1u)) : difference;
+        };
+
+        /** Sums of weight * (value - zero point). */
+        template<typename Accum, typename Weight, typename Value>
+        struct WeightedSum : ProductSum<Accum, StorageMagnitude<Weight>::weight, StorageMagnitude<Value>::difference>
+        {
+        };
+
+        /** Sums of (value - zero point) * (value - zero point). */
+        template<typename Accum, typename ValueA, typename ValueB>
+        struct ValueProductSum : ProductSum<Accum, StorageMagnitude<ValueA>::difference, StorageMagnitude<ValueB>::difference>
+        {
+        };
+
+        /**
          * How a layer holds and reads its weights: a pointer to WeightStorage
          * elements, indexed directly, except for Int4Weights, where it is a
          * pointer to packed bytes and element i is a nibble.
