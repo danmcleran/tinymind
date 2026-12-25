@@ -37,6 +37,7 @@
 #include "tanh.hpp"
 #include "exp.hpp"
 #include "typeChooser.hpp"
+#include "widearithmetic.hpp"
 
 namespace tinymind {
     /**
@@ -463,8 +464,9 @@ namespace tinymind {
      *
      * The exps are summed in ValueType, so in fixed point the number of
      * classes must not exceed MaximumNumberOfClasses: 127 in Q8.8, 32,767 in
-     * Q16.16. NeuralNetwork checks this at compile time; a direct call to
-     * activationFunction() must keep to it.
+     * Q16.16. NeuralNetwork checks this at compile time. In a direct call to
+     * activationFunction() with more, the sum stops where it would leave the
+     * format: every result is still in [0, 1], but they add up to more than 1.
      *
      * QValue types must be signed and use the exp lookup table; float/double
      * use std::exp (TINYMIND_ENABLE_FLOAT and TINYMIND_ENABLE_STD).
@@ -477,6 +479,11 @@ namespace tinymind {
         // results may be the same array as values.
         static void activationFunction(ValueType const* const values, ValueType* results, const size_t numberOfNerons)
         {
+            if (numberOfNerons == 0)
+            {
+                return;
+            }
+
             const ValueType zeroValue = detail::ActivationWholeNumber<ValueType>::make(0);
             ValueType largest = values[0];
             ValueType sum = zeroValue;
@@ -492,11 +499,18 @@ namespace tinymind {
             for(size_t neuron = 0;neuron < numberOfNerons;++neuron)
             {
                 results[neuron] = detail::SoftmaxExp<ValueType>::exp(values[neuron] - largest);
-                sum += results[neuron];
+
+                // No exp is negative, so a smaller sum is one that wrapped:
+                // the caller passed more than MaximumNumberOfClasses.
+                const ValueType next = sum + results[neuron];
+                if (!(next < sum))
+                {
+                    sum = next;
+                }
             }
 
-            // exp(0) = 1 is in the sum, so it is 0 only if the caller passed
-            // more than MaximumNumberOfClasses.
+            // exp(0) = 1 is in the sum, so it is 0 only in a format that
+            // cannot hold a 1.
             if (sum != zeroValue)
             {
                 for(size_t neuron = 0;neuron < numberOfNerons;++neuron)
@@ -510,7 +524,7 @@ namespace tinymind {
         {
             for(size_t neuron = 0;neuron < numberOfNerons;++neuron)
             {
-                results[neuron] = (targetValues[neuron] - values[neuron]);
+                results[neuron] = detail::LimitedDifference<ValueType>::of(targetValues[neuron], values[neuron]);
             }
         }
     };
