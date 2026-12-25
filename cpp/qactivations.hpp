@@ -370,6 +370,8 @@ namespace tinymind {
 } // namespace tinymind
 
 #if TINYMIND_ENABLE_FLOAT && TINYMIND_ENABLE_STD
+#include "qaffine.hpp"
+
 #include <cmath>
 
 namespace tinymind {
@@ -378,10 +380,9 @@ namespace tinymind {
                                              float output_scale,
                                              int32_t zero_point)
     {
-        const long q = std::lround(static_cast<double>(threshold) /
-                                   static_cast<double>(output_scale)) +
-                       static_cast<long>(zero_point);
-        return static_cast<int32_t>(q);
+        return detail::roundToInt32(std::round(static_cast<double>(threshold) /
+                                               static_cast<double>(output_scale)) +
+                                    static_cast<double>(zero_point));
     }
 
     /**
@@ -392,10 +393,7 @@ namespace tinymind {
      */
     inline int8_t qSaturateRoundToInt8(float v)
     {
-        long q = std::lround(static_cast<double>(v));
-        if (q < -128) q = -128;
-        if (q > 127)  q = 127;
-        return static_cast<int8_t>(q);
+        return static_cast<int8_t>(detail::roundToRange(static_cast<double>(v), -128, 127));
     }
 
     /**

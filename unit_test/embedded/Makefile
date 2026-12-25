@@ -290,7 +290,8 @@ qattention_static_regressions:
 
 # -----------------------------------------------------------------------------
 # Compile-time limits on the number of products in the sums of the recurrent
-# cells, the mixture-of-experts routers and QAnfis.
+# cells, the mixture-of-experts routers and QAnfis, and on the width of a Q
+# format in the integer bridge.
 # -----------------------------------------------------------------------------
 # Clean, qsum_static_regressions.cpp must build at C++14 and C++17. Each
 # QSUM_BAD=n build asks one sum for more than its accumulator holds, and must be
@@ -311,7 +312,9 @@ QSUM_BAD     = \
                  "11|QTopKMixtureOfExperts: AccumType cannot hold the router's sum" \
                  "12|QAnfis: AccumType cannot hold a consequent's sum" \
                  "13|QMixtureOfExperts: AccumType cannot hold the router's sum" \
-                 "14|QAnfis: AccumType cannot hold a consequent's sum"
+                 "14|QAnfis: AccumType cannot hold a consequent's sum" \
+                 "15|The integer bridge takes Q formats of up to 32 bits" \
+                 "16|The integer bridge takes Q formats of up to 32 bits"
 
 .PHONY: qsum_static_regressions
 qsum_static_regressions:
@@ -324,7 +327,7 @@ qsum_static_regressions:
 		echo "[qsum] must fail: $${bad#*|}"; \
 		$(CC) $(WARN) $(EXPECT_FAIL) -DQSUM_BAD=$${bad%%|*} -c $(QSUM_REG) -o /dev/null $(INCLUDES) 2>&1 | grep -qF "$${bad#*|}" || { echo "[qsum] FAIL: bad build $${bad%%|*} was not refused as expected"; exit 1; }; \
 	done
-	@echo "[qsum] all product counts behaved as expected"
+	@echo "[qsum] all limits behaved as expected"
 
 # -----------------------------------------------------------------------------
 # Compile-time class limit of the softmax in a DenseHead (cpp/densehead.hpp)

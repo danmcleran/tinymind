@@ -186,19 +186,39 @@ namespace tinymind {
             }
             return result;
         }
+
+        // A real value as a QValue: truncated toward zero, and limited to the
+        // format, since converting a floating-point value that the integer
+        // type cannot hold is undefined. A NaN gives 0.
+        template<typename DestinationType, typename FloatType>
+        static DestinationType floatToLimitedQValue(const FloatType& value)
+        {
+            typedef typename DestinationType::FullWidthValueType FullWidthValueType;
+            // Two factors, so that 64 fractional bits or more work.
+            const unsigned half = DestinationType::NumberOfFractionalBits / 2u;
+            const FloatType scale = static_cast<FloatType>(1ULL << half) *
+                                    static_cast<FloatType>(1ULL << (DestinationType::NumberOfFractionalBits - half));
+            const FloatType raw = value * scale;
+            const FullWidthValueType largest = DestinationType::QFormatMaxValue();
+            const FullWidthValueType smallest = DestinationType::QFormatMinValue();
+            if (raw >= static_cast<FloatType>(largest))
+            {
+                return DestinationType(largest);
+            }
+            if (raw <= static_cast<FloatType>(smallest))
+            {
+                return DestinationType(smallest);
+            }
+            return DestinationType((raw != raw) ? static_cast<FullWidthValueType>(0) : static_cast<FullWidthValueType>(raw));
+        }
     }
 
     template<typename DestinationType>
     struct ValueConverter<double, DestinationType>
     {
-        typedef typename DestinationType::FullWidthValueType FullWidthValueType;
-
         static DestinationType convertToDestinationType(const double& value)
         {
-            const FullWidthValueType fullWidthValue = static_cast<FullWidthValueType>(value * static_cast<double>(1ULL << DestinationType::NumberOfFractionalBits));
-            const DestinationType weight(fullWidthValue);
-
-            return weight;
+            return detail::floatToLimitedQValue<DestinationType>(value);
         }
     };
 
@@ -226,14 +246,9 @@ namespace tinymind {
     template<typename DestinationType>
     struct ValueConverter<float, DestinationType>
     {
-        typedef typename DestinationType::FullWidthValueType FullWidthValueType;
-
         static DestinationType convertToDestinationType(const float& value)
         {
-            const FullWidthValueType fullWidthValue = static_cast<FullWidthValueType>(value * static_cast<float>(1ULL << DestinationType::NumberOfFractionalBits));
-            const DestinationType weight(fullWidthValue);
-
-            return weight;
+            return detail::floatToLimitedQValue<DestinationType>(value);
         }
     };
 

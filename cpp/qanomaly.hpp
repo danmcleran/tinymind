@@ -792,6 +792,8 @@ namespace tinymind {
 } // namespace tinymind
 
 #if TINYMIND_ENABLE_FLOAT && TINYMIND_ENABLE_STD
+#include "qaffine.hpp"
+
 #include <cmath>
 
 namespace tinymind {
@@ -825,9 +827,7 @@ namespace tinymind {
             for (std::size_t f = 0; f < num_features; ++f)
             {
                 const std::size_t i = k * num_features + f;
-                long q = std::lround(means[i] / scale) + input_zero_point;
-                q = (q < -128) ? -128 : ((q > 127) ? 127 : q);
-                means_out[i] = static_cast<int8_t>(q);
+                means_out[i] = static_cast<int8_t>(detail::roundToRange(std::round(means[i] / scale) + input_zero_point, -128, 127));
 
                 double varianceLsb = variances[i] / (scale * scale);
                 varianceLsb = (varianceLsb < min_variance_lsb2) ? min_variance_lsb2 : varianceLsb;

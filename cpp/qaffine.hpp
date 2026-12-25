@@ -1085,7 +1085,8 @@ namespace tinymind {
      *   shift > 0: result is right-shifted after multiply (ratio < 1)
      *   shift == 0: multiplier alone scales the accumulator
      * The shift always lies in [-31, 31]; a ratio too small to move any
-     * int32 accumulator off zero comes back as multiplier 0.
+     * int32 accumulator off zero comes back as multiplier 0, as does a NaN,
+     * and an infinite one as the largest multiplier.
      *
      * Caller passes ratio = (input_scale * weight_scale) / output_scale
      * computed during calibration; the result is stable across runs.
@@ -1100,12 +1101,42 @@ namespace tinymind {
 
 namespace tinymind {
 
+    namespace detail {
+        /**
+         * x rounded to the nearest integer, ties away from zero as std::lround
+         * does, and limited to [lowest, highest]; 0, limited the same way, for
+         * a NaN. The host-side builders divide by calibrated scales, so x can
+         * be far past any integer type, where std::lround and a cast are not
+         * defined.
+         */
+        inline int32_t roundToRange(double x, int32_t lowest, int32_t highest)
+        {
+            const double r = (x == x) ? std::round(x) : 0.0;
+            if (r <= static_cast<double>(lowest))
+            {
+                return lowest;
+            }
+            return (r >= static_cast<double>(highest)) ? highest : static_cast<int32_t>(r);
+        }
+
+        inline int32_t roundToInt32(double x)
+        {
+            return roundToRange(x, INT32_MIN, INT32_MAX);
+        }
+    }
+
     inline void quantizeMultiplier(double ratio, int32_t& multiplier, int32_t& shift)
     {
-        if (ratio == 0.0)
+        if (ratio == 0.0 || ratio != ratio)
         {
             multiplier = 0;
             shift = 0;
+            return;
+        }
+        if (std::isinf(ratio))
+        {
+            multiplier = (ratio > 0.0) ? INT32_MAX : -INT32_MAX;
+            shift = -31;
             return;
         }
 
