@@ -254,11 +254,17 @@ namespace tinymind
 
         static_assert(DecSeqLength_  > 0, "Decoder sequence length must be > 0.");
         static_assert(EncSeqLength_  > 0, "Encoder sequence length must be > 0.");
-        // The K^T V sum over the memory: 255 * 255 * 33025 still fits int32.
-        static_assert((sizeof(AccumType) > 4u) || (sizeof(ProjType) > 1u) || (EncSeqLength_ <= 33025u),
-                      "QCrossAttention1D: the int32 K^T V sum could overflow; use a 64-bit AccumStorage.");
         static_assert(EmbeddingDim_  > 0, "Embedding dimension must be > 0.");
         static_assert(ProjectionDim_ > 0, "Projection dimension must be > 0.");
+        // Every sum fits AccumType with each value at its extreme. For int8_t
+        // and int32_t that is 65,793 products of a weight and 33,025 of two
+        // values; int16_t projections need an int64_t.
+        static_assert(EmbeddingDim_ <= detail::WeightedSum<AccumType, WeightType, InputType>::maxCount,
+                      "QCrossAttention1D: AccumType cannot hold the projection sum; use int64_t.");
+        static_assert(EncSeqLength_ <= detail::ValueProductSum<AccumType, ProjType, ProjType>::maxCount,
+                      "QCrossAttention1D: AccumType cannot hold the K^T V sum; use int64_t.");
+        static_assert(ProjectionDim_ <= detail::ValueProductSum<AccumType, ProjType, IntermType>::maxCount,
+                      "QCrossAttention1D: AccumType cannot hold the Q' KV sum; use int64_t.");
     };
 
     // ----------------------------------------------------------------------
@@ -499,6 +505,15 @@ namespace tinymind
         static_assert(EncSeqLength_  > 0, "Encoder sequence length must be > 0.");
         static_assert(EmbeddingDim_  > 0, "Embedding dimension must be > 0.");
         static_assert(ProjectionDim_ > 0, "Projection dimension must be > 0.");
+        // Every sum fits AccumType with each value at its extreme. For int8_t
+        // and int32_t that is 65,793 products of a weight and 33,025 of two
+        // values; int16_t projections need an int64_t.
+        static_assert(EmbeddingDim_ <= detail::WeightedSum<AccumType, WeightType, InputType>::maxCount,
+                      "QCrossAttentionSoftmax1D: AccumType cannot hold the projection sum; use int64_t.");
+        static_assert(ProjectionDim_ <= detail::ValueProductSum<AccumType, ProjType, ProjType>::maxCount,
+                      "QCrossAttentionSoftmax1D: AccumType cannot hold the Q K^T sum; use int64_t.");
+        static_assert(EncSeqLength_ <= detail::ValueProductSum<AccumType, AttnType, ProjType>::maxCount,
+                      "QCrossAttentionSoftmax1D: AccumType cannot hold the A V sum; use int64_t.");
     };
 
 } // namespace tinymind

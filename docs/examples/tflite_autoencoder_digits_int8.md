@@ -31,7 +31,7 @@ The autoencoder is better when the structure of an image is wrong, and the Gauss
 
 At the 5% level the autoencoder flags 86.6% of the unseen digits and 8.0% of the normal test digits. The excess over 5% comes from the test digits' writers, whom neither the training nor the held-out digits include: the bound assumes that the calibration images resemble the ones seen later.
 
-On the Cortex-M0+ (NUCLEO-L031K6, 32 MHz, `-O3`) the model takes 94,010 cycles per image (2.94 ms) and the score 2,209. On the Cortex-M4 (NUCLEO-F411RE) they take 37,309 cycles, or 25,271 with the Arm DSP backend, and 1,203.
+On the Cortex-M0+ (NUCLEO-L031K6, 32 MHz, `-O3`) the model takes 94,010 cycles per image (2.94 ms) and the score 2,209. On the Cortex-M4 (NUCLEO-F411RE) they take 37,204 cycles, or 25,811 with the Arm DSP backend, and 1,141.
 
 ![Autoencoder anomaly detection]({{ site.baseurl }}/assets/plots/tflite_autoencoder_digits_int8.png)
 

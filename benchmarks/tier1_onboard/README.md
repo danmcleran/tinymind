@@ -179,11 +179,11 @@ slower at `-O3` than at `-O2` on the F411 and the H753. Its stack above the harn
 
 | | F411 -O3 | F411 -O2 | L031 -O3 | L031 -O2 | H753 -O3 | H753 -O2 |
 |---|---:|---:|---:|---:|---:|---:|
-| Autoencoder, 64-48-8-48-64 | 37,309 | 37,769 | 94,010 (2.94) | 91,079 | 20,117 | 21,085 |
-| Autoencoder, Arm DSP backend | 25,271 | 25,822 | - | - | 12,923 | 13,399 |
-| Reconstruction error, 64 values | 1,203 | 1,137 | 2,209 (0.07) | 2,208 | 1,026 | 1,025 |
+| Autoencoder, 64-48-8-48-64 | 37,204 | 37,769 | 94,010 (2.94) | 91,079 | 20,128 | 21,085 |
+| Autoencoder, Arm DSP backend | 25,811 | 25,822 | - | - | 13,016 | 13,399 |
+| Reconstruction error, 64 values | 1,141 | 1,137 | 2,209 (0.07) | 2,211 | 1,035 | 1,026 |
 
-The score is 2.3% of the model's time on the Cortex-M0+ and 3.2% on the Cortex-M4 (4.8% with the DSP backend).
+The score is 2.3% of the model's time on the Cortex-M0+ and 3.1% on the Cortex-M4 (4.4% with the DSP backend).
 It needs one 32-bit multiply to bring each input value onto the output's grid and one for the square; only the
 sum and one division are 64 bits wide.
 

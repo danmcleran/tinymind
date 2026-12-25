@@ -106,9 +106,9 @@ host's):
 
 | | Cortex-M0+ (L031K6, 32 MHz) | Cortex-M4 (F411RE, 100 MHz) | Cortex-M7 (H753ZI, 400 MHz) |
 |---|---:|---:|---:|
-| Autoencoder | 94,010 (2.94 ms) | 37,309 | 20,117 |
-| Autoencoder, Arm DSP backend | - | 25,271 | 12,923 |
-| Reconstruction error | 2,209 (0.07 ms) | 1,203 | 1,026 |
+| Autoencoder | 94,010 (2.94 ms) | 37,204 | 20,128 |
+| Autoencoder, Arm DSP backend | - | 25,811 | 13,016 |
+| Reconstruction error | 2,209 (0.07 ms) | 1,141 | 1,035 |
 
 The score adds 2.3% to the model's time on the Cortex-M0+.
 
