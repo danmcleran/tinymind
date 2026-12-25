@@ -30,6 +30,7 @@
 #include <cstdint>
 
 #include "include/nnproperties.hpp"
+#include "widearithmetic.hpp"
 
 namespace tinymind {
 
@@ -373,8 +374,7 @@ namespace tinymind {
 
         static ValueType thresholdFraction()
         {
-            static const ValueType t = fromInteger(static_cast<int>(ThresholdPercent))
-                                     / fromInteger(100);
+            static const ValueType t = detail::ConstantRatio<ValueType>::of(ThresholdPercent, 100u);
             return t;
         }
 

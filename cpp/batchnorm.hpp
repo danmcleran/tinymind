@@ -77,13 +77,6 @@ namespace tinymind {
             // A sum of deltas in raw units.
             typedef typename BatchNormSumType<(sizeof(ProductType) > sizeof(int64_t))>::Type DeltaSumType;
 
-            // percent / 100. In a format with too few integer bits for 100,
-            // such as Q4.12, the quotient of the two as QValues is wrong.
-            static ValueType fromPercent(const unsigned percent)
-            {
-                return Wide::narrow(static_cast<SumType>((static_cast<SumType>(percent) << ValueType::NumberOfFractionalBits) / static_cast<SumType>(100)));
-            }
-
             static VarianceType fromFormat(ValueType const& variance)
             {
                 return (variance.getValue() > 0) ? static_cast<VarianceType>(variance.getValue()) : static_cast<VarianceType>(0);
@@ -284,11 +277,6 @@ namespace tinymind {
         struct BatchNormArithmetic<ValueType, true>
         {
             typedef ValueType VarianceType;
-
-            static ValueType fromPercent(const unsigned percent)
-            {
-                return static_cast<ValueType>(percent) / static_cast<ValueType>(100);
-            }
 
             static VarianceType fromFormat(ValueType const& variance)
             {
@@ -714,13 +702,13 @@ namespace tinymind {
 
         static ValueType momentum()
         {
-            static const ValueType m = Arithmetic::fromPercent(MomentumPercent);
+            static const ValueType m = detail::ConstantRatio<ValueType>::of(MomentumPercent, 100u);
             return m;
         }
 
         static ValueType epsilon()
         {
-            static const ValueType e = Arithmetic::fromPercent(EpsilonPercent);
+            static const ValueType e = detail::ConstantRatio<ValueType>::of(EpsilonPercent, 100u);
             return e;
         }
 
