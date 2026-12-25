@@ -89,6 +89,10 @@ namespace tinymind {
         static constexpr std::size_t NumHidden = NumHidden_;
         static constexpr std::size_t NumGates  = kQGruNumGates;
 
+        static_assert(NumInputs_ <= detail::WeightedSum<int32_t, WeightStorage_, InputStorage_>::maxCount &&
+                      NumHidden_ <= detail::WeightedSum<int32_t, WeightStorage_, HiddenStorage_>::maxCount,
+                      "QGRUCell: an int32 sum cannot hold this many products.");
+
         // [3][NumHidden][NumInputs], gate-major: r, z, n.
         const WeightType* w_input;
         // [3][NumHidden][NumHidden], gate-major: r, z, n.
@@ -172,7 +176,7 @@ namespace tinymind {
                     const int32_t r_rec =
                         multiplyByQuantizedMultiplier(acc_rec, mr, sr);
                     const int32_t pre_int32 =
-                        r_in + r_rec + static_cast<int32_t>(bias_g[hi]);
+                        detail::limitedSum<int32_t>(r_in, r_rec, detail::SumLimit<int32_t>::of(bias_g[hi]));
                     const int8_t pre_i8 = static_cast<int8_t>(
                         detail::qGruSaturateInt8(pre_int32));
                     if (gate_idx == 0) r_act[hi] = qApplyLUT(pre_i8, sigmoid_lut);
@@ -191,7 +195,7 @@ namespace tinymind {
                 const int32_t prod = r_centered * h_minus_zp;
                 const int32_t scaled = multiplyByQuantizedMultiplier(
                     prod, r_times_h_multiplier, r_times_h_shift);
-                const int32_t with_zp = scaled + h_zp;
+                const int32_t with_zp = detail::limitedSum<int32_t>(scaled, h_zp);
                 rh[k] = static_cast<int8_t>(detail::qGruSaturateInt8(with_zp));
             }
 
@@ -234,7 +238,7 @@ namespace tinymind {
                 const int32_t r_rec =
                     multiplyByQuantizedMultiplier(acc_rec, mr_n, sr_n);
                 const int32_t pre_int32 =
-                    r_in + r_rec + static_cast<int32_t>(bias_n[hi]);
+                    detail::limitedSum<int32_t>(r_in, r_rec, detail::SumLimit<int32_t>::of(bias_n[hi]));
                 const int8_t pre_i8 = static_cast<int8_t>(
                     detail::qGruSaturateInt8(pre_int32));
                 n_act[hi] = qApplyLUT(pre_i8, tanh_lut);
@@ -269,7 +273,7 @@ namespace tinymind {
                 const int32_t scaled_b = multiplyByQuantizedMultiplier(
                     prod_b, z_times_h_multiplier, z_times_h_shift);
 
-                int32_t h_new = scaled_a + scaled_b + h_zp;
+                int32_t h_new = detail::limitedSum<int32_t>(scaled_a, scaled_b, h_zp);
                 if (h_new < h_lo) h_new = h_lo;
                 if (h_new > h_hi) h_new = h_hi;
                 h_state[hi] = static_cast<HiddenType>(h_new);

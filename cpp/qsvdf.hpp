@@ -95,13 +95,6 @@ namespace tinymind {
         // its zero point, that an int32 sum holds.
         constexpr std::size_t kMaxInt8Products = 0x7FFFFFFFu / (128u * 255u);
 
-        // The sums' bounds rest on int8 zero points, which QSVDF holds in
-        // int32 fields: one outside int8 counts as the nearest int8 value.
-        inline int32_t int8ZeroPoint(int32_t zp)
-        {
-            return (zp < -128) ? -128 : ((zp > 127) ? 127 : zp);
-        }
-
     } // namespace qsvdf_detail
 
     template<
@@ -144,7 +137,7 @@ namespace tinymind {
 
         void reset(StateStorage_* state) const
         {
-            const StateStorage_ initial = static_cast<StateStorage_>((sizeof(StateStorage_) == 1) ? qsvdf_detail::int8ZeroPoint(state_zero_point) : 0);
+            const StateStorage_ initial = static_cast<StateStorage_>((sizeof(StateStorage_) == 1) ? detail::int8ZeroPoint(state_zero_point) : 0);
             for (std::size_t k = 0; k < StateSize; ++k)
             {
                 state[k] = initial;
@@ -155,9 +148,10 @@ namespace tinymind {
         {
             const int32_t state_min = (sizeof(StateStorage_) == 1) ? -128 : -32768;
             const int32_t state_max = (sizeof(StateStorage_) == 1) ? 127 : 32767;
-            const int32_t state_zp = (sizeof(StateStorage_) == 1) ? qsvdf_detail::int8ZeroPoint(state_zero_point) : 0;
-            const int32_t input_zp = qsvdf_detail::int8ZeroPoint(input_zero_point);
-            const int32_t output_zp = qsvdf_detail::int8ZeroPoint(output_zero_point);
+            const int32_t state_zp = (sizeof(StateStorage_) == 1) ? detail::int8ZeroPoint(state_zero_point) : 0;
+            // The sums' bounds rest on int8 zero points.
+            const int32_t input_zp = detail::int8ZeroPoint(input_zero_point);
+            const int32_t output_zp = detail::int8ZeroPoint(output_zero_point);
 
             for (std::size_t k = 0; k + 1 < StateSize; ++k)
             {

@@ -127,6 +127,25 @@ namespace tinymind {
             static constexpr Accum_ limit = static_cast<Accum_>(ones((room < largestAccum) ? room : largestAccum));
         };
 
+        /** The type that holds the sum of a layer's products without its bias: int64_t past what Accum_ holds. */
+        template<bool Wide, typename Sum>
+        struct WideOr
+        {
+            typedef Sum type;
+        };
+
+        template<typename Sum>
+        struct WideOr<true, Sum>
+        {
+            typedef int64_t type;
+        };
+
+        template<typename Input_, typename WeightStorage_, typename Accum_, std::size_t Count_>
+        struct ProductSumType
+            : WideOr<BiasRoom<Input_, WeightStorage_, Accum_, Count_>::none, typename LayerSum<Input_, Accum_>::type>
+        {
+        };
+
         /**
          * Whether every bias lies in [-limit - 1, limit], for a limit of the
          * form 2^k - 1. The biases' magnitudes are ORed, which needs no
@@ -170,6 +189,13 @@ namespace tinymind {
                 return SumLimit<Accum>::of((sum < space) ? INT64_MIN : sum + b);
             }
             return SumLimit<Accum>::of(sum + b);
+        }
+
+        /** sum + biases[i], limited to Accum; biases may be nullptr. */
+        template<typename Accum>
+        inline Accum biasedSum(int64_t sum, const Accum* biases, std::size_t i)
+        {
+            return (biases != nullptr) ? addBias<Accum>(sum, biases[i]) : SumLimit<Accum>::of(sum);
         }
 
         /**

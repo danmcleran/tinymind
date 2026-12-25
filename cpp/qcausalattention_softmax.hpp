@@ -24,6 +24,7 @@
 
 #include "include/tinymind_platform.hpp"
 #include "qaffine.hpp"
+#include "qexactsum.hpp"
 #include "qsoftmax.hpp"
 #include "qkvcache.hpp"
 
@@ -149,9 +150,9 @@ namespace tinymind
 
             for (std::size_t p = 0; p < ProjectionDim_; ++p)
             {
-                AccumType acc_q = (b_q != nullptr) ? b_q[p] : static_cast<AccumType>(0);
-                AccumType acc_k = (b_k != nullptr) ? b_k[p] : static_cast<AccumType>(0);
-                AccumType acc_v = (b_v != nullptr) ? b_v[p] : static_cast<AccumType>(0);
+                AccumType acc_q = 0;
+                AccumType acc_k = 0;
+                AccumType acc_v = 0;
 
                 for (std::size_t e = 0; e < EmbeddingDim_; ++e)
                 {
@@ -161,9 +162,9 @@ namespace tinymind
                     acc_v += static_cast<AccumType>(w_v[e * ProjectionDim_ + p]) * x;
                 }
 
-                q_row[p] = q_requantizer.apply(acc_q);
-                k_row[p] = k_requantizer.apply(acc_k);
-                v_row[p] = v_requantizer.apply(acc_v);
+                q_row[p] = q_requantizer.apply(detail::biasedSum<AccumType>(acc_q, b_q, p));
+                k_row[p] = k_requantizer.apply(detail::biasedSum<AccumType>(acc_k, b_k, p));
+                v_row[p] = v_requantizer.apply(detail::biasedSum<AccumType>(acc_v, b_v, p));
             }
         }
 

@@ -26,6 +26,7 @@
 #include "include/tinymind_platform.hpp"
 #include "qaffine.hpp"
 #include "qactivations.hpp"
+#include "qexactsum.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -94,6 +95,9 @@ namespace tinymind {
                       "QLSTMSequence: int8 activations only");
         static_assert(NumInputs_ > 0 && NumHidden_ > 0 && TimeSteps_ > 0,
                       "QLSTMSequence: dimensions must be positive");
+        static_assert(NumInputs_ <= detail::WeightedSum<int32_t, int8_t, int8_t>::maxCount &&
+                      NumHidden_ <= detail::WeightedSum<int32_t, int8_t, int8_t>::maxCount,
+                      "QLSTMSequence: an int32 sum cannot hold this many products");
 
         const int8_t*  input_weights;       // [4][NumHidden][NumInputs]
         const int8_t*  recurrent_weights;   // [4][NumHidden][NumHidden]
@@ -126,7 +130,7 @@ namespace tinymind {
         {
             for (std::size_t h = 0; h < NumHidden_; ++h)
             {
-                hidden[h] = static_cast<Storage_>(hidden_zero_point);
+                hidden[h] = static_cast<Storage_>(detail::int8ZeroPoint(hidden_zero_point));
                 cell[h] = 0;
             }
         }
@@ -134,6 +138,9 @@ namespace tinymind {
         void step(const Storage_* x, Storage_* hidden, int16_t* cell) const
         {
             int16_t gates[NumGates * NumHidden_];
+            // The sums' bounds rest on int8 zero points.
+            const int32_t input_zp = detail::int8ZeroPoint(input_zero_point);
+            const int32_t hidden_zp = detail::int8ZeroPoint(hidden_zero_point);
 
             for (std::size_t g = 0; g < NumGates; ++g)
             {
@@ -141,17 +148,18 @@ namespace tinymind {
                 const int8_t* wh = recurrent_weights + g * NumHidden_ * NumHidden_;
                 for (std::size_t h = 0; h < NumHidden_; ++h)
                 {
-                    int32_t acc_x = biases[g * NumHidden_ + h];
+                    int32_t acc_x = 0;
                     for (std::size_t j = 0; j < NumInputs_; ++j)
                     {
                         acc_x += static_cast<int32_t>(wx[h * NumInputs_ + j])
-                               * (static_cast<int32_t>(x[j]) - input_zero_point);
+                               * (static_cast<int32_t>(x[j]) - input_zp);
                     }
+                    acc_x = detail::addBias<int32_t>(acc_x, biases[g * NumHidden_ + h]);
                     int32_t acc_h = 0;
                     for (std::size_t k = 0; k < NumHidden_; ++k)
                     {
                         acc_h += static_cast<int32_t>(wh[h * NumHidden_ + k])
-                               * (static_cast<int32_t>(hidden[k]) - hidden_zero_point);
+                               * (static_cast<int32_t>(hidden[k]) - hidden_zp);
                     }
                     const int32_t pre = clamp16(
                         clamp16(multiplyByQuantizedMultiplier(acc_x, input_multiplier[g], input_shift[g]))
@@ -181,7 +189,8 @@ namespace tinymind {
                 cell[h] = static_cast<int16_t>(c);
 
                 const int32_t t = qTanhInt16(static_cast<int16_t>(c), cell_tanh_multiplier, cell_tanh_shift);
-                int32_t out = hidden_zero_point + multiplyByQuantizedMultiplier(o_gate * t, output_multiplier, output_shift);
+                int32_t out = detail::limitedSum<int32_t>(
+                    multiplyByQuantizedMultiplier(o_gate * t, output_multiplier, output_shift), hidden_zp);
                 out = (out < -128) ? -128 : ((out > 127) ? 127 : out);
                 hidden[h] = static_cast<Storage_>(out);
             }

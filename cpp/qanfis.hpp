@@ -25,6 +25,7 @@
 #include "include/tinymind_platform.hpp"
 
 #include "qaffine.hpp"
+#include "qexactsum.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -249,9 +250,10 @@ namespace tinymind {
         {
             const int32_t zp = static_cast<int32_t>(input_zero_point);
 
-            AccumulatorType acc = (biases != nullptr)
+            const AccumulatorType bias = (biases != nullptr)
                 ? biases[rule]
                 : static_cast<AccumulatorType>(0);
+            AccumulatorType acc = 0;
 
             const WeightType* row = weights + (rule * NumInputs_);
 
@@ -262,7 +264,7 @@ namespace tinymind {
                     (static_cast<int32_t>(input[i]) - zp));
             }
 
-            return rule_scales[rule].apply(static_cast<int32_t>(acc));
+            return rule_scales[rule].apply(detail::SumLimit<int32_t>::of(detail::addBias<AccumulatorType>(acc, bias)));
         }
 
         /**
@@ -337,6 +339,8 @@ namespace tinymind {
         }
 
         static_assert(NumInputs_ > 0, "QAnfis requires at least one input.");
+        static_assert(NumInputs_ <= detail::WeightedSum<AccumType_, WeightStorage_, InputStorage_>::maxCount,
+                      "QAnfis: AccumType cannot hold a consequent's sum; use int64_t.");
         static_assert(NumRules_ > 0, "QAnfis requires at least one rule.");
         static_assert(NumMfsPerInput_ > 0,
                       "QAnfis requires at least one membership function per input.");

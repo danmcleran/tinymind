@@ -694,31 +694,36 @@ class Int32Limits(unittest.TestCase):
             self.lstm(1000, bias)
 
     @unittest.skipIf(shutil.which("g++") is None, "needs g++")
-    def test_the_bounds_are_the_layers_own(self):
-        """At the limit the C++ layers run clean under UBSan; one past it they
-        overflow, so the bounds above are neither loose nor missing a term."""
-        cases = [(lstm, n, bias, clean)
-                 for lstm, n, bias, clean in ((0, self.LIMIT, self.SPARE, True), (0, self.LIMIT, self.SPARE + 1, False),
-                                              (1, self.LIMIT, 0, True), (1, self.LIMIT + 1, 0, False))]
+    def test_the_layers_never_overflow(self):
+        """What the importer refuses, the C++ layers do not compute wrongly
+        either: a bias that takes the sum past int32 stops at its end, which
+        the importer refuses because the model's answer would be another one,
+        and a layer whose length alone could overflow does not compile."""
+        most = self.MOST
+        length = most // (128 * 255)  # the headers count a weight of -128
+        spare = most - length * self.PER_INPUT
+        refused = "QMixtureOfExperts: AccumType cannot hold", "QLSTMCell: an int32 sum cannot hold"
+        cases = ((0, length, spare - 1, most - 1), (0, length, spare, most), (0, length, spare + 1, most),
+                 (0, length, most, most), (0, length + 1, 0, None), (1, length, 0, 0), (1, length + 1, 0, None))
         with tempfile.TemporaryDirectory() as d:
-            for i, (lstm, n, bias, clean) in enumerate(cases):
+            for i, (lstm, n, bias, expected) in enumerate(cases):
                 src, exe = os.path.join(d, f"t{i}.cpp"), os.path.join(d, f"t{i}")
                 with open(src, "w") as f:
                     f.write(SUM_LIMIT_DRIVER.replace("@N@", str(n)).replace("@LSTM@", str(lstm))
                             .replace("@BIAS@", str(bias)))
-                subprocess.run(["g++", "-std=c++14", "-O1", "-Wall", "-Wextra", "-Werror", "-fsanitize=undefined",
-                                "-fno-sanitize-recover=all", "-DTINYMIND_ENABLE_QUANTIZATION=1",
-                                "-I" + os.path.join(REPO, "cpp"), "-I" + os.path.join(REPO, "cpp", "include"),
-                                src, "-o", exe], check=True)
-                run = subprocess.run([exe], capture_output=True, text=True)
+                build = subprocess.run(["g++", "-std=c++14", "-O1", "-Wall", "-Wextra", "-Werror", "-fsanitize=undefined",
+                                        "-fno-sanitize-recover=all", "-DTINYMIND_ENABLE_QUANTIZATION=1",
+                                        "-I" + os.path.join(REPO, "cpp"), "-I" + os.path.join(REPO, "cpp", "include"),
+                                        src, "-o", exe], capture_output=True, text=True)
                 with self.subTest(lstm=lstm, n=n, bias=bias):
-                    if clean:
-                        self.assertEqual(run.returncode, 0, run.stderr)
-                        if not lstm:
-                            self.assertEqual(int(run.stdout), self.MOST)
-                    else:
-                        self.assertNotEqual(run.returncode, 0)
-                        self.assertIn("signed integer overflow", run.stderr)
+                    if expected is None:
+                        self.assertNotEqual(build.returncode, 0)
+                        self.assertIn(refused[lstm], build.stderr)
+                        continue
+                    self.assertEqual(build.returncode, 0, build.stderr)
+                    run = subprocess.run([exe], capture_output=True, text=True)
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                    self.assertEqual(int(run.stdout), expected)
 
 
 if __name__ == "__main__":

@@ -135,7 +135,7 @@ namespace tinymind {
                                 centered, params[c].multiplier,
                                 params[c].shift);
                         int32_t with_bias =
-                            scaled + params[c].bias_addend + zp_out;
+                            detail::limitedSum<int32_t>(scaled, params[c].bias_addend, zp_out);
                         if (with_bias < lo) with_bias = lo;
                         if (with_bias > hi) with_bias = hi;
                         output[pixelOffset + c] =
@@ -196,7 +196,7 @@ namespace tinymind {
                             centered, params[c].multiplier,
                             params[c].shift);
                     int32_t with_bias =
-                        scaled + params[c].bias_addend + zp_out;
+                        detail::limitedSum<int32_t>(scaled, params[c].bias_addend, zp_out);
                     if (with_bias < lo) with_bias = lo;
                     if (with_bias > hi) with_bias = hi;
                     output[rowOffset + c] =

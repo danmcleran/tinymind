@@ -991,6 +991,40 @@ namespace tinymind {
             }
         };
 
+        /**
+         * a + b + c limited to T, a signed type of at most 32 bits. Rescaled
+         * terms and biases can each lie anywhere in int32, so their sum is
+         * formed in 64 bits: added in int32 it could overflow and change sign
+         * before the clamp that follows.
+         */
+        template<typename T>
+        inline T limitedSum(int32_t a, int32_t b, int32_t c = 0)
+        {
+            static_assert(sizeof(T) <= 4 && static_cast<T>(-1) < static_cast<T>(0), "limitedSum: T must be signed, 32 bits at most.");
+            if (sizeof(T) == 4)
+            {
+                // Two additions modulo 2^32: one overflowed if its result's
+                // sign differs from the sign of both its terms.
+                const uint32_t ab = static_cast<uint32_t>(a) + static_cast<uint32_t>(b);
+                const uint32_t abc = ab + static_cast<uint32_t>(c);
+                const uint32_t overflow = ((ab ^ static_cast<uint32_t>(a)) & (ab ^ static_cast<uint32_t>(b)))
+                                        | ((abc ^ ab) & (abc ^ static_cast<uint32_t>(c)));
+                if ((overflow >> 31) == 0u)
+                {
+                    return static_cast<T>(static_cast<int32_t>(abc));
+                }
+            }
+            const int64_t largest = static_cast<int64_t>((static_cast<uint64_t>(1) << (8u * sizeof(T) - 1u)) - 1u);
+            const int64_t sum = static_cast<int64_t>(a) + b + c;
+            return static_cast<T>((sum > largest) ? largest : ((sum < -largest - 1) ? -largest - 1 : sum));
+        }
+
+        /** zp, or the nearest int8 value: for int8 layers that hold a zero point in an int32 field. */
+        inline int32_t int8ZeroPoint(int32_t zp)
+        {
+            return (zp < -128) ? -128 : ((zp > 127) ? 127 : zp);
+        }
+
         // Windows and weight rows up to this many bytes are copied into a
         // local by FilterWeights.
         constexpr std::size_t kLocalWeightsMaxBytes = 64;

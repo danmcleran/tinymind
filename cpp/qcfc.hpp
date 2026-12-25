@@ -88,6 +88,11 @@ namespace tinymind {
         static constexpr std::size_t NumHidden   = NumHidden_;
         static constexpr std::size_t BackboneDim = BackboneDim_;
 
+        static_assert(NumInputs_ <= detail::WeightedSum<int32_t, WeightStorage_, InputStorage_>::maxCount &&
+                      NumHidden_ <= detail::WeightedSum<int32_t, WeightStorage_, HiddenStorage_>::maxCount &&
+                      BackboneDim_ <= detail::WeightedSum<int32_t, WeightStorage_, int8_t>::maxCount,
+                      "QCfCCell: an int32 sum cannot hold this many products.");
+
         // Backbone weights.
         const WeightType* w_backbone_input;   // [BackboneDim][NumInputs]
         const WeightType* w_backbone_hidden;  // [BackboneDim][NumHidden]
@@ -159,7 +164,7 @@ namespace tinymind {
                     acc_in, backbone_input_multiplier, backbone_input_shift);
                 const int32_t r_h = multiplyByQuantizedMultiplier(
                     acc_h, backbone_hidden_multiplier, backbone_hidden_shift);
-                const int32_t pre = r_in + r_h + static_cast<int32_t>(b_backbone[u]);
+                const int32_t pre = detail::limitedSum<int32_t>(r_in, r_h, detail::SumLimit<int32_t>::of(b_backbone[u]));
                 const int8_t pre_i8 =
                     static_cast<int8_t>(detail::qCfcSaturateInt8(pre));
                 x1[u] = qApplyLUT(pre_i8, tanh_lut);
@@ -186,13 +191,13 @@ namespace tinymind {
                     accB += static_cast<int32_t>(rB[u]) * xv;
                 }
 
-                const int32_t p1 = multiplyByQuantizedMultiplier(
-                    acc1, ff1_multiplier, ff1_shift) + static_cast<int32_t>(b_ff1[i]);
+                const int32_t p1 = detail::limitedSum<int32_t>(multiplyByQuantizedMultiplier(
+                    acc1, ff1_multiplier, ff1_shift), detail::SumLimit<int32_t>::of(b_ff1[i]));
                 ff1_act[i] = qApplyLUT(
                     static_cast<int8_t>(detail::qCfcSaturateInt8(p1)), tanh_lut);
 
-                const int32_t p2 = multiplyByQuantizedMultiplier(
-                    acc2, ff2_multiplier, ff2_shift) + static_cast<int32_t>(b_ff2[i]);
+                const int32_t p2 = detail::limitedSum<int32_t>(multiplyByQuantizedMultiplier(
+                    acc2, ff2_multiplier, ff2_shift), detail::SumLimit<int32_t>::of(b_ff2[i]));
                 ff2_act[i] = qApplyLUT(
                     static_cast<int8_t>(detail::qCfcSaturateInt8(p2)), tanh_lut);
 
@@ -202,7 +207,7 @@ namespace tinymind {
                     accA, time_a_multiplier, time_a_shift);
                 const int32_t pB = multiplyByQuantizedMultiplier(
                     accB, time_b_multiplier, time_b_shift);
-                const int32_t pt = pA + pB + static_cast<int32_t>(b_time[i]);
+                const int32_t pt = detail::limitedSum<int32_t>(pA, pB, detail::SumLimit<int32_t>::of(b_time[i]));
                 t_act[i] = qApplyLUT(
                     static_cast<int8_t>(detail::qCfcSaturateInt8(pt)), sigmoid_lut);
             }
@@ -230,7 +235,7 @@ namespace tinymind {
                 const int32_t scaled_b = multiplyByQuantizedMultiplier(
                     prod_b, t_times_ff2_multiplier, t_times_ff2_shift);
 
-                int32_t h_new = scaled_a + scaled_b + h_zp;
+                int32_t h_new = detail::limitedSum<int32_t>(scaled_a, scaled_b, h_zp);
                 if (h_new < h_lo) h_new = h_lo;
                 if (h_new > h_hi) h_new = h_hi;
                 h_state[i] = static_cast<HiddenType>(h_new);

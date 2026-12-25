@@ -223,7 +223,7 @@ namespace tinymind {
                     const int32_t rescaled = multiplyByQuantizedMultiplier(
                         weighted_q28, output_multiplier, output_shift);
 
-                    int32_t with_bias = rescaled + beta[i] + zp_out;
+                    int32_t with_bias = detail::limitedSum<int32_t>(rescaled, beta[i], zp_out);
                     if (with_bias < lo) with_bias = lo;
                     if (with_bias > hi) with_bias = hi;
                     row_out[i] = static_cast<OutputType>(with_bias);
