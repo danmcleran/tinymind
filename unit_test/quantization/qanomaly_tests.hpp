@@ -224,6 +224,73 @@ BOOST_AUTO_TEST_CASE(qanomaly_kmeans_trainer_edge_cases)
     BOOST_TEST(uncapped.centroid(0)[0] <= 20); // 100 * 200 / 1200 = 16.7
 }
 
+// The sums behind the feature weights and the radii stop growing at
+// MaximumSamples. By default that is where they could overflow, which no test
+// can reach, so this one lowers it.
+BOOST_AUTO_TEST_CASE(qanomaly_kmeans_trainer_stops_measuring_at_its_limit)
+{
+    typedef tinymind::QKMeansAnomalyTrainer<2, 1, 100> Limited;
+    const uint32_t safe32 = tinymind::qanomaly_detail::SafeSampleCount<32>::value;
+    BOOST_TEST(safe32 == 134217727u);
+
+    Limited limited;
+    tinymind::QKMeansAnomalyTrainer<2, 1> unlimited;
+    // Feature 0 swings for the first 100 measured samples, feature 1 after.
+    for (int i = 0; i < 108 + 1000; ++i)
+    {
+        const int8_t swing = static_cast<int8_t>((i % 2 == 0) ? 40 : -40);
+        const int8_t steady = static_cast<int8_t>((i % 2 == 0) ? 2 : -2);
+        const int8_t x[2] = {(i < 108) ? swing : steady, (i < 108) ? steady : swing};
+        limited.learn(x);
+        unlimited.learn(x);
+    }
+    BOOST_TEST(limited.learnCount(0) == 1108u);     // the centroid still learns
+
+    const int8_t near[2] = {1, 0};
+    const int8_t far[2] = {100, 100};
+    for (int i = 0; i < 100; ++i)
+    {
+        limited.calibrate(near);
+        unlimited.calibrate(near);
+    }
+    BOOST_TEST(limited.featureWeight(0) < limited.featureWeight(1));
+    BOOST_TEST(unlimited.featureWeight(0) > unlimited.featureWeight(1));
+
+    const int32_t before = limited.model().score(far);
+    for (int i = 0; i < 50; ++i)
+    {
+        limited.calibrate(far);
+        unlimited.calibrate(far);
+    }
+    BOOST_TEST(limited.calibrationCount(0) == 100u);
+    BOOST_TEST(unlimited.calibrationCount(0) == 150u);
+    BOOST_TEST(limited.model().score(far) == before);
+    BOOST_TEST(unlimited.model().score(far) < before);
+}
+
+// Tables outside the ranges the builder keeps to. An offset past 2^30 took a
+// 32-bit difference out of range, and a shift past 64 bits is undefined; on
+// most hosts the score still came out right, so it takes the sanitizer build
+// (make sanitize) to see the old code fail.
+BOOST_AUTO_TEST_CASE(qanomaly_gaussian_tables_out_of_range)
+{
+    const int16_t whitening[1] = {-32768};
+    const int32_t bias[1] = {5};
+    const int8_t lowest[1] = {-128};
+    const int32_t offsets[4] = {INT32_MIN, INT32_MAX, (1 << 22) - (1 << 27), (1 << 22) - (1 << 27) + 1};
+    const uint64_t cap = static_cast<uint64_t>(1) << 54;
+    const uint64_t inside = static_cast<uint64_t>((1 << 27) - 1) * ((1 << 27) - 1);
+    const uint64_t squares[4] = {cap, cap, cap, inside};
+    for (int i = 0; i < 4; ++i)
+    {
+        const uint8_t shifts[2] = {30, 255};
+        const tinymind::QGaussianAnomaly<1, 1> m = {whitening, &offsets[i], &shifts[0], bias};
+        BOOST_TEST(m.score(lowest) == static_cast<int32_t>((squares[i] + (1u << 29)) >> 30) + 5);
+        const tinymind::QGaussianAnomaly<1, 1> far = {whitening, &offsets[i], &shifts[1], bias};
+        BOOST_TEST(far.score(lowest) == 5);
+    }
+}
+
 BOOST_AUTO_TEST_CASE(qanomaly_kmeans_feature_weighting)
 {
     // One cluster; feature 0 swings widely in normal data, feature 1 barely

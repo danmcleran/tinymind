@@ -94,6 +94,15 @@ namespace tinymind {
             return sum;
         }
 
+        // How many samples a sum over samples and features can take: one
+        // squared difference, weighted or in Q16, is below 2^32.
+        template<std::size_t NumFeatures>
+        struct SafeSampleCount
+        {
+            static_assert(NumFeatures > 0 && NumFeatures <= UINT32_MAX, "At least one feature, and at most 2^32 - 1.");
+            static constexpr uint32_t value = UINT32_MAX / static_cast<uint32_t>(NumFeatures);
+        };
+
         // (d2 * inv) >> 24 without overflowing 64 bits: exact while d2 fits 32
         // bits, and to 16 bits of d2 beyond that, where the score is huge.
         inline uint64_t normalizeDistance(uint64_t d2, uint32_t inv)
@@ -205,11 +214,22 @@ namespace tinymind {
      * enough for a stationary signal.
      *
      * RAM: NumClusters x NumFeatures x 3 bytes, plus 18 bytes per cluster and
- * 10 bytes per feature.
+     * 10 bytes per feature.
+     *
+     * MaximumSamples ends two measurements before their 64-bit sums can
+     * overflow: the feature weights take their variances from that many learned
+     * samples, and a cluster's radius stops changing after that many
+     * calibration samples (calibrationCount() stops there too). The centroids
+     * keep learning. The default is the most that always fits, 134 million
+     * samples for 32 features.
      */
-    template<std::size_t NumFeatures, std::size_t NumClusters>
+    template<std::size_t NumFeatures, std::size_t NumClusters,
+             uint32_t MaximumSamples = qanomaly_detail::SafeSampleCount<NumFeatures>::value>
     class QKMeansAnomalyTrainer
     {
+        static_assert(MaximumSamples > 0u && MaximumSamples <= qanomaly_detail::SafeSampleCount<NumFeatures>::value,
+                      "QKMeansAnomalyTrainer: MaximumSamples must be at least 1 and at most (2^32 - 1) / NumFeatures, or the sums over the samples can overflow.");
+
     public:
         typedef QKMeansAnomaly<NumFeatures, NumClusters> ModelType;
 
@@ -290,7 +310,9 @@ namespace tinymind {
                 }
             }
 
-            const bool settled = mCount[nearest] >= 8;
+            // & rather than &&: with a second branch here GCC 13 made the loop
+            // below 8% slower on the Cortex-M4.
+            const bool settled = ((mCount[nearest] >= 8) & (mResidualCount < MaximumSamples)) != 0;
             if (mCount[nearest] < mMaximumCount)
             {
                 ++mCount[nearest];
@@ -329,7 +351,7 @@ namespace tinymind {
                     nearest = k;
                 }
             }
-            if (nearest == NumClusters)
+            if ((nearest == NumClusters) || (mCalibrationCount[nearest] >= MaximumSamples))
             {
                 return;
             }
@@ -511,10 +533,11 @@ namespace tinymind {
      *             (real / scale + zero_point), within +-2^30; the mean never
      *             has to be rounded to the grid
      * shift     : NumComponents values 2 s_k - 7, which takes sum_i z_i^2 to
-     *             Q8 of the quadratic term, at least 1
+     *             Q8 of the quadratic term, at least 1; 63 or more takes
+     *             every sum to 0
      * bias      : NumComponents values b_k in Q8
      *
-     * Per component, z_i = sum_j W'_ij x_j - offset_i fits int32, each z_i^2
+     * Per component, z_i = sum_j W'_ij x_j - offset_i, and each z_i^2
      * is capped at 2^54 so that the sum cannot overflow, and the sum is
      * rounded to Q8 by one shift. Cost per component: NumFeatures
      * (NumFeatures + 1) / 2 multiply-adds and NumFeatures squares; storage 2
@@ -525,8 +548,7 @@ namespace tinymind {
     struct QGaussianAnomaly
     {
         static_assert(NumFeatures > 0 && NumComponents > 0, "At least one feature and one component.");
-        // |sum_j W'_ij x_j| <= 32767 * 128 * NumFeatures < 2^30 and
-        // |offset| <= 2^30, so z fits int32.
+        // |sum_j W'_ij x_j| <= 32768 * 128 * NumFeatures < 2^30.
         static_assert(NumFeatures <= 255u, "Too many features for a 32-bit row sum.");
 
         static constexpr std::size_t WhiteningSize = NumFeatures * (NumFeatures + 1) / 2;
@@ -553,12 +575,16 @@ namespace tinymind {
                         acc += static_cast<int32_t>(w[j]) * static_cast<int32_t>(x[j]);
                     }
                     w += i + 1;
-                    // Both terms are within +-2^30: no int32 overflow.
-                    const int32_t z = acc - o[i];
+                    // Unsigned, because an offset outside +-2^30 can take the
+                    // difference out of int32. It then wraps to a value that is
+                    // still 2^30 or more from 0, whose square is capped as the
+                    // true one's would be.
+                    const int32_t z = static_cast<int32_t>(static_cast<uint32_t>(acc) - static_cast<uint32_t>(o[i]));
                     const uint64_t z2 = static_cast<uint64_t>(static_cast<int64_t>(z) * z);
                     sum += (z2 > cap) ? cap : z2;
                 }
-                const unsigned s = shift[k];
+                // The sum is below 2^62, so a shift of 63 already gives 0.
+                const unsigned s = (shift[k] > 63u) ? 63u : shift[k];
                 // (sum + 2^(s-1)) >> s, without overflowing the addition.
                 const uint64_t quadratic = (s == 0u) ? sum : (((sum >> (s - 1u)) + 1u) >> 1);
                 const int64_t value = static_cast<int64_t>(quadratic) + bias[k];
@@ -588,6 +614,7 @@ namespace tinymind {
             typedef uint32_t SquareType;
             static const int32_t fractionBits = 4;
             static const int32_t scoreShift = 8;   // a mean in Q8 to one in Q16, whose root is Q8
+            static const uint64_t safeCount = static_cast<uint64_t>(1) << 33;   // values whose sum always fits
         };
 
         // int16: whole output steps, at most 65535 * 9, so a square is below
@@ -599,6 +626,7 @@ namespace tinymind {
             typedef uint64_t SquareType;
             static const int32_t fractionBits = 0;
             static const int32_t scoreShift = 0;
+            static const uint64_t safeCount = static_cast<uint64_t>(1) << 25;
         };
 
     } // namespace qanomaly_detail
@@ -625,11 +653,15 @@ namespace tinymind {
      *                     the code generators write the whole object with
      *                     reconstruction=True
      * input_zero_point,
-     * output_zero_point : the two grids' zero points
+     * output_zero_point : the two grids' zero points, in T's range
      *
-     * To score a clip of several windows by its mean squared error, add up
-     * squaredError() over the windows and pass the sum and the number of
-     * values to score(sum, count); 2^25 values never overflow the sum.
+     * A value outside its range counts as the nearest one inside it, so that
+     * no product or square can overflow.
+     *
+     * To score a clip of several windows by its mean squared error, pass each
+     * window's total on to the next squaredError(), and the last total with
+     * the number of values to score(). The total stops at UINT64_MAX,
+     * which scores 65535, so a clip has no length limit.
      */
     template<typename T = int8_t>
     struct QReconstructionError
@@ -640,9 +672,106 @@ namespace tinymind {
         int32_t input_zero_point;
         int32_t output_zero_point;
 
-        // The sum of e_i^2, in 1/256 of a squared output step (int8_t) or
-        // squared output steps (int16_t).
-        uint64_t squaredError(const T* input, const T* output, std::size_t n) const
+        // total plus the sum of e_i^2, in 1/256 of a squared output step
+        // (int8_t) or squared output steps (int16_t); UINT64_MAX when it does
+        // not fit.
+        uint64_t squaredError(const T* input, const T* output, std::size_t n, uint64_t total = 0) const
+        {
+            // One check per call instead of one per value. With a 32-bit size_t
+            // the count always fits for int8_t, and the fields of an object
+            // that is a constant are checked by the compiler.
+            const uint64_t safeCount = Traits::safeCount;
+            if ((static_cast<uint64_t>(n) <= safeCount) && fieldsInRange())
+            {
+                return addLimited(total, sumOfSquares(input, output, n));
+            }
+            return squaredErrorInBlocks(input, output, n, static_cast<std::size_t>(safeCount), total);
+        }
+
+        // squaredError() of any number of values, checking the total after every
+        // blockSize of them. A blockSize outside 1 to Traits::safeCount counts
+        // as Traits::safeCount.
+        TINYMIND_NOINLINE uint64_t squaredErrorInBlocks(const T* input, const T* output, std::size_t n, std::size_t blockSize, uint64_t total = 0) const
+        {
+            const QReconstructionError<T> usable = {limited(multiplier, 1, HighestMultiplier),
+                                                    limited(input_zero_point, -HighestValue - 1, HighestValue),
+                                                    limited(output_zero_point, -HighestValue - 1, HighestValue)};
+            const uint64_t safeCount = Traits::safeCount;
+            const uint64_t block = ((blockSize == 0u) || (static_cast<uint64_t>(blockSize) > safeCount))
+                ? safeCount : static_cast<uint64_t>(blockSize);
+            while (n > 0u)
+            {
+                const std::size_t count = (static_cast<uint64_t>(n) < block) ? n : static_cast<std::size_t>(block);
+                total = addLimited(total, usable.sumOfSquares(input, output, count));
+                input += count;
+                output += count;
+                n -= count;
+            }
+            return total;
+        }
+
+        // The score of count values whose squaredError() adds up to sum; 0
+        // when count is 0.
+        static uint16_t score(uint64_t sum, uint64_t count)
+        {
+            if (count == 0u)
+            {
+                return 0u;
+            }
+            if (count > UINT32_MAX)
+            {
+                if (sum == UINT64_MAX)
+                {
+                    return 65535u;
+                }
+                // Halving the sum and the count together keeps their quotient.
+                while (count > UINT32_MAX)
+                {
+                    sum >>= 1;
+                    count >>= 1;
+                }
+            }
+            if (sum >= (count << (32 - Traits::scoreShift)))
+            {
+                return 65535u;
+            }
+            uint32_t remainder = 0;
+            return static_cast<uint16_t>(
+                detail::isqrt32(static_cast<uint32_t>((sum << Traits::scoreShift) / static_cast<uint32_t>(count)), remainder));
+        }
+
+        uint16_t score(const T* input, const T* output, std::size_t n) const
+        {
+            return score(squaredError(input, output, n), static_cast<uint64_t>(n));
+        }
+
+    private:
+        enum : int32_t
+        {
+            HighestMultiplier = static_cast<int32_t>(1) << 23,
+            HighestValue = (static_cast<int32_t>(1) << (8 * sizeof(T) - 1)) - 1
+        };
+
+        bool fieldsInRange() const
+        {
+            return (multiplier >= 1) && (multiplier <= HighestMultiplier) &&
+                   (input_zero_point >= -HighestValue - 1) && (input_zero_point <= HighestValue) &&
+                   (output_zero_point >= -HighestValue - 1) && (output_zero_point <= HighestValue);
+        }
+
+        static int32_t limited(int32_t value, int32_t lowest, int32_t highest)
+        {
+            return (value < lowest) ? lowest : ((value > highest) ? highest : value);
+        }
+
+        static uint64_t addLimited(uint64_t total, uint64_t sum)
+        {
+            return (sum > (UINT64_MAX - total)) ? UINT64_MAX : (total + sum);
+        }
+
+        // The sum of e_i^2 of at most Traits::safeCount values with every
+        // field in range; both callers above see to that.
+        uint64_t sumOfSquares(const T* input, const T* output, std::size_t n) const
         {
             typedef typename Traits::ProductType ProductType;
             typedef typename Traits::SquareType SquareType;
@@ -657,28 +786,6 @@ namespace tinymind {
                 sum += static_cast<SquareType>(static_cast<ProductType>(e) * e);
             }
             return sum;
-        }
-
-        // The score of count values whose squaredError() adds up to sum; 0
-        // when count is 0.
-        static uint16_t score(uint64_t sum, uint32_t count)
-        {
-            if (count == 0u)
-            {
-                return 0u;
-            }
-            if (sum >= (static_cast<uint64_t>(count) << (32 - Traits::scoreShift)))
-            {
-                return 65535u;
-            }
-            uint32_t remainder = 0;
-            return static_cast<uint16_t>(
-                detail::isqrt32(static_cast<uint32_t>((sum << Traits::scoreShift) / count), remainder));
-        }
-
-        uint16_t score(const T* input, const T* output, std::size_t n) const
-        {
-            return score(squaredError(input, output, n), static_cast<uint32_t>(n));
         }
     };
 
