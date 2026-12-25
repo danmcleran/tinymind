@@ -263,12 +263,22 @@ convolution needs no column permutation.
 
 A weight layer sums in `int32_t`, as TFLM's does. The importer bounds that sum
 from the layer's own weights, zero point and bias, and refuses a layer whose
-sum some input could overflow (about 66,000 inputs of full-scale weights). A
-16x8 layer with an `int32_t` bias reaches the limit much sooner, from 517
-inputs of full-scale weights; it gets a warning, since ordinary inputs stay
-within it. An `SVDF` with an int16 state multiplies it by int16 time weights,
-so three full-scale frames of history can pass `int32_t`. The sum then wraps
-and the output is wrong, exactly as in TFLM; the importer warns once per model.
+sum some input could overflow (about 66,000 inputs of full-scale weights).
+
+Three values can leave their type in a model the importer accepts. TFLM's
+wrap, which gives a wrong output; tinymind takes the nearest value that fits,
+so **there its output differs from TFLM's**. Everywhere else the two are
+bit-exact, and the importer warns about a model that can get there:
+
+- The sum of a 16x8 layer with `int32_t` biases, from 517 inputs of full-scale
+  weights. tinymind forms it exactly, bias included, and limits it to
+  `int32_t`. Ordinary inputs stay within it.
+- The time sum of an `SVDF` with an int16 state, which three full-scale frames
+  of history can take past `int32_t`. It is handled the same way.
+- A history value of an `SVDF` with an int8 state whose zero point is not 0:
+  the value is limited to int8 before the zero point is added, and TFLM stores
+  -50 - 128 as 78. tinymind stores -128. This happens in ordinary models, and
+  the stored value stays in the history for the layer's whole memory.
 
 TFLiteConverter fuses an LSTM into `UNIDIRECTIONAL_SEQUENCE_LSTM` only when it
 comes from Keras 2 (the `tf_keras` package, with a fixed batch size of 1): a
@@ -286,9 +296,9 @@ TFLM keeps its state in a variable tensor from one `Invoke()` to the next,
 each call consuming one frame; the generated model does the same with a
 `ModelState` the caller owns: `forward()` takes it after the output, and
 `reset(state)` writes TFLM's initial state (the zero point in an int8 state,
-0 in an int16 one) and must be called before the first frame. An int8 state
-wraps when a stored value leaves [-128, 127], as TFLM's kernel does. TFLM's
-int8 kernel ignores a fused activation, and so does the generated code. An
+0 in an int16 one) and must be called before the first frame. A stored
+value that leaves [-128, 127] is limited to it, where TFLM's wraps (see
+above). TFLM's int8 kernel ignores a fused activation, and so does the generated code. An
 SVDF without a bias (which TFLM refuses), with a float (hybrid) input or with
 per-channel feature weights is refused, and a model with an SVDF cannot be
 generated with `activation_bits=16`, streaming, `--train` or a detection head.
@@ -665,18 +675,22 @@ TFLite importer (`make test`):
     fused ReLU, VALID 2x2 at stride 2, VALID 3x3 at strides 1 and 2),
     bit-exact with TFLM in the `constexpr` and weight-blob builds. Shifting
     the output-to-input mapping by one row fails it.
-  * SVDF: five hand-built models (an int16 state; an int8 state at zero
-    point -50, which wraps; rank 1; rank 3 with a memory of 10; two SVDFs
-    with different state types between dense layers) are streamed 30 frames
-    through TFLM's interpreter and through the generated model, in the
-    `constexpr` and weight-blob builds; every output must equal TFLM's, and
-    after `reset()` the first frame must give the first output again. When
+  * SVDF: five hand-built models (an int16 state; int8 states at zero points
+    -50 and 40; rank 3 with a memory of 10; two SVDFs with different state
+    types between dense layers) are streamed 30 frames through TFLM's
+    interpreter and through the generated model, in the `constexpr` and
+    weight-blob builds; every output must equal TFLM's, except where a value
+    of TFLM's wraps. Those come from a Python kernel that must equal TFLM
+    when it wraps as TFLM does, and the generated model when it takes the
+    nearest value instead. After `reset()` the first frame must give the
+    first output again. When
     TFLM's source tree is present (`TINYMIND_TFLM_DIR`, by default
     `../mcu-nn-bench/tflite-micro` beside the repository), its two keyword
-    benchmark models, cut at five points, must match as well. A bias chosen
+    benchmark models, cut at five points, are held to the same (TFLM's sums
+    wrap in them on random frames). A bias chosen
     so that the double and float32 output rescales give different outputs
-    shows that TFLM uses the double one. Clamping the int8 state instead of
-    wrapping it, or taking the rescales in float32, fails them; the SVDFs
+    shows that TFLM uses the double one. Wrapping the int8 state instead of
+    limiting it, or taking the rescales in float32, fails them; the SVDFs
     TFLM or the generator refuses are refused.
   * Double-precision rescales: for `LEAKY_RELU`, scale pairs where the
     double and float32 multipliers give different tables (one on the

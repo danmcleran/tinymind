@@ -88,11 +88,12 @@ namespace tinymind {
 
         /**
          * sum_{i < n} (x[i] - zp) * w[first + i], w the int4 tensor packed in
-         * `packed`, starting at element index `first` (either nibble).
+         * `packed`, starting at element index `first` (either nibble). Summed
+         * in int32, see dotInt4.
          */
-        template<typename InputType, typename AccumType>
-        inline AccumType dotInt4(const InputType* x, const uint8_t* packed, std::size_t first,
-                                 std::size_t n, int32_t zp)
+        template<typename InputType>
+        inline int32_t dotInt4Block(const InputType* x, const uint8_t* packed, std::size_t first,
+                                    std::size_t n, int32_t zp)
         {
             int32_t acc = 0;
             const uint8_t* p = packed + first / 2;
@@ -113,7 +114,30 @@ namespace tinymind {
             {
                 acc += (static_cast<int32_t>(x[i]) - zp) * lowNibble(*p);
             }
-            return static_cast<AccumType>(acc);
+            return acc;
+        }
+
+        /**
+         * The same sum for any n. A product of an int16 input is at most
+         * 65535 * 8, so 4,096 of them fit int32 and a longer row in int64 is
+         * summed in blocks of that size. The layers limit an int32 row, whose
+         * inputs are int8, to 2^20 products of at most 255 * 8.
+         */
+        template<typename InputType, typename AccumType>
+        inline AccumType dotInt4(const InputType* x, const uint8_t* packed, std::size_t first,
+                                 std::size_t n, int32_t zp)
+        {
+            constexpr std::size_t Block = 4096;
+            if (sizeof(AccumType) <= sizeof(int32_t))
+            {
+                return static_cast<AccumType>(dotInt4Block(x, packed, first, n, zp));
+            }
+            AccumType acc = 0;
+            for (std::size_t i = 0; i < n; i += Block)
+            {
+                acc += static_cast<AccumType>(dotInt4Block(x + i, packed, first + i, (n - i < Block) ? n - i : Block, zp));
+            }
+            return acc;
         }
 
 #if defined(TINYMIND_SIMD_INT4_DOT)
@@ -193,13 +217,14 @@ namespace tinymind {
         inline void denseForward(const InputType* input, const uint8_t* packed, const AccumType* biases, int32_t zp,
                                  const Requantizer<AccumType, OutputType>* rqs, OutputType* output)
         {
+            typedef typename detail::LayerSum<InputType, AccumType>::type SumType;
             std::size_t o = Int4RowPairs<InputType, AccumType, NumInputs, NumOutputs>::apply(
                 input, packed, biases, zp, rqs, output);
             for (; o < NumOutputs; ++o)
             {
-                AccumType acc = (biases != nullptr) ? biases[o] : static_cast<AccumType>(0);
-                acc += dotInt4<InputType, AccumType>(input, packed, o * NumInputs, NumInputs, zp);
-                output[o] = rqs[o].apply(acc);
+                SumType acc = (biases != nullptr) ? biases[o] : static_cast<SumType>(0);
+                acc += dotInt4<InputType, SumType>(input, packed, o * NumInputs, NumInputs, zp);
+                output[o] = rqs[o].apply(detail::SumLimit<AccumType>::of(acc));
             }
         }
 
@@ -257,6 +282,7 @@ namespace tinymind {
     {
         typedef InputStorage_ InputType;
         typedef AccumType_ AccumulatorType;
+        typedef typename detail::LayerSum<InputStorage_, AccumType_>::type SumType;
         typedef OutputStorage_ OutputType;
 
         static constexpr std::size_t InputLength = NumInputs_;
@@ -374,6 +400,7 @@ namespace tinymind {
     {
         typedef InputStorage_ InputType;
         typedef AccumType_ AccumulatorType;
+        typedef typename detail::LayerSum<InputStorage_, AccumType_>::type SumType;
         typedef OutputStorage_ OutputType;
 
         static constexpr std::size_t OutputHeight = (H_ + PadTop_ + PadBottom_ - KH_) / StrideH_ + 1;
@@ -464,13 +491,13 @@ namespace tinymind {
                     }
                     for (std::size_t f = 0; f < NumFilters_; ++f)
                     {
-                        AccumulatorType acc = (layerBiases != nullptr) ? layerBiases[f] : static_cast<AccumulatorType>(0);
+                        SumType acc = (layerBiases != nullptr) ? layerBiases[f] : static_cast<SumType>(0);
                         for (std::size_t kh = 0; kh < KH_; ++kh)
                         {
-                            acc += qint4_detail::dotInt4<InputType, AccumulatorType>(
+                            acc += qint4_detail::dotInt4<InputType, SumType>(
                                 rows[kh] + offset, packed, f * WeightsPerFilter + kh * RowLength, RowLength, zp);
                         }
-                        out[f] = rqs[f].apply(acc);
+                        out[f] = rqs[f].apply(detail::SumLimit<AccumulatorType>::of(acc));
                     }
                 }
             }

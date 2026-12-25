@@ -37,17 +37,20 @@
  * benchmarks. Each call consumes one input frame and keeps a history of
  * MemorySize values per filter in a caller-owned state, as TFLite Micro
  * keeps its variable activation-state tensor between Invoke() calls. It is
- * TFLite Micro's integer reference kernel bit for bit.
+ * TFLite Micro's integer reference kernel bit for bit wherever that kernel's
+ * int32 sums and stored history values fit their types. Where one does not,
+ * TFLite Micro's wraps, and this one takes the nearest value that fits.
  *
  * With NumFilters = NumUnits * Rank, one call does:
  *
  *   1. Shift every filter's history one place towards the oldest end.
  *   2. For each filter f, the newest history entry becomes
- *        state_zp + clampS(MBQM(sum_j Wf[f][j] * (x[j] - x_zp),
- *                               feature_multiplier, feature_shift))
- *      where clampS clamps to the state type's range. With an int8 state the
- *      sum is stored as int8 and wraps when it leaves [-128, 127], as TFLite
- *      Micro's kernel does; with an int16 state the zero point is 0.
+ *        clampS(state_zp + clampS(MBQM(sum_j Wf[f][j] * (x[j] - x_zp),
+ *                                      feature_multiplier, feature_shift)))
+ *      where clampS clamps to the state type's range. TFLite Micro leaves out
+ *      the outer clamp: with an int8 state it stores -50 - 128 as 78, which
+ *      then stays in the history for MemorySize frames. An int16 state's zero
+ *      point is 0, whatever state_zero_point says.
  *   3. For each filter f, t[f] = sum_m Wt[f][m] * (state[f][m] - state_zp).
  *   4. For each unit u,
  *        y[u] = clamp8(MBQM(bias[u] + sum_r t[u * Rank + r],
@@ -62,16 +65,44 @@
  * reset() writes TFLite Micro's initial state: the zero point for an int8
  * state, 0 for an int16 state.
  *
- * Steps 3 and 4 sum in 32 bits, as TFLite Micro does. With an int16 state
- * three full-scale entries of history pass that, and the sum then wraps: the
- * output is TFLite Micro's, but not the exact one. The code generator warns
- * about a model whose weights allow it. A larger time weight or state scale
- * at conversion keeps the sum in range.
+ * The sum in step 4, bias included, is formed exactly and then limited to
+ * int32 once. TFLite Micro sums in int32, which three full-scale entries of
+ * an int16 history pass; its output is then wrong, and differs from this
+ * one's. The code generator warns about a model whose weights allow it. A
+ * larger time weight or state scale at conversion keeps the sum in range.
  *
  * Pure integer at runtime; freestanding-safe.
  */
 
 namespace tinymind {
+
+    namespace qsvdf_detail {
+
+        // The type a sum of products is formed in: int32 where every one fits.
+        template<bool FitsInt32>
+        struct SumType
+        {
+            typedef int64_t type;
+        };
+
+        template<>
+        struct SumType<true>
+        {
+            typedef int32_t type;
+        };
+
+        // Products of at most 128 * 255, an int8 weight times a value minus
+        // its zero point, that an int32 sum holds.
+        constexpr std::size_t kMaxInt8Products = 0x7FFFFFFFu / (128u * 255u);
+
+        // The sums' bounds rest on int8 zero points, which QSVDF holds in
+        // int32 fields: one outside int8 counts as the nearest int8 value.
+        inline int32_t int8ZeroPoint(int32_t zp)
+        {
+            return (zp < -128) ? -128 : ((zp > 127) ? 127 : zp);
+        }
+
+    } // namespace qsvdf_detail
 
     template<
         typename Storage_,
@@ -96,6 +127,10 @@ namespace tinymind {
         static constexpr std::size_t NumFilters = NumUnits_ * Rank_;
         static constexpr std::size_t StateSize = NumFilters * MemorySize_;
 
+        typedef typename qsvdf_detail::SumType<(NumInputs_ <= qsvdf_detail::kMaxInt8Products)>::type FeatureSumType;
+        typedef typename qsvdf_detail::SumType<(sizeof(StateStorage_) == 1) &&
+            (Rank_ * MemorySize_ <= qsvdf_detail::kMaxInt8Products)>::type HistorySumType;
+
         const int8_t* feature_weights;        // [NumFilters][NumInputs]
         const StateStorage_* time_weights;    // [NumFilters][MemorySize]
         const int32_t* biases;                // [NumUnits]
@@ -109,7 +144,7 @@ namespace tinymind {
 
         void reset(StateStorage_* state) const
         {
-            const StateStorage_ initial = static_cast<StateStorage_>((sizeof(StateStorage_) == 1) ? state_zero_point : 0);
+            const StateStorage_ initial = static_cast<StateStorage_>((sizeof(StateStorage_) == 1) ? qsvdf_detail::int8ZeroPoint(state_zero_point) : 0);
             for (std::size_t k = 0; k < StateSize; ++k)
             {
                 state[k] = initial;
@@ -120,6 +155,9 @@ namespace tinymind {
         {
             const int32_t state_min = (sizeof(StateStorage_) == 1) ? -128 : -32768;
             const int32_t state_max = (sizeof(StateStorage_) == 1) ? 127 : 32767;
+            const int32_t state_zp = (sizeof(StateStorage_) == 1) ? qsvdf_detail::int8ZeroPoint(state_zero_point) : 0;
+            const int32_t input_zp = qsvdf_detail::int8ZeroPoint(input_zero_point);
+            const int32_t output_zp = qsvdf_detail::int8ZeroPoint(output_zero_point);
 
             for (std::size_t k = 0; k + 1 < StateSize; ++k)
             {
@@ -129,31 +167,31 @@ namespace tinymind {
             for (std::size_t f = 0; f < NumFilters; ++f)
             {
                 const int8_t* w = feature_weights + f * NumInputs_;
-                int32_t acc = 0;
+                FeatureSumType acc = 0;
                 for (std::size_t j = 0; j < NumInputs_; ++j)
                 {
-                    acc += static_cast<int32_t>(w[j]) * (static_cast<int32_t>(x[j]) - input_zero_point);
+                    acc += static_cast<int32_t>(w[j]) * (static_cast<int32_t>(x[j]) - input_zp);
                 }
-                int32_t v = multiplyByQuantizedMultiplier(acc, feature_multiplier, feature_shift);
+                int32_t v = multiplyByQuantizedMultiplier(detail::SumLimit<int32_t>::of(acc), feature_multiplier, feature_shift);
                 v = (v < state_min) ? state_min : ((v > state_max) ? state_max : v);
-                state[f * MemorySize_ + MemorySize_ - 1] = static_cast<StateStorage_>(state_zero_point + v);
+                v += state_zp;
+                v = (v < state_min) ? state_min : ((v > state_max) ? state_max : v);
+                state[f * MemorySize_ + MemorySize_ - 1] = static_cast<StateStorage_>(v);
             }
 
             for (std::size_t u = 0; u < NumUnits_; ++u)
             {
-                // Unsigned, so that a sum past int32 wraps as TFLite Micro's
-                // does instead of being undefined.
                 const std::size_t first = u * Rank_ * MemorySize_;
-                uint32_t acc = static_cast<uint32_t>(biases[u]);
+                HistorySumType sum = 0;
                 for (std::size_t k = first; k < first + Rank_ * MemorySize_; ++k)
                 {
-                    acc += static_cast<uint32_t>(static_cast<int32_t>(time_weights[k]) *
-                                                 (static_cast<int32_t>(state[k]) - state_zero_point));
+                    sum += static_cast<int32_t>(time_weights[k]) * (static_cast<int32_t>(state[k]) - state_zp);
                 }
-                const int32_t y = multiplyByQuantizedMultiplier(static_cast<int32_t>(acc), output_multiplier, output_shift);
-                const int32_t lowest = -128 - output_zero_point;
-                const int32_t highest = 127 - output_zero_point;
-                out[u] = static_cast<Storage_>(((y < lowest) ? lowest : ((y > highest) ? highest : y)) + output_zero_point);
+                const int32_t acc = detail::SumLimit<int32_t>::of(static_cast<int64_t>(biases[u]) + sum);
+                const int32_t y = multiplyByQuantizedMultiplier(acc, output_multiplier, output_shift);
+                const int32_t lowest = -128 - output_zp;
+                const int32_t highest = 127 - output_zp;
+                out[u] = static_cast<Storage_>(((y < lowest) ? lowest : ((y > highest) ? highest : y)) + output_zp);
             }
         }
     };

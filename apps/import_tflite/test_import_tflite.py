@@ -564,6 +564,50 @@ def tflm_stream(blob, frames):
     return np.array(outs)
 
 
+def stream_reference(layers, frames, wraps):
+    """The outputs of a chain of SVDF and Dense layers for a stream of frames,
+    in Python integers. With wraps, an SVDF's history entry that does not fit
+    int8 and a time sum that does not fit int32 wrap, as in TFLM; without,
+    they take the nearest value that fits, as in QSVDF."""
+    x = np.array([np.asarray(f, dtype=np.int64).reshape(-1) for f in frames])
+    for layer in layers:
+        if layer.op_type == "SVDF":
+            x = svdf_reference(layer, x, wraps)
+            continue
+        sums = (x - layer.input_zp) @ np.asarray(layer.weight, dtype=np.int64).reshape(-1, x.shape[1]).T
+        if layer.bias is not None:
+            sums = sums + np.asarray(layer.bias, dtype=np.int64)
+        many = len(layer.multipliers) > 1
+        x = np.array([[min(layer.act_max, max(layer.act_min, layer.output_zp + tt.multiply_by_quantized_multiplier(
+            int(v), layer.multipliers[o * many], -layer.shifts[o * many]))) for o, v in enumerate(row)] for row in sums])
+    return x
+
+
+def svdf_reference(layer, frames, wraps):
+    """One SVDF layer's part of stream_reference."""
+    g = layer.geometry
+    lim = 1 << (g["StateBits"] - 1)
+    zp = g["StateZeroPoint"] if g["StateBits"] == 8 else 0
+    filters, memory = g["NumUnits"] * g["Rank"], g["MemorySize"]
+    wf = np.asarray(layer.weight, dtype=np.int64).reshape(filters, -1)
+    wt = np.asarray(layer.time_weight, dtype=np.int64).reshape(filters, memory)
+
+    def fit(v, half):
+        return (v + half) % (2 * half) - half if wraps else min(half - 1, max(-half, v))
+
+    state = np.full((filters, memory), zp, dtype=np.int64)
+    outs = []
+    for x in frames:
+        state[:, :-1] = state[:, 1:].copy()
+        for f, total in enumerate(wf @ (np.asarray(x, dtype=np.int64).reshape(-1) - layer.input_zp)):
+            v = tt.multiply_by_quantized_multiplier(int(total), g["FeatureMultiplier"], -g["FeatureShift"])
+            state[f, -1] = fit(zp + min(lim - 1, max(-lim, v)), lim)
+        sums = (wt * (state - zp)).sum(axis=1).reshape(g["NumUnits"], -1).sum(axis=1) + np.asarray(layer.bias, np.int64)
+        outs.append([min(127, max(-128, layer.output_zp + tt.multiply_by_quantized_multiplier(
+            fit(int(t), 1 << 31), layer.multipliers[0], -layer.shifts[0]))) for t in sums])
+    return np.array(outs)
+
+
 def run_exe(exe, q_inputs):
     stdin = "".join(" ".join(str(int(v)) for v in q.reshape(-1)) + "\n" for q in q_inputs)
     out = subprocess.run([exe], input=stdin, capture_output=True, text=True, check=True).stdout
@@ -1605,6 +1649,25 @@ class WeightedSumLimit(unittest.TestCase):
                     self.assertIn("svdf: an SVDF whose 32-bit sum", str(caught[0].message))
         self.assertEqual(tt.cg.svdf_time_sum_bound(self.svdf(16, 3, 32767)), 3 * 32767 * 32768)
 
+    def test_svdf_int8_state_warns(self):
+        # The feature product reaches both ends of int8, so any zero point but
+        # 0 takes an entry past one of them; with a small multiplier it stays
+        # within +-64, and a zero point of 63 or -64 is the last that fits.
+        for zp, small, warns in ((0, False, False), (1, False, True), (-1, False, True),
+                                 (63, True, False), (64, True, True), (-64, True, False), (-65, True, True)):
+            layer = self.svdf(8, 4, 1)
+            layer.geometry["StateZeroPoint"] = zp
+            if small:
+                # 4 * 127 * x for x in [-128, 127], times 64 / 65024.
+                layer.geometry["FeatureMultiplier"], shift = tt.quantize_multiplier_tflite(64 / 65024)
+                layer.geometry["FeatureShift"] = -shift
+            with self.subTest(zp=zp, small=small), warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                tt.cg.check_weighted_sums([layer, layer])
+                self.assertEqual(len(caught), int(warns))
+                if warns:
+                    self.assertIn("svdf: an SVDF whose int8 state", str(caught[0].message))
+
     def test_a_layer_at_the_limit_does_not_overflow(self):
         weight = np.full((1, self.LIMIT), 127, dtype=np.int8)
         spare = 0x7FFFFFFF - self.LIMIT * self.PER_INPUT
@@ -2273,16 +2336,20 @@ class Stateful(unittest.TestCase):
     """SVDF: TFLM keeps each SVDF's state in a variable tensor between
     Invoke() calls; the generated model keeps it in the caller's ModelState
     between forward() calls, and computes TFLM's outputs bit for bit over a
-    whole stream of frames."""
+    whole stream of frames, except where TFLM's int8 state or int32 sum
+    wraps: there it takes the nearest value that fits."""
 
     CASES = (
         ("svdf16", [("svdf", {"state_bits": 16})]),
-        ("svdf8", [("svdf", {"state_bits": 8, "state_zp": -50})]),        # the int8 state wraps
+        ("svdf8", [("svdf", {"state_bits": 8, "state_zp": -50})]),        # TFLM's int8 state wraps
         ("svdf8r1", [("svdf", {"state_bits": 8, "state_zp": 40, "rank": 1, "units": 7})]),
         ("svdf16r3", [("svdf", {"state_bits": 16, "rank": 3, "units": 4, "memory": 10})]),
         ("svdfchain", [("svdf", {"state_bits": 16, "units": 8}), ("fc", {"units": 10}),
                        ("svdf", {"state_bits": 8, "state_zp": -50, "units": 6, "memory": 4}), ("fc", {"units": 3})]),
     )
+
+    # The streams on which TFLM wraps: int8 entries, and int16 states' time sums.
+    TFLM_WRAPS = ("svdf8", "svdf8r1", "svdf16r3", "svdfchain")
 
     def test_streams_match_tflm(self):
         rng = np.random.default_rng(8)
@@ -2296,8 +2363,12 @@ class Stateful(unittest.TestCase):
                     exe, layers, gen = build_state_model(blob, d, tag + form, **kw)
                     self.assertTrue(gen.stateful)
                     got, again = run_state(exe, frames)
-                    np.testing.assert_array_equal(got, want, tag + form)
-                    self.assertEqual(again, list(want[0]), f"{tag}{form}: reset() does not restart the stream")
+                    # The Python kernels are TFLM's where they wrap as TFLM does.
+                    np.testing.assert_array_equal(stream_reference(layers, frames, True), want, tag)
+                    expected = stream_reference(layers, frames, False)
+                    self.assertEqual(not np.array_equal(expected, want), tag in self.TFLM_WRAPS, tag)
+                    np.testing.assert_array_equal(got, expected, tag + form)
+                    self.assertEqual(again, list(expected[0]), f"{tag}{form}: reset() does not restart the stream")
                 self.assertEqual([l.op_type for l in layers],
                                  ["SVDF" if k == "svdf" else "Dense" for k, _ in specs])
 
@@ -2602,7 +2673,10 @@ class TflmLstmModels(unittest.TestCase):
 class TflmSvdfModels(unittest.TestCase):
     """TFLM's keyword benchmark models (six SVDFs between fully connected
     layers, with int16 and with int8 states), cut where their int8 path ends
-    (before the int16 softmax) and at each SVDF, match TFLM over a stream."""
+    (before the int16 softmax) and at each SVDF, match TFLM over a stream,
+    except where TFLM's sums wrap, as they do on these random frames. The
+    outputs there are those of stream_reference, which is TFLM's kernel when
+    it wraps too."""
 
     @staticmethod
     def cut(blob, out_tensor):
@@ -2625,7 +2699,7 @@ class TflmSvdfModels(unittest.TestCase):
 
     def test_shipped_models(self):
         rng = np.random.default_rng(4)
-        moving = 0
+        moving, wrapped = 0, 0
         with tempfile.TemporaryDirectory() as d:
             for name in TFLM_SVDF_MODELS:
                 with open(os.path.join(TFLM_DIR, name), "rb") as f:
@@ -2636,9 +2710,12 @@ class TflmSvdfModels(unittest.TestCase):
                     want = tflm_stream(blob, frames)
                     exe, layers, _ = build_state_model(blob, d, f"kw{out}")
                     got, _ = run_state(exe, frames)
-                    np.testing.assert_array_equal(got, want, f"{name} cut at {out}")
+                    np.testing.assert_array_equal(stream_reference(layers, frames, True), want, f"{name} cut at {out}")
+                    np.testing.assert_array_equal(got, stream_reference(layers, frames, False), f"{name} cut at {out}")
+                    wrapped += int((got != want).sum())
                     moving += len({tuple(r) for r in want}) > 4
         self.assertGreaterEqual(moving, 4, "too few of the cut models' outputs move to prove anything")
+        self.assertGreater(wrapped, 0)
 
 
 UNCERTAINTY_DRIVER = r"""
