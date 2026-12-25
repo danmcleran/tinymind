@@ -35,6 +35,7 @@
 #include "qdepthwiseconv2d.hpp"
 #include "qpointwiseconv2d.hpp"
 #include "qpool2d.hpp"
+#include "widearithmetic.hpp"
 
 /*
  * On-device training of a frozen int8 network: backward passes and sparse
@@ -78,6 +79,13 @@
  *
  * Order within a layer: compute the input deltas before updating the weights
  * (they use the old weights), then update the biases and weights.
+ *
+ * In fixed point no sum or step wraps: a wrapped one has the wrong sign and
+ * moves the weights away from the target. Sums of deltas are formed exactly,
+ * and what does not fit ValueType (an input's delta, a sum, a step) is the
+ * nearest value it holds. Each layer looks at the size of its deltas once
+ * per call, or per output channel for the weights, and adds up in ValueType
+ * where they are small enough for that to be exact.
  *
  * Every inputDeltas() overwrites its input's deltas, or with accumulate set
  * adds to them: a tensor that feeds several layers (a residual block's
@@ -193,6 +201,291 @@ namespace tinymind {
             }
         };
 
+        // How the backward passes add up deltas. Direct sums in ValueType, as
+        // float types always do and a QValue may when nothing can leave its
+        // format; Wide sums a QValue's raw values in int64 and limits the
+        // result to the format. Wide runs rarely, so it is kept small.
+        template<typename ValueType>
+        struct QTrainDirect
+        {
+            static ValueType scale(const ValueType& delta, const ValueType& weightScale)
+            {
+                return delta * weightScale;
+            }
+
+            static void addTap(ValueType& sum, const ValueType& scaled, const int weight)
+            {
+                sum += scaled * weight;
+            }
+
+            static ValueType step(const ValueType& learningRate, const ValueType& sum)
+            {
+                return multiplyRoundNearest(learningRate, sum);
+            }
+
+            class Sum
+            {
+            public:
+                Sum() : mSum(QTrainValue<ValueType>::zero())
+                {
+                }
+
+                void add(const ValueType& delta, const int x)
+                {
+                    mSum += delta * x;
+                }
+
+                ValueType value() const
+                {
+                    return mSum;
+                }
+
+            private:
+                ValueType mSum;
+            };
+        };
+
+        template<typename ValueType>
+        struct QTrainWide
+        {
+            static ValueType limited(const int64_t raw)
+            {
+                return LimitToFormat<ValueType>::of(raw);
+            }
+
+            static TINYMIND_NOINLINE ValueType scale(const ValueType& delta, const ValueType& weightScale)
+            {
+                const int64_t product = static_cast<int64_t>(delta.getValue()) * static_cast<int64_t>(weightScale.getValue());
+
+                return limited(static_cast<int64_t>(ValueType::RoundingPolicy::round(
+                    static_cast<typename ValueType::MultiplicationResultFullWidthValueType>(product))));
+            }
+
+            static TINYMIND_NOINLINE void addTap(ValueType& sum, const ValueType& scaled, const int weight)
+            {
+                sum = limited(static_cast<int64_t>(sum.getValue()) + static_cast<int64_t>(scaled.getValue()) * weight);
+            }
+
+            // learningRate * sum, rounded to nearest.
+            static TINYMIND_NOINLINE ValueType step(const ValueType& learningRate, const ValueType& sum)
+            {
+                typedef typename ValueType::MultiplicationResultFullWidthValueType ProductType;
+                const ProductType product = static_cast<ProductType>(static_cast<ProductType>(learningRate.getValue()) *
+                                                                     static_cast<ProductType>(sum.getValue()));
+
+                return limited(static_cast<int64_t>(
+                    ShiftNearest<ProductType, ValueType::NumberOfFractionalBits, true>::shift(product)));
+            }
+
+            // Holds 2^24 products of a 32-bit delta and an input: QTrainSumFits.
+            class Sum
+            {
+            public:
+                Sum() : mSum(0)
+                {
+                }
+
+                void add(const ValueType& delta)
+                {
+                    mSum += static_cast<int64_t>(delta.getValue());
+                }
+
+                TINYMIND_NOINLINE void add(const ValueType& delta, const int x)
+                {
+                    mSum += static_cast<int64_t>(delta.getValue()) * x;
+                }
+
+                ValueType value() const
+                {
+                    return limited(mSum);
+                }
+
+            private:
+                int64_t mSum;
+            };
+        };
+
+        // The parts of a backward pass that differ between float types and
+        // QValues. Layer is the backward struct; its inputDeltasWith() and
+        // stepChannelWith() hold the loops.
+        template<typename ValueType, bool IsFloat = tinymind::is_floating_point<ValueType>::value>
+        struct QTrainArithmetic
+        {
+            static_assert(static_cast<typename ValueType::FullWidthValueType>(-1) < static_cast<typename ValueType::FullWidthValueType>(1),
+                          "Deltas have both signs: training needs a signed QValue.");
+            static_assert(sizeof(typename ValueType::FullWidthValueType) <= 4, "Training needs a QValue of at most 32 bits.");
+
+            typedef QTrainDirect<ValueType> Direct;
+            typedef QTrainWide<ValueType> Wide;
+
+            template<std::size_t Count>
+            struct SumFits
+            {
+                static constexpr bool value = (static_cast<uint64_t>(Count) <= (static_cast<uint64_t>(1) << 24));
+            };
+
+            // The largest magnitude among count values, stride apart, in LSBs.
+            static uint32_t largest(const ValueType* values, const std::size_t count, const std::size_t stride)
+            {
+                uint32_t result = 0;
+                for (std::size_t k = 0; k < count; ++k)
+                {
+                    const int32_t raw = static_cast<int32_t>(values[k * stride].getValue());
+                    const uint32_t magnitude = (raw < 0) ? (0u - static_cast<uint32_t>(raw)) : static_cast<uint32_t>(raw);
+                    result = (magnitude > result) ? magnitude : result;
+                }
+
+                return result;
+            }
+
+            // Whether Terms products of a value of at most magnitude LSBs and
+            // an integer of at most Factor stay within 1 / Share of the format.
+            template<uint32_t Factor, std::size_t Terms, uint32_t Share>
+            static bool fits(const uint64_t magnitude)
+            {
+                constexpr uint64_t largestRaw =
+                    (static_cast<uint64_t>(1) << (ValueType::NumberOfFixedBits + ValueType::NumberOfFractionalBits - 1u)) - 1u;
+                constexpr uint64_t most = largestRaw / Share / Factor / Terms;
+
+                return magnitude <= most;
+            }
+
+            template<typename Layer>
+            static void inputDeltas(const int8_t* weights, const QTrainScales<ValueType>& scales,
+                                    const ValueType* outputDeltas, ValueType* inputDeltas, const bool accumulate)
+            {
+                const uint64_t delta = largest(outputDeltas, Layer::OutputDeltaCount, 1);
+                const uint64_t scale = largest(scales.weightScales, Layer::ChannelCount, 1);
+                // One more than the product, for either way of rounding it.
+                const uint64_t scaled = ((delta * scale) >> ValueType::NumberOfFractionalBits) + 1u;
+                // Deltas that are added to may take one half of the format.
+                const bool direct = accumulate
+                    ? (fits<128u, Layer::TapsPerInput, 2u>(scaled) && fits<1u, 1u, 2u>(largest(inputDeltas, Layer::InputDeltaCount, 1)))
+                    : fits<128u, Layer::TapsPerInput, 1u>(scaled);
+
+                if (direct)
+                {
+                    Layer::template inputDeltasWith<Direct>(weights, scales, outputDeltas, inputDeltas, accumulate);
+                }
+                else
+                {
+                    wideInputDeltas<Layer>(weights, scales, outputDeltas, inputDeltas, accumulate);
+                }
+            }
+
+            template<typename Layer>
+            static void stepChannel(int8_t* weights, const int8_t* input, const int8_t inputZeroPoint, const ValueType& factor,
+                                    const ValueType* outputDeltas, const ValueType& learningRate, const std::size_t channel)
+            {
+                // A learning rate of at most 1 makes no step larger than its sum.
+                const bool small = largest(&learningRate, 1, 1) <= (static_cast<uint32_t>(1) << ValueType::NumberOfFractionalBits);
+
+                if (small && fits<255u, Layer::OutputPixels, 1u>(largest(outputDeltas + channel, Layer::OutputPixels, Layer::ChannelCount)))
+                {
+                    Layer::template stepChannelWith<Direct>(weights, input, inputZeroPoint, factor, outputDeltas, learningRate, channel);
+                }
+                else
+                {
+                    wideStepChannel<Layer>(weights, input, inputZeroPoint, factor, outputDeltas, learningRate, channel);
+                }
+            }
+
+            static ValueType sumOfDeltas(const ValueType* deltas, const std::size_t count, const std::size_t stride)
+            {
+                typename Wide::Sum sum;
+                for (std::size_t k = 0; k < count; ++k)
+                {
+                    sum.add(deltas[k * stride]);
+                }
+
+                return sum.value();
+            }
+
+            static void addDelta(ValueType& sum, const ValueType& delta)
+            {
+                sum = Wide::limited(static_cast<int64_t>(sum.getValue()) + static_cast<int64_t>(delta.getValue()));
+            }
+
+            static ValueType product(const ValueType& a, const ValueType& b)
+            {
+                return Wide::scale(a, b);
+            }
+
+            static ValueType step(const ValueType& learningRate, const ValueType& sum)
+            {
+                return Wide::step(learningRate, sum);
+            }
+
+        private:
+            template<typename Layer>
+            static TINYMIND_NOINLINE void wideInputDeltas(const int8_t* weights, const QTrainScales<ValueType>& scales,
+                                                          const ValueType* outputDeltas, ValueType* inputDeltas,
+                                                          const bool accumulate)
+            {
+                Layer::template inputDeltasWith<Wide>(weights, scales, outputDeltas, inputDeltas, accumulate);
+            }
+
+            template<typename Layer>
+            static TINYMIND_NOINLINE void wideStepChannel(int8_t* weights, const int8_t* input, const int8_t inputZeroPoint,
+                                                          const ValueType& factor, const ValueType* outputDeltas,
+                                                          const ValueType& learningRate, const std::size_t channel)
+            {
+                Layer::template stepChannelWith<Wide>(weights, input, inputZeroPoint, factor, outputDeltas, learningRate, channel);
+            }
+        };
+
+        template<typename ValueType>
+        struct QTrainArithmetic<ValueType, true>
+        {
+            typedef QTrainDirect<ValueType> Direct;
+
+            template<std::size_t Count>
+            struct SumFits
+            {
+                static constexpr bool value = true;
+            };
+
+            template<typename Layer>
+            static void inputDeltas(const int8_t* weights, const QTrainScales<ValueType>& scales,
+                                    const ValueType* outputDeltas, ValueType* inputDeltas, const bool accumulate)
+            {
+                Layer::template inputDeltasWith<Direct>(weights, scales, outputDeltas, inputDeltas, accumulate);
+            }
+
+            template<typename Layer>
+            static void stepChannel(int8_t* weights, const int8_t* input, const int8_t inputZeroPoint, const ValueType& factor,
+                                    const ValueType* outputDeltas, const ValueType& learningRate, const std::size_t channel)
+            {
+                Layer::template stepChannelWith<Direct>(weights, input, inputZeroPoint, factor, outputDeltas, learningRate, channel);
+            }
+
+            static ValueType sumOfDeltas(const ValueType* deltas, const std::size_t count, const std::size_t stride)
+            {
+                ValueType sum = static_cast<ValueType>(0);
+                for (std::size_t k = 0; k < count; ++k)
+                {
+                    sum += deltas[k * stride];
+                }
+
+                return sum;
+            }
+
+            static void addDelta(ValueType& sum, const ValueType& delta)
+            {
+                sum += delta;
+            }
+
+            static ValueType product(const ValueType& a, const ValueType& b)
+            {
+                return a * b;
+            }
+
+            static ValueType step(const ValueType& learningRate, const ValueType& sum)
+            {
+                return multiplyRoundNearest(learningRate, sum);
+            }
+        };
+
         inline int32_t qTrainSaturateBias(const int64_t value)
         {
             if (value > static_cast<int64_t>(INT32_MAX))
@@ -225,7 +518,7 @@ namespace tinymind {
         inline void qTrainStepBias(int32_t& bias, const ValueType& step, const ValueType& inverseInputScale,
                                    const ValueType& inverseWeightScale)
         {
-            const ValueType perInput = step * inverseInputScale;
+            const ValueType perInput = QTrainArithmetic<ValueType>::product(step, inverseInputScale);
             bias = qTrainSaturateBias(static_cast<int64_t>(bias) +
                                       QTrainValue<ValueType>::roundProduct(perInput, inverseWeightScale));
         }
@@ -296,6 +589,19 @@ namespace tinymind {
     }
 
     /**
+     * sum[k] += deltas[k]: the deltas of a tensor that feeds several layers.
+     * In fixed point a sum that does not fit is the nearest value that does.
+     */
+    template<typename ValueType>
+    void qAddDeltas(const ValueType* deltas, const std::size_t count, ValueType* sum)
+    {
+        for (std::size_t k = 0; k < count; ++k)
+        {
+            detail::QTrainArithmetic<ValueType>::addDelta(sum[k], deltas[k]);
+        }
+    }
+
+    /**
      * A 1x1 layer over Pixels pixels: out[p][o] = sum_i W[o][i] * in[p][i] + b[o].
      * Dense is Pixels = 1. weights is [OutChannels][InChannels].
      */
@@ -304,6 +610,16 @@ namespace tinymind {
     {
         static_assert(Pixels > 0 && InChannels > 0 && OutChannels > 0, "Layer dimensions must be > 0.");
 
+        typedef detail::QTrainArithmetic<ValueType> Arithmetic;
+        static constexpr std::size_t ChannelCount = OutChannels;
+        static constexpr std::size_t OutputPixels = Pixels;
+        static constexpr std::size_t OutputDeltaCount = OutputPixels * ChannelCount;
+        static constexpr std::size_t InputDeltaCount = Pixels * InChannels;
+        static constexpr std::size_t TapsPerInput = OutChannels;  // the most weights an input feeds
+
+        static_assert(Arithmetic::template SumFits<OutputPixels>::value,
+                      "The output plane is too large: a weight's gradient is a sum over it in int64.");
+
         /**
          * inputDeltas[p][i] = sum_o outputDeltas[p][o] * s_w[o] * W_q[o][i].
          * outputDeltas is [Pixels][OutChannels], already masked; inputDeltas
@@ -311,6 +627,14 @@ namespace tinymind {
          */
         static void inputDeltas(const int8_t* weights, const QTrainScales<ValueType>& scales,
                                 const ValueType* outputDeltas, ValueType* inputDeltas, const bool accumulate = false)
+        {
+            Arithmetic::template inputDeltas<QPointwiseBackward>(weights, scales, outputDeltas, inputDeltas, accumulate);
+        }
+
+        // The loops of inputDeltas(), with the arithmetic it chose.
+        template<typename Sums>
+        static void inputDeltasWith(const int8_t* weights, const QTrainScales<ValueType>& scales,
+                                    const ValueType* outputDeltas, ValueType* inputDeltas, const bool accumulate)
         {
             const ValueType zero = detail::QTrainValue<ValueType>::zero();
             for (std::size_t p = 0; p < Pixels; ++p)
@@ -329,11 +653,11 @@ namespace tinymind {
                         continue;
                     }
 
-                    const ValueType scaled = out[o] * scales.weightScales[o];
+                    const ValueType scaled = Sums::scale(out[o], scales.weightScales[o]);
                     const int8_t* const row = weights + o * InChannels;
                     for (std::size_t i = 0; i < InChannels; ++i)
                     {
-                        in[i] += scaled * static_cast<int>(row[i]);
+                        Sums::addTap(in[i], scaled, static_cast<int>(row[i]));
                     }
                 }
             }
@@ -348,13 +672,8 @@ namespace tinymind {
         {
             for (std::size_t o = 0; o < OutChannels; ++o)
             {
-                ValueType sum = detail::QTrainValue<ValueType>::zero();
-                for (std::size_t p = 0; p < Pixels; ++p)
-                {
-                    sum += outputDeltas[p * OutChannels + o];
-                }
-
-                const ValueType step = multiplyRoundNearest(learningRate, sum);
+                const ValueType sum = Arithmetic::sumOfDeltas(outputDeltas + o, OutputPixels, ChannelCount);
+                const ValueType step = Arithmetic::step(learningRate, sum);
                 detail::qTrainStepBias(biases[o], step, scales.inverseInputScale, scales.inverseWeightScales[o]);
             }
         }
@@ -370,7 +689,6 @@ namespace tinymind {
                                   const QTrainScales<ValueType>& scales, const ValueType* outputDeltas,
                                   const ValueType& learningRate, const uint16_t* channels, const std::size_t channelCount)
         {
-            const ValueType zero = detail::QTrainValue<ValueType>::zero();
             const std::size_t count = (channels != nullptr) ? channelCount : OutChannels;
             for (std::size_t k = 0; k < count; ++k)
             {
@@ -379,21 +697,30 @@ namespace tinymind {
                 {
                     continue;
                 }
-                const ValueType factor = scales.inputScale * scales.inverseWeightScales[o];
-                int8_t* const row = weights + o * InChannels;
-                for (std::size_t i = 0; i < InChannels; ++i)
-                {
-                    ValueType sum = zero;
-                    for (std::size_t p = 0; p < Pixels; ++p)
-                    {
-                        const ValueType delta = outputDeltas[p * OutChannels + o];
-                        const int x = static_cast<int>(input[p * InChannels + i]) - static_cast<int>(inputZeroPoint);
-                        sum += delta * x;
-                    }
+                const ValueType factor = Arithmetic::product(scales.inputScale, scales.inverseWeightScales[o]);
+                Arithmetic::template stepChannel<QPointwiseBackward>(weights, input, inputZeroPoint, factor, outputDeltas, learningRate, o);
+            }
+        }
 
-                    const ValueType step = multiplyRoundNearest(learningRate, sum);
-                    detail::qTrainStepWeight(row[i], step, factor);
+        // The step on one output channel's weights, with the arithmetic
+        // updateWeights() chose.
+        template<typename Sums>
+        static void stepChannelWith(int8_t* weights, const int8_t* input, const int8_t inputZeroPoint, const ValueType& factor,
+                                    const ValueType* outputDeltas, const ValueType& learningRate, const std::size_t o)
+        {
+            int8_t* const row = weights + o * InChannels;
+            for (std::size_t i = 0; i < InChannels; ++i)
+            {
+                typename Sums::Sum sum;
+                for (std::size_t p = 0; p < Pixels; ++p)
+                {
+                    const ValueType delta = outputDeltas[p * OutChannels + o];
+                    const int x = static_cast<int>(input[p * InChannels + i]) - static_cast<int>(inputZeroPoint);
+                    sum.add(delta, x);
                 }
+
+                const ValueType step = Sums::step(learningRate, sum.value());
+                detail::qTrainStepWeight(row[i], step, factor);
             }
         }
     };
@@ -413,6 +740,16 @@ namespace tinymind {
         static constexpr std::size_t OutputHeight = (H + PadTop + PadBottom - KH) / StrideH + 1;
         static constexpr std::size_t OutputWidth = (W + PadLeft + PadRight - KW) / StrideW + 1;
 
+        typedef detail::QTrainArithmetic<ValueType> Arithmetic;
+        static constexpr std::size_t ChannelCount = Channels;
+        static constexpr std::size_t OutputPixels = OutputHeight * OutputWidth;
+        static constexpr std::size_t OutputDeltaCount = OutputPixels * ChannelCount;
+        static constexpr std::size_t InputDeltaCount = H * W * Channels;
+        static constexpr std::size_t TapsPerInput = KH * KW;  // the most weights an input feeds
+
+        static_assert(Arithmetic::template SumFits<OutputPixels>::value,
+                      "The output plane is too large: a weight's gradient is a sum over it in int64.");
+
         /**
          * inputDeltas[ih][iw][c] = sum over the outputs whose window covers
          * it of outputDeltas[oh][ow][c] * s_w[c] * W_q[c][kh][kw]. A padded
@@ -420,6 +757,14 @@ namespace tinymind {
          */
         static void inputDeltas(const int8_t* weights, const QTrainScales<ValueType>& scales,
                                 const ValueType* outputDeltas, ValueType* inputDeltas, const bool accumulate = false)
+        {
+            Arithmetic::template inputDeltas<QDepthwiseBackward>(weights, scales, outputDeltas, inputDeltas, accumulate);
+        }
+
+        // The loops of inputDeltas(), with the arithmetic it chose.
+        template<typename Sums>
+        static void inputDeltasWith(const int8_t* weights, const QTrainScales<ValueType>& scales,
+                                    const ValueType* outputDeltas, ValueType* inputDeltas, const bool accumulate)
         {
             const ValueType zero = detail::QTrainValue<ValueType>::zero();
             for (std::size_t k = 0; (k < H * W * Channels) && !accumulate; ++k)
@@ -439,7 +784,7 @@ namespace tinymind {
                             continue;
                         }
 
-                        const ValueType scaled = delta * scales.weightScales[c];
+                        const ValueType scaled = Sums::scale(delta, scales.weightScales[c]);
                         const int8_t* const taps = weights + c * KH * KW;
                         for (std::size_t kh = 0; kh < KH; ++kh)
                         {
@@ -457,8 +802,8 @@ namespace tinymind {
                                     continue;
                                 }
 
-                                inputDeltas[((row - PadTop) * W + (column - PadLeft)) * Channels + c] +=
-                                    scaled * static_cast<int>(taps[kh * KW + kw]);
+                                Sums::addTap(inputDeltas[((row - PadTop) * W + (column - PadLeft)) * Channels + c],
+                                             scaled, static_cast<int>(taps[kh * KW + kw]));
                             }
                         }
                     }
@@ -475,13 +820,8 @@ namespace tinymind {
         {
             for (std::size_t c = 0; c < Channels; ++c)
             {
-                ValueType sum = detail::QTrainValue<ValueType>::zero();
-                for (std::size_t p = 0; p < OutputHeight * OutputWidth; ++p)
-                {
-                    sum += outputDeltas[p * Channels + c];
-                }
-
-                const ValueType step = multiplyRoundNearest(learningRate, sum);
+                const ValueType sum = Arithmetic::sumOfDeltas(outputDeltas + c, OutputPixels, ChannelCount);
+                const ValueType step = Arithmetic::step(learningRate, sum);
                 detail::qTrainStepBias(biases[c], step, scales.inverseInputScale, scales.inverseWeightScales[c]);
             }
         }
@@ -496,7 +836,6 @@ namespace tinymind {
                                   const QTrainScales<ValueType>& scales, const ValueType* outputDeltas,
                                   const ValueType& learningRate, const uint16_t* channels, const std::size_t channelCount)
         {
-            const ValueType zero = detail::QTrainValue<ValueType>::zero();
             const std::size_t count = (channels != nullptr) ? channelCount : Channels;
             for (std::size_t k = 0; k < count; ++k)
             {
@@ -505,39 +844,48 @@ namespace tinymind {
                 {
                     continue;
                 }
-                const ValueType factor = scales.inputScale * scales.inverseWeightScales[c];
-                int8_t* const taps = weights + c * KH * KW;
-                for (std::size_t kh = 0; kh < KH; ++kh)
+                const ValueType factor = Arithmetic::product(scales.inputScale, scales.inverseWeightScales[c]);
+                Arithmetic::template stepChannel<QDepthwiseBackward>(weights, input, inputZeroPoint, factor, outputDeltas, learningRate, c);
+            }
+        }
+
+        // The step on one output channel's weights, with the arithmetic
+        // updateWeights() chose.
+        template<typename Sums>
+        static void stepChannelWith(int8_t* weights, const int8_t* input, const int8_t inputZeroPoint, const ValueType& factor,
+                                    const ValueType* outputDeltas, const ValueType& learningRate, const std::size_t c)
+        {
+            int8_t* const taps = weights + c * KH * KW;
+            for (std::size_t kh = 0; kh < KH; ++kh)
+            {
+                for (std::size_t kw = 0; kw < KW; ++kw)
                 {
-                    for (std::size_t kw = 0; kw < KW; ++kw)
+                    typename Sums::Sum sum;
+                    for (std::size_t oh = 0; oh < OutputHeight; ++oh)
                     {
-                        ValueType sum = zero;
-                        for (std::size_t oh = 0; oh < OutputHeight; ++oh)
+                        const std::size_t row = oh * StrideH + kh;
+                        if ((row < PadTop) || (row - PadTop >= H))
                         {
-                            const std::size_t row = oh * StrideH + kh;
-                            if ((row < PadTop) || (row - PadTop >= H))
+                            continue;
+                        }
+
+                        for (std::size_t ow = 0; ow < OutputWidth; ++ow)
+                        {
+                            const std::size_t column = ow * StrideW + kw;
+                            if ((column < PadLeft) || (column - PadLeft >= W))
                             {
                                 continue;
                             }
 
-                            for (std::size_t ow = 0; ow < OutputWidth; ++ow)
-                            {
-                                const std::size_t column = ow * StrideW + kw;
-                                if ((column < PadLeft) || (column - PadLeft >= W))
-                                {
-                                    continue;
-                                }
-
-                                const ValueType delta = outputDeltas[(oh * OutputWidth + ow) * Channels + c];
-                                const int x = static_cast<int>(input[((row - PadTop) * W + (column - PadLeft)) * Channels + c])
-                                    - static_cast<int>(inputZeroPoint);
-                                sum += delta * x;
-                            }
+                            const ValueType delta = outputDeltas[(oh * OutputWidth + ow) * Channels + c];
+                            const int x = static_cast<int>(input[((row - PadTop) * W + (column - PadLeft)) * Channels + c])
+                                - static_cast<int>(inputZeroPoint);
+                            sum.add(delta, x);
                         }
-
-                        const ValueType step = multiplyRoundNearest(learningRate, sum);
-                        detail::qTrainStepWeight(taps[kh * KW + kw], step, factor);
                     }
+
+                    const ValueType step = Sums::step(learningRate, sum.value());
+                    detail::qTrainStepWeight(taps[kh * KW + kw], step, factor);
                 }
             }
         }
@@ -559,6 +907,16 @@ namespace tinymind {
         static constexpr std::size_t OutputHeight = (H + PadTop + PadBottom - KH) / StrideH + 1;
         static constexpr std::size_t OutputWidth = (W + PadLeft + PadRight - KW) / StrideW + 1;
 
+        typedef detail::QTrainArithmetic<ValueType> Arithmetic;
+        static constexpr std::size_t ChannelCount = Filters;
+        static constexpr std::size_t OutputPixels = OutputHeight * OutputWidth;
+        static constexpr std::size_t OutputDeltaCount = OutputPixels * ChannelCount;
+        static constexpr std::size_t InputDeltaCount = H * W * InChannels;
+        static constexpr std::size_t TapsPerInput = Filters * KH * KW;  // the most weights an input feeds
+
+        static_assert(Arithmetic::template SumFits<OutputPixels>::value,
+                      "The output plane is too large: a weight's gradient is a sum over it in int64.");
+
         /**
          * inputDeltas[ih][iw][i] = sum over the outputs whose window covers
          * it and every filter f of outputDeltas[oh][ow][f] * s_w[f] *
@@ -566,6 +924,14 @@ namespace tinymind {
          */
         static void inputDeltas(const int8_t* weights, const QTrainScales<ValueType>& scales,
                                 const ValueType* outputDeltas, ValueType* inputDeltas, const bool accumulate = false)
+        {
+            Arithmetic::template inputDeltas<QConv2DBackward>(weights, scales, outputDeltas, inputDeltas, accumulate);
+        }
+
+        // The loops of inputDeltas(), with the arithmetic it chose.
+        template<typename Sums>
+        static void inputDeltasWith(const int8_t* weights, const QTrainScales<ValueType>& scales,
+                                    const ValueType* outputDeltas, ValueType* inputDeltas, const bool accumulate)
         {
             const ValueType zero = detail::QTrainValue<ValueType>::zero();
             for (std::size_t k = 0; (k < H * W * InChannels) && !accumulate; ++k)
@@ -585,7 +951,7 @@ namespace tinymind {
                             continue;
                         }
 
-                        const ValueType scaled = delta * scales.weightScales[f];
+                        const ValueType scaled = Sums::scale(delta, scales.weightScales[f]);
                         for (std::size_t kh = 0; kh < KH; ++kh)
                         {
                             const std::size_t row = oh * StrideH + kh;
@@ -606,7 +972,7 @@ namespace tinymind {
                                 ValueType* const in = inputDeltas + ((row - PadTop) * W + (column - PadLeft)) * InChannels;
                                 for (std::size_t i = 0; i < InChannels; ++i)
                                 {
-                                    in[i] += scaled * static_cast<int>(taps[i]);
+                                    Sums::addTap(in[i], scaled, static_cast<int>(taps[i]));
                                 }
                             }
                         }
@@ -624,13 +990,8 @@ namespace tinymind {
         {
             for (std::size_t f = 0; f < Filters; ++f)
             {
-                ValueType sum = detail::QTrainValue<ValueType>::zero();
-                for (std::size_t p = 0; p < OutputHeight * OutputWidth; ++p)
-                {
-                    sum += outputDeltas[p * Filters + f];
-                }
-
-                const ValueType step = multiplyRoundNearest(learningRate, sum);
+                const ValueType sum = Arithmetic::sumOfDeltas(outputDeltas + f, OutputPixels, ChannelCount);
+                const ValueType step = Arithmetic::step(learningRate, sum);
                 detail::qTrainStepBias(biases[f], step, scales.inverseInputScale, scales.inverseWeightScales[f]);
             }
         }
@@ -645,7 +1006,6 @@ namespace tinymind {
                                   const QTrainScales<ValueType>& scales, const ValueType* outputDeltas,
                                   const ValueType& learningRate, const uint16_t* channels, const std::size_t channelCount)
         {
-            const ValueType zero = detail::QTrainValue<ValueType>::zero();
             const std::size_t count = (channels != nullptr) ? channelCount : Filters;
             for (std::size_t k = 0; k < count; ++k)
             {
@@ -654,42 +1014,51 @@ namespace tinymind {
                 {
                     continue;
                 }
-                const ValueType factor = scales.inputScale * scales.inverseWeightScales[f];
-                for (std::size_t kh = 0; kh < KH; ++kh)
+                const ValueType factor = Arithmetic::product(scales.inputScale, scales.inverseWeightScales[f]);
+                Arithmetic::template stepChannel<QConv2DBackward>(weights, input, inputZeroPoint, factor, outputDeltas, learningRate, f);
+            }
+        }
+
+        // The step on one output channel's weights, with the arithmetic
+        // updateWeights() chose.
+        template<typename Sums>
+        static void stepChannelWith(int8_t* weights, const int8_t* input, const int8_t inputZeroPoint, const ValueType& factor,
+                                    const ValueType* outputDeltas, const ValueType& learningRate, const std::size_t f)
+        {
+            for (std::size_t kh = 0; kh < KH; ++kh)
+            {
+                for (std::size_t kw = 0; kw < KW; ++kw)
                 {
-                    for (std::size_t kw = 0; kw < KW; ++kw)
+                    int8_t* const taps = weights + ((f * KH + kh) * KW + kw) * InChannels;
+                    for (std::size_t i = 0; i < InChannels; ++i)
                     {
-                        int8_t* const taps = weights + ((f * KH + kh) * KW + kw) * InChannels;
-                        for (std::size_t i = 0; i < InChannels; ++i)
+                        typename Sums::Sum sum;
+                        for (std::size_t oh = 0; oh < OutputHeight; ++oh)
                         {
-                            ValueType sum = zero;
-                            for (std::size_t oh = 0; oh < OutputHeight; ++oh)
+                            const std::size_t row = oh * StrideH + kh;
+                            if ((row < PadTop) || (row - PadTop >= H))
                             {
-                                const std::size_t row = oh * StrideH + kh;
-                                if ((row < PadTop) || (row - PadTop >= H))
+                                continue;
+                            }
+
+                            for (std::size_t ow = 0; ow < OutputWidth; ++ow)
+                            {
+                                const std::size_t column = ow * StrideW + kw;
+                                if ((column < PadLeft) || (column - PadLeft >= W))
                                 {
                                     continue;
                                 }
 
-                                for (std::size_t ow = 0; ow < OutputWidth; ++ow)
-                                {
-                                    const std::size_t column = ow * StrideW + kw;
-                                    if ((column < PadLeft) || (column - PadLeft >= W))
-                                    {
-                                        continue;
-                                    }
-
-                                    const ValueType delta = outputDeltas[(oh * OutputWidth + ow) * Filters + f];
-                                    const int x = static_cast<int>(
-                                        input[((row - PadTop) * W + (column - PadLeft)) * InChannels + i])
-                                        - static_cast<int>(inputZeroPoint);
-                                    sum += delta * x;
-                                }
+                                const ValueType delta = outputDeltas[(oh * OutputWidth + ow) * Filters + f];
+                                const int x = static_cast<int>(
+                                    input[((row - PadTop) * W + (column - PadLeft)) * InChannels + i])
+                                    - static_cast<int>(inputZeroPoint);
+                                sum.add(delta, x);
                             }
-
-                            const ValueType step = multiplyRoundNearest(learningRate, sum);
-                            detail::qTrainStepWeight(taps[i], step, factor);
                         }
+
+                        const ValueType step = Sums::step(learningRate, sum.value());
+                        detail::qTrainStepWeight(taps[i], step, factor);
                     }
                 }
             }
@@ -739,7 +1108,7 @@ namespace tinymind {
                                 const std::size_t i = (ih * W + iw) * Channels + c;
                                 if (input[i] == output[o])
                                 {
-                                    inputDeltas[i] += outputDeltas[o];
+                                    detail::QTrainArithmetic<ValueType>::addDelta(inputDeltas[i], outputDeltas[o]);
                                     found = true;
                                 }
                             }
@@ -789,7 +1158,7 @@ namespace tinymind {
                         {
                             for (std::size_t iw = iw0; iw < iw1; ++iw)
                             {
-                                inputDeltas[(ih * W + iw) * Channels + c] += share;
+                                detail::QTrainArithmetic<ValueType>::addDelta(inputDeltas[(ih * W + iw) * Channels + c], share);
                             }
                         }
                     }

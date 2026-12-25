@@ -2850,9 +2850,11 @@ def _emit_backward(p: list, layers, sizes: dict, train: TrainPlan, ptr) -> None:
 
     def copy_down(d: str, n: int, j: int) -> None:
         dst, accumulate = target(j)
-        op = "+=" if accumulate == "true" else "="
+        if accumulate == "true":
+            p.append(f"        tinymind::qAddDeltas<ModelTrainValue>({d}, {n}, {dst});\n")
+            return
         p.append(f"        for (std::size_t k = 0; k < {n}; ++k)\n        {{\n"
-                 f"            {dst}[k] {op} {d}[k];\n        }}\n")
+                 f"            {dst}[k] = {d}[k];\n        }}\n")
 
     for i in train.path:
         layer = layers[i]
