@@ -693,6 +693,43 @@ BOOST_AUTO_TEST_CASE(requantizer_saturating_path_at_int32_rails)
     BOOST_TEST(mismatches == 0u);
 }
 
+// Any shift is defined: past 31 to the right every accumulator scales to 0,
+// and past 31 to the left every one but 0 saturates.
+BOOST_AUTO_TEST_CASE(requantizer_takes_any_shift)
+{
+    const int32_t multipliers[] = {0, 1, 1 << 30, INT32_MAX, -1, INT32_MIN};
+    const int32_t accumulators[] = {0, 1, -1, 12345, -12345, INT32_MAX, INT32_MIN};
+    const int32_t large[] = {32, 33, 34, 63, 64, 65, 1000, INT32_MAX - 1, INT32_MAX};
+    std::size_t mismatches = 0;
+
+    for (const int32_t multiplier : multipliers)
+    {
+        for (const int32_t shift : large)
+        {
+            const Requantizer<int32_t, int8_t> right = {multiplier, shift, 3, -128, 127};
+            const Requantizer<int32_t, int32_t> rightWide = {multiplier, shift, -7, INT32_MIN, INT32_MAX};
+            const Requantizer<int32_t, int8_t> left = {multiplier, -shift, 3, -128, 127};
+            const Requantizer<int32_t, int8_t> reference = {multiplier, -31, 3, -128, 127};
+            BOOST_TEST(!right.oneRounding());
+            BOOST_TEST(!left.oneRounding());
+            for (const int32_t acc : accumulators)
+            {
+                mismatches += (right.apply(acc) != 3) ? 1u : 0u;
+                mismatches += (rightWide.apply(acc) != -7) ? 1u : 0u;
+                mismatches += (left.apply(acc) != reference.apply(acc)) ? 1u : 0u;
+            }
+        }
+        const Requantizer<int32_t, int8_t> lowest = {multiplier, INT32_MIN, 3, -128, 127};
+        const Requantizer<int32_t, int8_t> reference = {multiplier, -31, 3, -128, 127};
+        BOOST_TEST(!lowest.oneRounding());
+        for (const int32_t acc : accumulators)
+        {
+            mismatches += (lowest.apply(acc) != reference.apply(acc)) ? 1u : 0u;
+        }
+    }
+    BOOST_TEST(mismatches == 0u);
+}
+
 // 32-bit storage with a zero point near the int32 rails, on both requantizer
 // paths. The one-rounding path used to add the zero point in int32, which
 // overflowed (undefined behaviour) once scaled + zero_point left int32; it is

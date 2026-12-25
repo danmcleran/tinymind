@@ -16,3 +16,8 @@ duplInheritedMember
 # elsewhere still fail the gate.
 uninitMemberVar:*/kan.hpp
 uninitMemberVar:*/qlearn.hpp
+
+# Requantizer's defaulted constructor: a bare declaration leaves the fields
+# unset, as before the struct had constructors, and {} sets them to 0. Setting
+# them always would cost code wherever a requantizer is declared and then built.
+uninitMemberVar:*/qaffine.hpp

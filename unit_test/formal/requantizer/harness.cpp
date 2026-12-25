@@ -28,7 +28,8 @@
  *
  * Every accumulator, multiplier, zero point and clamp bound is
  * unconstrained. The shift is fixed per run (TM_SHIFT); the Makefile runs
- * every value in the contract, -31 .. 31 (see the README for the bounds).
+ * every value a Requantizer's constructor lets through, -31 .. 31, and for
+ * TM_PROP_MBQM some past both ends (see the README for the bounds).
  */
 
 // CBMC 5.95's newest C++ front end is C++11; see arm_dsp_dot/harness.cpp for
@@ -136,7 +137,9 @@ static int64_t refRoundingDivide(int64_t x, int32_t e)
     {
         return x;
     }
-    return (x + (static_cast<int64_t>(1) << (e - 1)) - ((x < 0) ? 1 : 0)) >> e;
+    // |x| <= 2^31, so 2^33 and any larger divisor give the same result.
+    const int32_t s = (e > 33) ? 33 : e;
+    return (x + (static_cast<int64_t>(1) << (s - 1)) - ((x < 0) ? 1 : 0)) >> s;
 }
 
 static int64_t refScaled(int32_t acc, int32_t multiplier, int32_t shift)
