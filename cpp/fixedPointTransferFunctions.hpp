@@ -37,6 +37,7 @@
 #include "weightDecay.hpp"
 #include "learningRateSchedule.hpp"
 #include "adam.hpp"
+#include "widearithmetic.hpp"
 
 namespace tinymind {
     template<
@@ -75,7 +76,7 @@ namespace tinymind {
 
         static ValueType calculateOutputGradient(const ValueType& targetValue, const ValueType& outputValue)
         {
-            const ValueType delta = targetValue - outputValue;
+            const ValueType delta = detail::LimitedDifference<ValueType>::of(targetValue, outputValue);
 
             return (delta * OutputNeuronActivationPolicy::activationFunctionDerivative(outputValue));
         }

@@ -46,6 +46,8 @@ The last four parameters (gradient clipping, weight decay, learning rate schedul
 
 In fixed point, `MeanSquaredErrorCalculator` sums the squared differences in a wider integer and returns the format's largest value when the mean does not fit: 127.99 in Q8.8, where a single difference of 11.4 is enough. A loop that trains until the error is small therefore keeps going when the error is too large for the format.
 
+The error that training follows, target minus output, is limited to the format in the same way: in Q8.8 a target of 100 and an output of -60 train with an error of 127.99. That gives the step the right direction. It does not make room for the rest of the arithmetic, so keep targets and weights well inside the format, or use a wider one.
+
 # Adam Optimizer
 
 Adam (Adaptive Moment Estimation) maintains per-parameter running averages of the first moment (mean) and second moment (variance) of the gradient.

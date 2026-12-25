@@ -771,6 +771,38 @@ namespace
     }
 }
 
+// A target can be further from the output than a fixed-point format can
+// express. In Q8.8 the error of 100 against -60 wrapped to -96, and the
+// weights moved away from the target.
+namespace
+{
+    struct KanFarOutputLayer
+    {
+        typedef tinymind::QValue<8, 8, true> ValueType;
+        static const size_t NumberOfNeuronsInLayer = 2;
+
+        ValueType getOutputValueForNeuron(const size_t neuron) const { return outputs[neuron]; }
+        void setNodeDeltaForNeuron(const size_t neuron, const ValueType& delta) { deltas[neuron] = delta; }
+
+        ValueType outputs[2];
+        ValueType deltas[2];
+    };
+}
+
+BOOST_AUTO_TEST_CASE(kan_output_delta_far_from_target)
+{
+    typedef tinymind::QValue<8, 8, true> Q88;
+    typedef tinymind::KanTransferFunctions<Q88, QSmallRandom<Q88>, 1> Q88TransferFunctions;
+
+    const Q88 targets[2] = {Q88(100, 0), Q88(-100, 0)};
+    KanFarOutputLayer layer;
+    layer.outputs[0] = Q88(-60, 0);
+    layer.outputs[1] = Q88(60, 0);
+    tinymind::KanOutputLayerDeltasCalculator<Q88TransferFunctions, KanFarOutputLayer>::calculate(layer, targets);
+    BOOST_TEST(layer.deltas[0].getValue() == Q88::QFormatMaxValue());
+    BOOST_TEST(layer.deltas[1].getValue() == Q88::QFormatMinValue());
+}
+
 BOOST_AUTO_TEST_SUITE(kan_momentum_rounding_tests)
 
 BOOST_AUTO_TEST_CASE(kan_fixed_point_momentum_decays)

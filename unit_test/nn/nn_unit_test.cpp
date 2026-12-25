@@ -8703,3 +8703,4 @@ BOOST_AUTO_TEST_SUITE_END()
 #include "head_finetune_tests.hpp"
 #include "output_preactivation_tests.hpp"
 #include "wide_mean_tests.hpp"
+#include "output_error_range_tests.hpp"

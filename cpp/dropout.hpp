@@ -24,6 +24,7 @@
 
 #include "include/tinymind_platform.hpp"
 #include "include/tinymind_traits.hpp"
+#include "widearithmetic.hpp"
 
 #include <cstddef>
 
@@ -178,30 +179,11 @@ namespace tinymind {
         }
 #endif
 
-        // Construct a ValueType representing the integer v. For floating-point
-        // types this is just a cast; for QValue the (fixed, fractional)
-        // constructor is required because QValue(int) treats its argument as
-        // the raw fixed-point bit pattern, not the value.
-        template<typename T = ValueType>
-        static typename tinymind::enable_if<tinymind::is_floating_point<T>::value, T>::type
-        fromInteger(const int v)
-        {
-            return static_cast<T>(v);
-        }
-
-        template<typename T = ValueType>
-        static typename tinymind::enable_if<!tinymind::is_floating_point<T>::value, T>::type
-        fromInteger(const int v)
-        {
-            return T(static_cast<typename T::FixedPartFieldType>(v), 0u);
-        }
-
         static ValueType scale()
         {
             // 1 / (1 - p) where p = DropoutPercent / 100
             // = 100 / (100 - DropoutPercent)
-            static const ValueType s = fromInteger(100)
-                                     / fromInteger(100 - static_cast<int>(DropoutPercent));
+            static const ValueType s = detail::ConstantRatio<ValueType>::of(100u, 100u - DropoutPercent);
             return s;
         }
 

@@ -30,6 +30,7 @@
 #include "weightDecay.hpp"
 #include "learningRateSchedule.hpp"
 #include "adam.hpp"
+#include "widearithmetic.hpp"
 
 namespace tinymind {
     namespace detail {
@@ -415,7 +416,7 @@ namespace tinymind {
             for(size_t neuron = 0; neuron < OutputLayerType::NumberOfNeuronsInLayer;++neuron)
             {
                 outputValueForNeuron = outputLayer.getOutputValueForNeuron(neuron);
-                error = (targetValues[neuron] - outputValueForNeuron);
+                error = detail::LimitedDifference<ValueType>::of(targetValues[neuron], outputValueForNeuron);
                 activationFunctionDerivative = TransferFunctionsPolicy::outputNeuronActivationFunctionDerivative(outputLayer.getActivationDerivativeArgumentForNeuron(neuron));
                 nodeDelta = (error * activationFunctionDerivative);
                 
