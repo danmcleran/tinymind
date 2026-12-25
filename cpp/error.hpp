@@ -28,31 +28,71 @@
 #include "log.hpp"
 #include "lookupFunctions.hpp"
 #include "constants.hpp"
+#include "widearithmetic.hpp"
 
 namespace tinymind {
+    namespace detail
+    {
+        template<typename ValueType, unsigned NumberOfOutputNeurons, bool IsFixedPoint = IsQValue<ValueType>::value>
+        struct MeanSquaredError
+        {
+            static ValueType calculate(ValueType const* const targetValues, ValueType const* const outputValues)
+            {
+                ValueType error(0);
+
+                for (uint32_t neuron = 0; neuron < NumberOfOutputNeurons; neuron++)
+                {
+                    const ValueType delta = (targetValues[neuron] - outputValues[neuron]);
+                    const ValueType deltaSquared = (delta * delta);
+                    error += deltaSquared;
+                }
+
+                if (NumberOfOutputNeurons > 1)
+                {
+                    error /= NumberOfOutputNeurons;
+                }
+
+                return error;
+            }
+        };
+
+        // In fixed point the squares are summed in a wider integer. In the
+        // format itself they wrapped, so a large error could come out as 0
+        // and a training loop took the network for converged.
+        template<typename ValueType, unsigned NumberOfOutputNeurons>
+        struct MeanSquaredError<ValueType, NumberOfOutputNeurons, true>
+        {
+            static ValueType calculate(ValueType const* const targetValues, ValueType const* const outputValues)
+            {
+                typedef WideArithmetic<ValueType> Wide;
+
+                typename Wide::SumType sum = 0;
+
+                for (uint32_t neuron = 0; neuron < NumberOfOutputNeurons; neuron++)
+                {
+                    sum = Wide::add(sum, Wide::square(Wide::magnitude(targetValues[neuron], outputValues[neuron])));
+                }
+
+                if (NumberOfOutputNeurons > 1)
+                {
+                    sum /= NumberOfOutputNeurons;
+                }
+
+                return Wide::narrow(sum);
+            }
+        };
+    }
+
     template<typename ValueType, unsigned NumberOfOutputNeurons>
     struct MeanSquaredErrorCalculator
     {
         /**
-        * Mean-squared error
+        * Mean-squared error. In fixed point an error that does not fit the
+        * format comes out as the format's largest value.
         */
         static ValueType calculateError(ValueType const* const targetValues, ValueType const* const outputValues)
         {
-            ValueType error(0);
-
-            for (uint32_t neuron = 0; neuron < NumberOfOutputNeurons; neuron++)
-            {
-                const ValueType delta = (targetValues[neuron] - outputValues[neuron]);
-                const ValueType deltaSquared = (delta * delta);
-                error += deltaSquared;
-            }
-
-            if (NumberOfOutputNeurons > 1)
-            {
-                error /= NumberOfOutputNeurons;
-            }
-
-            return error;
+            return detail::MeanSquaredError<ValueType, NumberOfOutputNeurons>::calculate(targetValues, outputValues);
         }
     };
 

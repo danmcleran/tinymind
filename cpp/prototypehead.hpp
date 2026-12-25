@@ -28,7 +28,7 @@
 #include <cstdint>
 
 #include "include/tinymind_traits.hpp"
-#include "qformat.hpp"
+#include "widearithmetic.hpp"
 
 namespace tinymind {
     namespace detail
@@ -52,60 +52,19 @@ namespace tinymind {
             }
         };
 
-        // The head's arithmetic in fixed point. Two values can be further
-        // apart than their format can express (100 and -100 in Q8.8, or any
-        // smaller value minus a larger one in an unsigned format), and a sum
-        // of squares leaves a narrow format much sooner: in Q8.8 one
-        // difference of 11.4 is enough. QValue wraps by default, so a far
-        // prototype came out with a distance below 0 and won. Differences are
-        // therefore taken as unsigned magnitudes, which always fit the word,
-        // and distances are summed in a wider integer. Where everything fits
-        // the format, the results are those of QValue's own operators.
+        // The head's arithmetic in fixed point. A far prototype must not come
+        // out with a wrapped distance below 0 and win, so differences and sums
+        // are those of WideArithmetic (widearithmetic.hpp).
         template<typename ValueType, bool IsFloat = tinymind::is_floating_point<ValueType>::value>
-        struct PrototypeArithmetic
+        struct PrototypeArithmetic : public WideArithmetic<ValueType>
         {
-            typedef typename ValueType::FullWidthFieldType WordType;
-            typedef typename ValueType::MultiplicationResultFullWidthValueType ProductValueType;
-            typedef typename UnsignedCounterpart<ProductValueType>::Type ProductType;
+            typedef WideArithmetic<ValueType> Wide;
+            typedef typename Wide::WordType WordType;
+            typedef typename Wide::SumType SumType;
 
-            // At least 64 bits, so that no embedding of a format of up to 32
-            // bits gets near the limit. A sum beyond it stays at the limit.
-            typedef decltype(static_cast<ProductType>(0) + static_cast<uint64_t>(0)) SumType;
-
-            // |a - b| in raw units.
-            static WordType magnitude(ValueType const& a, ValueType const& b)
-            {
-                const WordType left = static_cast<WordType>(a.getValue());
-                const WordType right = static_cast<WordType>(b.getValue());
-
-                return static_cast<WordType>((a.getValue() > b.getValue()) ? (left - right) : (right - left));
-            }
-
-            // sum + term, or the largest sum if that does not fit.
-            static SumType add(const SumType sum, const SumType term)
-            {
-                const SumType largest = static_cast<SumType>(~static_cast<SumType>(0));
-
-                return (term > static_cast<SumType>(largest - sum)) ? largest : static_cast<SumType>(sum + term);
-            }
-
-            // magnitude^2 in raw units, rounded by the format's own policy. The
-            // product type is always twice as wide as the word: QValue refuses
-            // formats for which the compiler has no such type.
-            static SumType square(const WordType magnitude)
-            {
-                const ProductType largest = static_cast<ProductType>(~static_cast<ProductType>(0));
-                const ProductType factor = static_cast<ProductType>(magnitude);
-                const ProductType product = static_cast<ProductType>(factor * factor);
-                if (product > (largest >> 2))
-                {
-                    // Too large for the policy's signed type. This far out,
-                    // the rounding of the last bit does not matter.
-                    return static_cast<SumType>(product >> ValueType::NumberOfFractionalBits);
-                }
-
-                return static_cast<SumType>(ValueType::RoundingPolicy::round(static_cast<ProductValueType>(product)));
-            }
+            using Wide::magnitude;
+            using Wide::add;
+            using Wide::square;
 
             static SumType squaredDistance(ValueType const* const a, ValueType const* const b, const size_t count)
             {
@@ -127,14 +86,6 @@ namespace tinymind {
                 }
 
                 return sum;
-            }
-
-            // The sum as a ValueType, or the format's largest value.
-            static ValueType narrow(const SumType sum)
-            {
-                const SumType largest = static_cast<SumType>(ValueType::QFormatMaxValue());
-
-                return ValueType(static_cast<WordType>((sum > largest) ? largest : sum));
             }
 
             // from + (to - from) / count, the quotient truncated toward zero.

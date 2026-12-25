@@ -27,11 +27,358 @@
 #include "include/tinymind_rounding.hpp"
 
 #include <cstddef>
+#include <cstdint>
 
 #include "adam.hpp"
+#include "widearithmetic.hpp"
 #include "include/nnproperties.hpp"
 
 namespace tinymind {
+    namespace detail
+    {
+        // A signed integer of at least 64 bits and at least twice the word.
+        template<bool Needs128>
+        struct BatchNormSumType
+        {
+            typedef int64_t Type;
+        };
+
+#ifdef __SIZEOF_INT128__
+        template<>
+        struct BatchNormSumType<true>
+        {
+            typedef __int128_t Type;
+        };
+#endif // __SIZEOF_INT128__
+
+        // BatchNorm1D's arithmetic in fixed point. An input can be further
+        // from the mean than the format can express, and a variance leaves the
+        // format long before that: in Q8.8 an input 11.4 from the mean has a
+        // square past 127.99. Both wrapped, which left the whole batch with a
+        // wrong sign and scale. The backward pass multiplies a delta by the
+        // batch size, which in Q8.8 wraps for 128 samples and a delta of 1.
+        // Variances therefore stay in a wider integer until the standard
+        // deviation is taken (that always fits), the backward sums stay in
+        // one until the input delta is formed, and what is stored in the
+        // format is limited to its range. Results that fit are those of
+        // QValue's own operators.
+        template<typename ValueType, bool IsFloat = tinymind::is_floating_point<ValueType>::value>
+        struct BatchNormArithmetic
+        {
+            typedef WideArithmetic<ValueType> Wide;
+            typedef typename Wide::WordType WordType;
+            typedef typename Wide::ProductValueType ProductValueType;
+            typedef typename Wide::ProductType ProductType;
+            typedef typename Wide::SumType SumType;
+
+            // A variance in raw units.
+            typedef SumType VarianceType;
+
+            // A sum of deltas in raw units.
+            typedef typename BatchNormSumType<(sizeof(ProductType) > sizeof(int64_t))>::Type DeltaSumType;
+
+            // percent / 100. In a format with too few integer bits for 100,
+            // such as Q4.12, the quotient of the two as QValues is wrong.
+            static ValueType fromPercent(const unsigned percent)
+            {
+                return Wide::narrow(static_cast<SumType>((static_cast<SumType>(percent) << ValueType::NumberOfFractionalBits) / static_cast<SumType>(100)));
+            }
+
+            static VarianceType fromFormat(ValueType const& variance)
+            {
+                return (variance.getValue() > 0) ? static_cast<VarianceType>(variance.getValue()) : static_cast<VarianceType>(0);
+            }
+
+            // The sum of squared differences from a mean.
+            class SquaredDeviations
+            {
+            public:
+                SquaredDeviations() : mSum(0)
+                {
+                }
+
+                void add(ValueType const& value, ValueType const& mean)
+                {
+                    mSum = Wide::add(mSum, Wide::square(Wide::magnitude(value, mean)));
+                }
+
+                VarianceType over(const size_t count) const
+                {
+                    return static_cast<VarianceType>(mSum / static_cast<SumType>(count));
+                }
+
+            private:
+                SumType mSum;
+            };
+
+            // 1 / sqrt(variance + epsilon), or the format's largest value.
+            static ValueType inverseDeviation(const VarianceType variance, ValueType const& epsilon)
+            {
+                // A variance is at most a quarter of the format's range
+                // squared, so the shifted value fits the product type.
+                const ProductType n = static_cast<ProductType>(static_cast<ProductType>(variance + static_cast<VarianceType>(epsilon.getValue()))
+                                                               << ValueType::NumberOfFractionalBits);
+                if (n == 0)
+                {
+                    return Wide::narrow(static_cast<SumType>(ValueType::QFormatMaxValue()));
+                }
+
+                // Integer square root by Newton's method, as in
+                // SquareRootApproximation.
+                ProductType x = n;
+                ProductType y = static_cast<ProductType>((x >> 1) + (x & 1));
+                while (y < x)
+                {
+                    x = y;
+                    y = static_cast<ProductType>((x + n / x) >> 1);
+                }
+
+                const ProductType one = static_cast<ProductType>(static_cast<ProductType>(1) << ValueType::NumberOfFractionalBits);
+
+                return Wide::narrow(static_cast<SumType>(static_cast<ProductType>(one << ValueType::NumberOfFractionalBits) / x));
+            }
+
+            // (value - mean) * invStd. An unsigned format has no negative
+            // values: below the mean the result is 0.
+            static ValueType normalize(ValueType const& value, ValueType const& mean, ValueType const& invStd)
+            {
+                if ((!ValueType::IsSigned) && (value < mean))
+                {
+                    return ValueType(static_cast<WordType>(0));
+                }
+
+                return limit(ValueType::RoundingPolicy::round(static_cast<ProductValueType>(
+                    difference(value, mean) * static_cast<ProductValueType>(invStd.getValue()))));
+            }
+
+            // gamma * normalized + beta
+            static ValueType scaleAndShift(ValueType const& gamma, ValueType const& normalized, ValueType const& beta)
+            {
+                return limit(static_cast<ProductValueType>(product(gamma, normalized) + static_cast<ProductValueType>(beta.getValue())));
+            }
+
+            // One sample's update of the running statistics:
+            //   variance = (1 - alpha) * (variance + alpha * diff * diff)
+            //   mean = mean + alpha * diff
+            static void update(ValueType& mean, ValueType& variance, ValueType const& value, ValueType const& alpha, ValueType const& oneMinusAlpha)
+            {
+                const bool below = value < mean;
+                const WordType distance = Wide::magnitude(value, mean);
+                const WordType step = stepSize(value, mean, distance, alpha);
+                const SumType sum = Wide::add(fromFormat(variance),
+                                              Wide::multiply(static_cast<ProductType>(step), static_cast<ProductType>(distance)));
+
+                variance = Wide::narrow(Wide::multiply(static_cast<ProductType>(sum), static_cast<ProductType>(oneMinusAlpha.getValue())));
+
+                // The new mean lies between the old one and the sample, so
+                // it always fits.
+                const WordType start = static_cast<WordType>(mean.getValue());
+                mean = ValueType(static_cast<WordType>(below ? (start - step) : (start + step)));
+            }
+
+            // (1 - alpha) * running + alpha * batch
+            static ValueType blendMean(ValueType const& running, ValueType const& batch, ValueType const& alpha, ValueType const& oneMinusAlpha)
+            {
+                return limit(static_cast<ProductValueType>(product(oneMinusAlpha, running) + product(alpha, batch)));
+            }
+
+            static ValueType blendVariance(ValueType const& running, const VarianceType batch, ValueType const& alpha, ValueType const& oneMinusAlpha)
+            {
+                return Wide::narrow(Wide::add(
+                    Wide::multiply(static_cast<ProductType>(oneMinusAlpha.getValue()), static_cast<ProductType>(fromFormat(running))),
+                    Wide::multiply(static_cast<ProductType>(alpha.getValue()), static_cast<ProductType>(batch))));
+            }
+
+            static void addDelta(DeltaSumType& sum, ValueType const& delta)
+            {
+                sum += static_cast<DeltaSumType>(delta.getValue());
+            }
+
+            // sum + a * b, kept far enough from the ends of the type for the
+            // next product and for inputDelta().
+            static void addProduct(DeltaSumType& sum, ValueType const& a, ValueType const& b)
+            {
+                const DeltaSumType bound = largestDeltaSum() >> 2;
+                sum += static_cast<DeltaSumType>(product(a, b));
+                sum = (sum > bound) ? bound : ((sum < -bound) ? -bound : sum);
+            }
+
+            static ValueType accumulate(ValueType const& gradient, const DeltaSumType sum)
+            {
+                return limit(static_cast<DeltaSumType>(static_cast<DeltaSumType>(gradient.getValue()) + sum));
+            }
+
+            static ValueType multiply(ValueType const& a, ValueType const& b)
+            {
+                return limit(product(a, b));
+            }
+
+            // scale * (count * delta - sumDelta - normalized * sumDeltaXhat)
+            static ValueType inputDelta(ValueType const& scale, ValueType const& delta, const size_t count,
+                                        const DeltaSumType sumDelta, ValueType const& normalized, const DeltaSumType sumDeltaXhat)
+            {
+                const DeltaSumType centered = static_cast<DeltaSumType>(delta.getValue()) * static_cast<DeltaSumType>(count) - sumDelta;
+
+                return limit(multiplySum(centered - multiplySum(sumDeltaXhat, normalized), scale));
+            }
+
+        private:
+            static DeltaSumType largestDeltaSum()
+            {
+                return static_cast<DeltaSumType>((((static_cast<DeltaSumType>(1) << (8 * sizeof(DeltaSumType) - 2)) - 1) << 1) + 1);
+            }
+
+            // sum * factor, rounded by the format's own policy. The sum is
+            // split at the binary point: the whole part times the factor is
+            // exact, and the fraction times the factor fits the policy's
+            // type. A whole part past the bound gives a product past the
+            // range of a signed format, whatever the factor (unless it is 0).
+            static DeltaSumType multiplySum(const DeltaSumType sum, ValueType const& factor)
+            {
+                const DeltaSumType bound = largestDeltaSum() >> (8 * sizeof(WordType));
+                const DeltaSumType whole = sum >> ValueType::NumberOfFractionalBits;
+                const DeltaSumType fraction = sum & static_cast<DeltaSumType>((static_cast<DeltaSumType>(1) << ValueType::NumberOfFractionalBits) - 1);
+                const DeltaSumType limited = (whole > bound) ? bound : ((whole < -bound - 1) ? (-bound - 1) : whole);
+
+                return limited * static_cast<DeltaSumType>(factor.getValue())
+                     + static_cast<DeltaSumType>(ValueType::RoundingPolicy::round(static_cast<ProductValueType>(
+                           static_cast<ProductValueType>(fraction) * static_cast<ProductValueType>(factor.getValue()))));
+            }
+
+            static ProductValueType difference(ValueType const& a, ValueType const& b)
+            {
+                return static_cast<ProductValueType>(static_cast<ProductValueType>(a.getValue()) - static_cast<ProductValueType>(b.getValue()));
+            }
+
+            static ProductValueType product(ValueType const& a, ValueType const& b)
+            {
+                return ValueType::RoundingPolicy::round(static_cast<ProductValueType>(
+                    static_cast<ProductValueType>(a.getValue()) * static_cast<ProductValueType>(b.getValue())));
+            }
+
+            // |alpha * (value - mean)|, rounded with its sign: a policy can
+            // round a negative step differently from a positive one.
+            static WordType stepSize(ValueType const& value, ValueType const& mean, const WordType distance, ValueType const& alpha)
+            {
+                if ((!ValueType::IsSigned) || (value > mean))
+                {
+                    return static_cast<WordType>(Wide::multiply(static_cast<ProductType>(distance), static_cast<ProductType>(alpha.getValue())));
+                }
+
+                return static_cast<WordType>(static_cast<WordType>(0) - static_cast<WordType>(ValueType::RoundingPolicy::round(static_cast<ProductValueType>(
+                    difference(value, mean) * static_cast<ProductValueType>(alpha.getValue())))));
+            }
+
+            // The nearest value the format has.
+            template<typename IntegerType>
+            static ValueType limit(const IntegerType value)
+            {
+                const IntegerType lowest = static_cast<IntegerType>(ValueType::QFormatMinValue());
+                const IntegerType highest = static_cast<IntegerType>(ValueType::QFormatMaxValue());
+
+                return ValueType(static_cast<WordType>((value < lowest) ? lowest : ((value > highest) ? highest : value)));
+            }
+        };
+
+        template<typename ValueType>
+        struct BatchNormArithmetic<ValueType, true>
+        {
+            typedef ValueType VarianceType;
+
+            static ValueType fromPercent(const unsigned percent)
+            {
+                return static_cast<ValueType>(percent) / static_cast<ValueType>(100);
+            }
+
+            static VarianceType fromFormat(ValueType const& variance)
+            {
+                return variance;
+            }
+
+            class SquaredDeviations
+            {
+            public:
+                SquaredDeviations() : mSum(0)
+                {
+                }
+
+                void add(ValueType const& value, ValueType const& mean)
+                {
+                    const ValueType diff = value - mean;
+                    mSum += diff * diff;
+                }
+
+                VarianceType over(const size_t count) const
+                {
+                    return mSum / static_cast<ValueType>(count);
+                }
+
+            private:
+                ValueType mSum;
+            };
+
+            static ValueType inverseDeviation(const VarianceType variance, ValueType const& epsilon)
+            {
+                return static_cast<ValueType>(1) / SquareRootApproximation<ValueType>::sqrt(variance + epsilon);
+            }
+
+            static ValueType normalize(ValueType const& value, ValueType const& mean, ValueType const& invStd)
+            {
+                return (value - mean) * invStd;
+            }
+
+            static ValueType scaleAndShift(ValueType const& gamma, ValueType const& normalized, ValueType const& beta)
+            {
+                return gamma * normalized + beta;
+            }
+
+            static void update(ValueType& mean, ValueType& variance, ValueType const& value, ValueType const& alpha, ValueType const& oneMinusAlpha)
+            {
+                const ValueType diff = value - mean;
+                mean = mean + alpha * diff;
+                variance = oneMinusAlpha * (variance + alpha * diff * diff);
+            }
+
+            static ValueType blendMean(ValueType const& running, ValueType const& batch, ValueType const& alpha, ValueType const& oneMinusAlpha)
+            {
+                return oneMinusAlpha * running + alpha * batch;
+            }
+
+            static ValueType blendVariance(ValueType const& running, const VarianceType batch, ValueType const& alpha, ValueType const& oneMinusAlpha)
+            {
+                return oneMinusAlpha * running + alpha * batch;
+            }
+
+            typedef ValueType DeltaSumType;
+
+            static void addDelta(DeltaSumType& sum, ValueType const& delta)
+            {
+                sum += delta;
+            }
+
+            static void addProduct(DeltaSumType& sum, ValueType const& a, ValueType const& b)
+            {
+                sum += a * b;
+            }
+
+            static ValueType accumulate(ValueType const& gradient, const DeltaSumType sum)
+            {
+                return gradient + sum;
+            }
+
+            static ValueType multiply(ValueType const& a, ValueType const& b)
+            {
+                return a * b;
+            }
+
+            static ValueType inputDelta(ValueType const& scale, ValueType const& delta, const size_t count,
+                                        const DeltaSumType sumDelta, ValueType const& normalized, const DeltaSumType sumDeltaXhat)
+            {
+                return scale * (delta * static_cast<ValueType>(count) - sumDelta - normalized * sumDeltaXhat);
+            }
+        };
+    }
+
     /**
      * 1D batch normalization: each of the Size features is normalized with
      * its own mean and variance, then scaled and shifted by learnable
@@ -66,6 +413,11 @@ namespace tinymind {
      * -dL/dy, the deltas passed back are -dL/dx, the accumulated gamma/beta
      * gradients are -dL/dgamma and -dL/dbeta, and updateParameters() adds
      * learningRate * gradient.
+     *
+     * In fixed point, inputs can lie anywhere in the format, however far from
+     * the mean, and deltas can be of any size. A normalized value, output,
+     * running variance, gradient or input delta that does not fit the format
+     * is stored as the format's nearest value.
      *
      * The momentum parameter controls the running average update rate
      * and is specified as an integer percentage to avoid floating-point
@@ -145,22 +497,20 @@ namespace tinymind {
                 // has no batch statistics).
                 for (size_t i = 0; i < Size; ++i)
                 {
-                    const ValueType invStd = one() / SquareRootApproximation<ValueType>::sqrt(mRunningVariance[i] + epsilon());
+                    const ValueType invStd = Arithmetic::inverseDeviation(Arithmetic::fromFormat(mRunningVariance[i]), epsilon());
                     mInvStd[i] = invStd;
                     for (size_t sample = 0; sample < batchSize; ++sample)
                     {
                         const size_t index = sample * Size + i;
-                        mNormalized[index] = (input[index] - mRunningMean[i]) * invStd;
-                        output[index] = mGamma[i] * mNormalized[index] + mBeta[i];
+                        mNormalized[index] = Arithmetic::normalize(input[index], mRunningMean[i], invStd);
+                        output[index] = Arithmetic::scaleAndShift(mGamma[i], mNormalized[index], mBeta[i]);
                     }
 
                     // Single-sample training: the sample then updates the
                     // exponentially weighted mean and variance.
                     if (mTraining)
                     {
-                        const ValueType diff = input[i] - mRunningMean[i];
-                        mRunningMean[i] = mRunningMean[i] + alpha * diff;
-                        mRunningVariance[i] = oneMinusAlpha * (mRunningVariance[i] + alpha * diff * diff);
+                        Arithmetic::update(mRunningMean[i], mRunningVariance[i], input[i], alpha, oneMinusAlpha);
                     }
                 }
 
@@ -178,26 +528,24 @@ namespace tinymind {
                 }
                 const ValueType mean = sum.over(batchSize);
 
-                detail::MeanSum<ValueType, MaxBatchSize> sumOfSquares;
+                typename Arithmetic::SquaredDeviations squaredDeviations;
                 for (size_t sample = 0; sample < batchSize; ++sample)
                 {
-                    const ValueType diff = input[sample * Size + i] - mean;
-                    sumOfSquares.add(diff * diff);
+                    squaredDeviations.add(input[sample * Size + i], mean);
                 }
-                const ValueType variance = sumOfSquares.over(batchSize);
 
-                const ValueType invStd = one() / SquareRootApproximation<ValueType>::sqrt(variance + epsilon());
+                const ValueType invStd = Arithmetic::inverseDeviation(squaredDeviations.over(batchSize), epsilon());
                 mInvStd[i] = invStd;
 
                 for (size_t sample = 0; sample < batchSize; ++sample)
                 {
                     const size_t index = sample * Size + i;
-                    mNormalized[index] = (input[index] - mean) * invStd;
-                    output[index] = mGamma[i] * mNormalized[index] + mBeta[i];
+                    mNormalized[index] = Arithmetic::normalize(input[index], mean, invStd);
+                    output[index] = Arithmetic::scaleAndShift(mGamma[i], mNormalized[index], mBeta[i]);
                 }
 
-                mRunningMean[i] = oneMinusAlpha * mRunningMean[i] + alpha * mean;
-                mRunningVariance[i] = oneMinusAlpha * mRunningVariance[i] + alpha * sumOfSquares.over(batchSize - 1);
+                mRunningMean[i] = Arithmetic::blendMean(mRunningMean[i], mean, alpha, oneMinusAlpha);
+                mRunningVariance[i] = Arithmetic::blendVariance(mRunningVariance[i], squaredDeviations.over(batchSize - 1), alpha, oneMinusAlpha);
             }
 
             mUsedBatchStatistics = true;
@@ -237,35 +585,34 @@ namespace tinymind {
 
             for (size_t i = 0; i < Size; ++i)
             {
-                ValueType sumDelta = zero();
-                ValueType sumDeltaXhat = zero();
+                typename Arithmetic::DeltaSumType sumDelta = 0;
+                typename Arithmetic::DeltaSumType sumDeltaXhat = 0;
                 for (size_t sample = 0; sample < batchSize; ++sample)
                 {
                     const size_t index = sample * Size + i;
-                    sumDelta += outputDeltas[index];
-                    sumDeltaXhat += outputDeltas[index] * mNormalized[index];
+                    Arithmetic::addDelta(sumDelta, outputDeltas[index]);
+                    Arithmetic::addProduct(sumDeltaXhat, outputDeltas[index], mNormalized[index]);
                 }
 
-                mGammaGradient[i] += sumDeltaXhat;
-                mBetaGradient[i] += sumDelta;
+                mGammaGradient[i] = Arithmetic::accumulate(mGammaGradient[i], sumDeltaXhat);
+                mBetaGradient[i] = Arithmetic::accumulate(mBetaGradient[i], sumDelta);
 
                 if (mUsedBatchStatistics)
                 {
-                    const int n = static_cast<int>(batchSize);
-                    const ValueType scale = detail::divideByCount(mGamma[i] * mInvStd[i], batchSize);
+                    const ValueType scale = detail::divideByCount(Arithmetic::multiply(mGamma[i], mInvStd[i]), batchSize);
                     for (size_t sample = 0; sample < batchSize; ++sample)
                     {
                         const size_t index = sample * Size + i;
-                        inputDeltas[index] = scale * (outputDeltas[index] * n - sumDelta - mNormalized[index] * sumDeltaXhat);
+                        inputDeltas[index] = Arithmetic::inputDelta(scale, outputDeltas[index], batchSize, sumDelta, mNormalized[index], sumDeltaXhat);
                     }
                 }
                 else
                 {
-                    const ValueType scale = mGamma[i] * mInvStd[i];
+                    const ValueType scale = Arithmetic::multiply(mGamma[i], mInvStd[i]);
                     for (size_t sample = 0; sample < batchSize; ++sample)
                     {
                         const size_t index = sample * Size + i;
-                        inputDeltas[index] = outputDeltas[index] * scale;
+                        inputDeltas[index] = Arithmetic::multiply(outputDeltas[index], scale);
                     }
                 }
             }
@@ -322,6 +669,8 @@ namespace tinymind {
         static const size_t MaximumBatchSize = MaxBatchSize;
 
     private:
+        typedef detail::BatchNormArithmetic<ValueType> Arithmetic;
+
         ValueType mGamma[Size];
         ValueType mBeta[Size];
         ValueType mRunningMean[Size];
@@ -365,20 +714,19 @@ namespace tinymind {
 
         static ValueType momentum()
         {
-            static const ValueType m = fromInteger(static_cast<int>(MomentumPercent))
-                                     / fromInteger(100);
+            static const ValueType m = Arithmetic::fromPercent(MomentumPercent);
             return m;
         }
 
         static ValueType epsilon()
         {
-            static const ValueType e = fromInteger(static_cast<int>(EpsilonPercent))
-                                     / fromInteger(100);
+            static const ValueType e = Arithmetic::fromPercent(EpsilonPercent);
             return e;
         }
 
         static_assert(Size > 0, "BatchNorm size must be > 0.");
         static_assert(MaxBatchSize > 0, "BatchNorm maximum batch size must be > 0.");
+        static_assert(static_cast<uint64_t>(MaxBatchSize) <= (static_cast<uint64_t>(1) << 28), "BatchNorm maximum batch size must be <= 2^28.");
         static_assert(MomentumPercent > 0 && MomentumPercent <= 100, "Momentum percent must be in (0, 100].");
         static_assert(EpsilonPercent > 0, "Epsilon percent must be > 0.");
     };

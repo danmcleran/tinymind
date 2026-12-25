@@ -159,6 +159,8 @@ class BatchNorm1D
 - **Mini-batch** (`forwardBatch` / `backwardBatch`, 2 to `MaxBatchSize` samples laid out `[sample][feature]`): in training mode each feature's mean and variance come from the batch, which is standard batch normalization. The running statistics are updated per feature, and `backwardBatch` returns the exact input gradient, including the terms through the batch mean and variance. In inference mode the running statistics are used.
 - **Single sample** (`forward` / `backward`): one sample has no batch statistics, so this path normalizes with the running statistics in both modes, and training and inference compute the same function. In training mode the sample then updates the running statistics (an exponentially weighted mean and variance), and the gradient treats the statistics as constants. This is streaming normalization with learned gamma and beta; it starts from mean 0 and variance 1.
 
+In fixed point, inputs can lie anywhere in the format, however far from the mean: variances and the sums of the backward pass are formed in a wider integer. A normalized value, output, running variance, gradient or input delta that does not fit the format is stored as the format's nearest value. The rest is the format's own resolution. Q8.8 holds `1 / sqrt(variance)` with an error of up to 1/256, so the outputs of a feature with a standard deviation of 50 can be off by up to 20%. Scale such inputs down or use Q16.16.
+
 Deltas follow the library's convention: the deltas passed in are `-dL/dy`, the deltas returned are `-dL/dx`, and `updateParameters(learningRate)` adds `learningRate` times the accumulated gamma and beta gradients.
 
 ```cpp
