@@ -151,3 +151,14 @@ BOOST_AUTO_TEST_CASE(qfomo_keeps_the_strongest_detections)
     BOOST_TEST(out[0].y == 2u * 256u);
     BOOST_TEST(out[0].x == static_cast<uint16_t>(5u * 256u / 2u));
 }
+
+// Cells too large for the 32-bit product, which wrapped; past UINT32_MAX there
+// is nothing larger to return.
+BOOST_AUTO_TEST_CASE(qfomo_to_pixels_large_cells)
+{
+    BOOST_TEST(::tinymind::qFomoToPixels(65535u, 70000u) == 17919727u);
+    BOOST_TEST(::tinymind::qFomoToPixels(65535u, 65537u) == 16777216u);
+    BOOST_TEST(::tinymind::qFomoToPixels(256u, UINT32_MAX) == UINT32_MAX);
+    BOOST_TEST(::tinymind::qFomoToPixels(65535u, UINT32_MAX) == UINT32_MAX);
+    BOOST_TEST(::tinymind::qFomoToPixels(0u, UINT32_MAX) == 0u);
+}

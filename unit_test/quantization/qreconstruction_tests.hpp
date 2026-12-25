@@ -209,6 +209,30 @@ BOOST_AUTO_TEST_CASE(qreconstruction_error_of_very_long_inputs)
     BOOST_TEST(Narrow::score(many * 256u * 25u, many) == 1280u);  // 5 steps
 }
 
+// A multiplier or a zero point outside its range counts as the nearest one
+// inside it; a multiplier above 2^23 used to overflow the 32-bit product.
+BOOST_AUTO_TEST_CASE(qreconstruction_error_fields_out_of_range)
+{
+    typedef ::tinymind::QReconstructionError<int8_t> Narrow;
+    typedef ::tinymind::QReconstructionError<int16_t> Wide;
+    const int8_t in[4] = {127, -128, 0, 55};
+    const int8_t out[4] = {-128, 127, 3, -7};
+    const Narrow bad[3] = {{INT32_MAX, INT32_MIN, INT32_MAX}, {0, 128, -129}, {INT32_MIN, 0, 0}};
+    const Narrow good[3] = {{1 << 23, -128, 127}, {1, 127, -128}, {1, 0, 0}};
+    const int16_t wideIn[4] = {32767, -32768, 0, 55};
+    const int16_t wideOut[4] = {-32768, 32767, 3, -7};
+    const Wide wideBad[2] = {{INT32_MAX, INT32_MIN, INT32_MAX}, {-5, 32768, -32769}};
+    const Wide wideGood[2] = {{1 << 23, -32768, 32767}, {1, 32767, -32768}};
+    for (int i = 0; i < 3; ++i)
+    {
+        BOOST_TEST(bad[i].squaredError(in, out, 4u) == good[i].squaredError(in, out, 4u));
+    }
+    for (int i = 0; i < 2; ++i)
+    {
+        BOOST_TEST(wideBad[i].squaredError(wideIn, wideOut, 4u) == wideGood[i].squaredError(wideIn, wideOut, 4u));
+    }
+}
+
 BOOST_AUTO_TEST_CASE(qreconstruction_error_builder_refuses_grids_it_cannot_score)
 {
     const ::tinymind::QReconstructionError<int8_t> before = {11, 12, 13};

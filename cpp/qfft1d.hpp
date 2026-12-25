@@ -146,6 +146,13 @@ namespace tinymind {
             return (a * b) >> 15;
         }
 
+        // -v, or 32767 for v = -32768, whose negation int16 cannot hold. The
+        // inverse transform's sums saturate, so -32768 is a value it meets.
+        inline int16_t negate(int16_t v)
+        {
+            return static_cast<int16_t>((v == INT16_MIN) ? INT16_MAX : -static_cast<int32_t>(v));
+        }
+
         /**
          * One radix-2 DIT stage over n points with butterfly span halfSize:
          * the twiddle for pair p is entry p * twiddleStride of the tables.
@@ -306,12 +313,12 @@ namespace tinymind {
         {
             for (std::size_t i = 0; i < N; ++i)
             {
-                imag[i] = static_cast<int16_t>(-static_cast<int32_t>(imag[i]));
+                imag[i] = qfft_detail::negate(imag[i]);
             }
             forwardImpl(real, imag, false);
             for (std::size_t i = 0; i < N; ++i)
             {
-                imag[i] = static_cast<int16_t>(-static_cast<int32_t>(imag[i]));
+                imag[i] = qfft_detail::negate(imag[i]);
             }
         }
 

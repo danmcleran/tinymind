@@ -6434,6 +6434,38 @@ BOOST_AUTO_TEST_CASE(qfft_magnitude_spectrum_matches_float_reference)
     BOOST_TEST(max_err < 0.05f);
 }
 
+// An imaginary output that saturates keeps its sign. imag[0] is the sum of
+// the bins, 40000 or -40000 here; the first came out as -32768.
+BOOST_AUTO_TEST_CASE(qfft_inverse_saturates_on_the_right_side)
+{
+    constexpr std::size_t N = 8;
+    int16_t cos_t[N / 2];
+    int16_t sin_t[N / 2];
+    buildQFFTTwiddles(N, cos_t, sin_t);
+    tinymind::QFFT1D<N> qfft;
+    qfft.twiddle_cos = cos_t;
+    qfft.twiddle_sin = sin_t;
+
+    for (int sign = -1; sign <= 1; sign += 2)
+    {
+        const int16_t v = static_cast<int16_t>(sign * 8000);
+        int16_t real[N] = {0, 0, 0, 0, 0, 0, 0, 0};
+        int16_t imag[N] = {v, v, v, 0, 0, 0, v, v};
+        qfft.inverse(real, imag);
+        BOOST_TEST(imag[0] == sign * 32767);
+        BOOST_TEST(real[0] == 0);
+    }
+
+    // -32768 as an input: its negation does not fit int16 either.
+    int16_t real[N] = {0, 0, 0, 0, 0, 0, 0, 0};
+    int16_t imag[N] = {INT16_MIN, 0, 0, 0, 0, 0, 0, 0};
+    qfft.inverse(real, imag);
+    for (std::size_t i = 0; i < N; ++i)
+    {
+        BOOST_TEST(imag[i] == -32767);
+    }
+}
+
 BOOST_AUTO_TEST_CASE(qfft_forward_inverse_round_trip_is_close_to_identity)
 {
     constexpr std::size_t N = kQFFTLen;
