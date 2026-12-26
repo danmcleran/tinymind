@@ -27,6 +27,7 @@
 
 #include "lookupTable.hpp"
 #include "exp.hpp"
+#include "widearithmetic.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -369,10 +370,15 @@ namespace tinymind {
      *            0                 |z| >= 4
      *
      * sigma is carried alongside its own reciprocal so the support test can be
-     * written as |x - c| >= 4 * sigma. That comparison happens before the
-     * multiply, which is what keeps z bounded and the subsequent square inside
-     * a narrow Q format. The caller (or the offline exporter) must supply both
-     * and must keep 4 * sigma representable in ValueType.
+     * written as |x - c| >= 4 * sigma and z needs no division. In fixed point
+     * the distance, 4 * sigma, z and z^2 are formed in a wider integer and
+     * the exponent stops at the end of the format, so every center, input,
+     * sigma and reciprocal is allowed. Two kinds of sigma have no usable
+     * reciprocal: one so small that the reciprocal does not fit the format
+     * (0.125 in Q4.12), and one of more than a quarter of the format's largest
+     * value, whose reciprocal has only a few bits (6/256 for 1/40 in Q8.8).
+     * For those z is a division by sigma and the reciprocal is not read. A
+     * sigma of 0 or below gives a grade of 0.
      *
      * Truncating at 4 sigma (mu ~= 3.4e-4) keeps the rule base sparse; the
      * float specializations below apply the identical cut so a model behaves
@@ -396,32 +402,45 @@ namespace tinymind {
 
         static ValueType evaluate(ValueType const* const parameters, const ValueType& x)
         {
+            typedef detail::LimitToFormat<ValueType> LimitType;
+            typedef typename ValueType::RoundingPolicy RoundingPolicy;
             static const ptrdiff_t MAX_ACTIVATION_INDEX =
                 (((sizeof(FullWidthFieldType) * NUMBER_OF_ACTIVATION_TABLE_VALUES) /
                   sizeof(expActivationTable.values[0])) - 1);
-            static const ValueType four = anfis_detail::fromInteger<ValueType>(4);
-            static const ValueType two = anfis_detail::fromInteger<ValueType>(2);
 
-            const ValueType c = parameters[0];
-            const ValueType sigma = parameters[1];
-            const ValueType inverseSigma = parameters[2];
+            // Twice as wide as the format, so the distance between any two
+            // values and four times any sigma fit.
+            const ProductType difference = static_cast<ProductType>(
+                static_cast<ProductType>(x.getValue()) - static_cast<ProductType>(parameters[0].getValue()));
+            const ProductType deviation = (difference < 0) ? static_cast<ProductType>(-difference) : difference;
+            const ProductType sigma = static_cast<ProductType>(parameters[1].getValue());
 
-            ValueType deviation;
-
-            // A distance that does not fit the format is beyond 4 * sigma,
-            // which does.
-            if (!anfis_detail::Distance<ValueType>::between(x, c, deviation) || (deviation >= (four * sigma)))
+            if (deviation >= static_cast<ProductType>(sigma * 4))
             {
                 return anfis_detail::zero<ValueType>();
             }
 
-            const ValueType z = deviation * inverseSigma;
-            const ValueType argument = anfis_detail::zero<ValueType>() - ((z * z) / two);
+            const ProductType one = static_cast<ProductType>(static_cast<ProductType>(1) << ValueType::NumberOfFractionalBits);
+            const ProductType largest = static_cast<ProductType>(ValueType::QFormatMaxValue());
+            const bool hasReciprocal = (sigma > static_cast<ProductType>((one * one) / largest)) &&
+                                       (sigma <= static_cast<ProductType>(largest / 4));
+
+            const ProductType ratio = hasReciprocal
+                ? static_cast<ProductType>(RoundingPolicy::round(
+                      static_cast<ProductType>(deviation * static_cast<ProductType>(parameters[2].getValue()))))
+                : static_cast<ProductType>((deviation * one) / sigma);
+
+            // Below 4 unless the reciprocal is not that of sigma.
+            const ProductType z = static_cast<ProductType>(LimitType::raw(ratio));
+            const ProductType square = static_cast<ProductType>(RoundingPolicy::round(static_cast<ProductType>(z * z)));
+            const ValueType argument = LimitType::of(static_cast<ProductType>(-(square / 2)));
 
             return LookupTableType::getValue(argument, &expActivationTable.values[0], MAX_ACTIVATION_INDEX);
         }
 
     private:
+        typedef typename ValueType::MultiplicationResultFullWidthValueType ProductType;
+
         static const ExpTableType expActivationTable;
 
         static_assert(ValueType::IsSigned, "Gaussian membership functions require a signed type.");
@@ -594,6 +613,10 @@ namespace tinymind {
          * is zero, every output is set to zero, and no division is attempted.
          * Check getTotalFiringStrength() to distinguish that case from a
          * genuine zero output.
+         *
+         * In fixed point the sums over the rules are exact, so an output is
+         * right whenever its rules' answers fit the format. A first-order
+         * answer that does not fit is limited to the format.
          */
         void forward(ValueType const* const input, ValueType* output)
         {
@@ -601,17 +624,19 @@ namespace tinymind {
 
             computeMembershipGrades(input);
 
-            mTotalFiringStrength = zeroValue;
+            TotalType total(zeroValue);
 
             for (size_t rule = 0; rule < NumberOfRules; ++rule)
             {
                 const ValueType firingStrength = computeFiringStrength(rule);
 
                 mFiringStrengths[rule] = firingStrength;
-                mTotalFiringStrength += firingStrength;
+                total.add(firingStrength);
             }
 
-            if (mTotalFiringStrength == zeroValue)
+            mTotalFiringStrength = total;
+
+            if (total.isZero())
             {
                 for (size_t out = 0; out < NumberOfOutputs; ++out)
                 {
@@ -623,17 +648,17 @@ namespace tinymind {
 
             for (size_t out = 0; out < NumberOfOutputs; ++out)
             {
-                ValueType weightedSum = zeroValue;
+                TotalType weightedSum(zeroValue);
 
                 for (size_t rule = 0; rule < NumberOfRules; ++rule)
                 {
                     if (mFiringStrengths[rule] != zeroValue)
                     {
-                        weightedSum += (mFiringStrengths[rule] * evaluateConsequent(rule, out, input));
+                        weightedSum.add(mFiringStrengths[rule], evaluateConsequent(rule, out, input));
                     }
                 }
 
-                output[out] = weightedSum / mTotalFiringStrength;
+                output[out] = weightedSum.dividedBy(total);
             }
         }
 
@@ -653,19 +678,23 @@ namespace tinymind {
          */
         ValueType getNormalizedFiringStrength(const size_t rule) const
         {
-            const ValueType zeroValue = anfis_detail::zero<ValueType>();
-
-            if (mTotalFiringStrength == zeroValue)
+            if (mTotalFiringStrength.isZero())
             {
-                return zeroValue;
+                return anfis_detail::zero<ValueType>();
             }
 
-            return mFiringStrengths[rule] / mTotalFiringStrength;
+            return TotalType(mFiringStrengths[rule]).dividedBy(mTotalFiringStrength);
         }
 
+        /**
+         * Sum of the firing strengths from the last forward(). In fixed point
+         * it is limited to the format's largest value, which many rules firing
+         * at once can pass (128 rules at a strength of 1 in Q8.8); the outputs
+         * are divided by the exact sum.
+         */
         ValueType getTotalFiringStrength() const
         {
-            return mTotalFiringStrength;
+            return mTotalFiringStrength.value();
         }
 
         /**
@@ -697,12 +726,17 @@ namespace tinymind {
         }
 
     private:
+        // In fixed point, sums over the rules are formed in a wider integer:
+        // two rules that both answer 100 already have a weighted sum of 200,
+        // which Q8.8 does not have, although the output is 100.
+        typedef detail::LimitedDot<ValueType, NumberOfRules> TotalType;
+
         ValueType const* const mPremiseParameters;
         uint8_t const* const mRuleTable;
         ValueType const* const mConsequentParameters;
         ValueType mMembershipGrades[NumberOfMembershipFunctions];
         ValueType mFiringStrengths[NumberOfRules];
-        ValueType mTotalFiringStrength;
+        TotalType mTotalFiringStrength;
 
         void computeMembershipGrades(ValueType const* const input)
         {
@@ -760,14 +794,14 @@ namespace tinymind {
                 return mConsequentParameters[base];
             }
 
-            ValueType result = mConsequentParameters[base + NumberOfInputs]; // constant term
+            detail::LimitedDot<ValueType, NumberOfInputs> result(mConsequentParameters[base + NumberOfInputs]); // constant term
 
             for (size_t i = 0; i < NumberOfInputs; ++i)
             {
-                result += (mConsequentParameters[base + i] * input[i]);
+                result.add(mConsequentParameters[base + i], input[i]);
             }
 
-            return result;
+            return result.value();
         }
 
         static_assert(NumberOfInputs > 0, "ANFIS requires at least one input.");

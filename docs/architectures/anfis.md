@@ -118,17 +118,29 @@ The Gaussian rides the integer exp lookup table (the same one
 matching `TINYMIND_USE_EXP_<F>_<Fr>` build macro. Float and double
 specializations sit behind `FLOAT && STD`.
 
-Overflow in a narrow Q format is headed off **structurally** rather than by
-saturation: the bell is 0 once `t^b >= 64`, a cut it makes before forming each
-square and product, and the Gaussian tests `|x - c| >= 4*sigma` *before* the
-multiply — which is why `sigma` is carried alongside its own reciprocal. Both
-types apply the identical 4-sigma cut, so a model behaves the same in float
-and in fixed point.
+In a narrow Q format nothing wraps, whatever the inputs and parameters. The
+bell is 0 once `t^b >= 64`, a cut it makes before forming each square and
+product. The Gaussian tests `|x - c| >= 4*sigma` before it multiplies and
+forms the distance, `4*sigma`, and the square in an integer twice as wide as
+the format. Both types apply the identical 4-sigma cut, so a model behaves the
+same in float and in fixed point.
+
+`sigma` is carried alongside its own reciprocal so that the Gaussian needs no
+division. Where the reciprocal is no use, it divides by `sigma` instead: for a
+`sigma` of more than a quarter of the format's largest value (32 and up in
+Q8.8, where 1/40 is only 6/256), and for one so small that the reciprocal does
+not fit the format (0.125 in Q4.12).
 
 The inputs and parameters can lie anywhere in the format, even further apart
 than it can express: 100 and -100 in Q8.8, whose largest value is just under
-128. The Gaussian is then 0, and the other three work on quarters of the
+128. The triangle, the trapezoid and the bell then work on quarters of the
 values.
+
+The sums over the rules are formed in a wider integer too. Two rules that
+both answer 100 have a weighted sum of up to 200, which Q8.8 does not have,
+although the output is 100. A first-order answer that does not fit the format
+is limited to it, and so is the value `getTotalFiringStrength()` returns; the
+outputs are divided by the exact total.
 
 ## Reading the rules back
 
