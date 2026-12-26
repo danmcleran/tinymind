@@ -13,7 +13,7 @@ PATH=$PWD/../arm_dsp_dot/tools:$PWD/../arm_dsp_dot/.venv/bin:$PATH make -j16
 ```
 
 Bitwuzla setup is described in [`../arm_dsp_dot/README.md`](../arm_dsp_dot/README.md).
-The 349 proofs take about 11 CPU-hours of solver time (50 minutes at `-j16`
+The 389 proofs take about 11 CPU-hours of solver time (50 minutes at `-j16`
 on a 16-core desktop; the int32-storage jobs are the slowest, up to 20
 minutes each; the 32 `addin` jobs add about 22 CPU-minutes). Each must print `PROVED`, then every planted defect must print
 `CAUGHT`. That cost is why it is opt-in rather than a CI gate.
@@ -22,12 +22,13 @@ minutes each; the 32 `addin` jobs add about 22 CPU-minutes). Each must print `PR
 
 The harness includes the real header. Every accumulator, multiplier, zero
 point, `qmin` and `qmax` is unconstrained (any value of its type); the shift
-takes each value of the contract, -31 to 31, in its own job.
+takes each value from -31 to 31, which `quantizeMultiplier` returns, and four
+past each end (up to -1000 and 1000), in its own job.
 
 | Job | Statement |
 |---|---|
-| `apply_<type>_<shift>` | `Requantizer<int32_t, T>::apply` has no signed overflow and no undefined shift, and returns the reference result, for `T` = `int8_t`, `uint8_t`, `int16_t`, `int32_t` (252 jobs) |
-| `mbqm_<shift>` | `multiplyByQuantizedMultiplier`, which QAdd, QGRU, QSSM, QCfC and others call directly, likewise against the reference before the zero point (63 jobs) |
+| `apply_<type>_<shift>` | `Requantizer<int32_t, T>::apply` has no signed overflow and no undefined shift, and returns the reference result, for `T` = `int8_t`, `uint8_t`, `int16_t`, `int32_t` (284 jobs). For shifts from -32 to 31 the same holds of the private `applyInRange`, which the weight layers call after testing the shift |
+| `mbqm_<shift>` | `multiplyByQuantizedMultiplier`, which QAdd, QGRU, QSSM, QCfC and others call directly, likewise against the reference before the zero point (71 jobs) |
 | `addin_<shift>` | `QAdd`'s `detail::FastAddInput::apply` has no signed overflow and no undefined shift, and equals the reference rescaling of `(q - zp) << left_shift` (the saturating left shift cannot trigger inside the bound), for every `q` and zero point with `abs(q - zp) << (left_shift + 1) <= 2^30`, every `left_shift` 0..29 and every multiplier >= 0 (32 jobs, shifts 0..31). The reference writes the product `x * m` as `(2x * m) / 2`, exact for an even operand, so that it shares the library's multiply |
 | `kernels` | The two 64-bit multiplies cannot overflow for any int32 operands, and `saturatingRoundingDoublingHighMul` equals gemmlowp's definition |
 | `lshift` | The reference's left shift, written in the library's shape (see below), equals `acc * 2^left` computed in uint64 and saturated to int32, for every accumulator and every left shift 0..40 |
@@ -68,8 +69,8 @@ Both are fixed in the same change, with regression tests in
   returned a shift of 32 or more for it, and `apply` then shifted a 32-bit
   value by that much. Such a ratio rounds every int32 accumulator to 0, so
   `quantizeMultiplier` now returns multiplier 0, and clamps the left-shift
-  side at -31 (beyond which everything saturates anyway). The shift contract,
-  -31 to 31, is now documented on `Requantizer`.
+  side at -31 (beyond which everything saturates anyway). `apply` itself now
+  takes any shift.
 - **32-bit storage overflowed on the one-rounding path.** The saturating path
   clamped to the exact `[qmin - zp, qmax - zp]` window before adding a 32-bit
   zero point, but the one-rounding path added it in int32 unclamped. 32-bit

@@ -17,9 +17,10 @@ OUT    := output
 CHECKS := --signed-overflow-check --undefined-shift-check
 DEPS   := harness.cpp select_props.sh $(ROOT)/qaffine.hpp $(ROOT)/qadd.hpp $(ROOT)/include/tinymind_platform.hpp
 
-# Requantizer's contract is -31 <= shift <= 31. One job per shift value: with
-# the shift a constant the solver faces only the multiply.
-SHIFTS := $(shell seq -31 31)
+# Every shift quantizeMultiplier() returns, -31 .. 31, and some past each end.
+# One job per shift value: with the shift a constant the solver faces only the
+# multiply.
+SHIFTS := -1000 -40 -33 -32 $(shell seq -31 31) 32 33 40 1000
 APPLY_TYPES := int8_t uint8_t int16_t int32_t
 # QAdd's FastAddInput takes shifts 0..31.
 ADDIN_SHIFTS := $(shell seq 0 31)

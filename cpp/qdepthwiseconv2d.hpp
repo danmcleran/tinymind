@@ -291,8 +291,8 @@ namespace tinymind {
         void forward(const InputType* input, OutputType* output) const
         {
             const AccumulatorType* const layerBiases = biases;
-            if (detail::needsExactSum<detail::BiasRoom<InputType, WeightStorage_, AccumulatorType, WeightsPerChannel> >(
-                    layerBiases, Channels_))
+            if (detail::needsExactForward<detail::BiasRoom<InputType, WeightStorage_, AccumulatorType, WeightsPerChannel>, true>(
+                    layerBiases, requantizers, Channels_))
             {
                 typedef detail::WeightArray<WeightStorage_> Weights;
                 static const detail::SumShape shape = {H_, W_, Channels_, KH_, KW_, StrideH_, StrideW_, 1, 1, PadTop_, PadLeft_,
@@ -417,7 +417,7 @@ namespace tinymind {
                         {
                             for (std::size_t i = 0; i < count; ++i)
                             {
-                                out[(first + i) * Step] = rq.apply(Window::finish(bias, sums[i]));
+                                out[(first + i) * Step] = detail::RequantizerInRange::apply(rq, Window::finish(bias, sums[i]));
                             }
                         }
                     }
@@ -532,7 +532,7 @@ namespace tinymind {
                             acc = borderWindow(input, c, oh, ow, taps, acc, inputZeroPoint);
                         }
                         const AccumulatorType sum = Window::finish(bias, acc);
-                        rowOut[ow * Channels_] = useFast ? fast.apply(sum) : rq.apply(sum);
+                        rowOut[ow * Channels_] = useFast ? fast.apply(sum) : detail::RequantizerInRange::apply(rq, sum);
                     }
                 }
             }
@@ -650,7 +650,7 @@ namespace tinymind {
                             }
                         }
                         const AccumulatorType sum = Window::finish(bias, acc);
-                        rowOut[ow * Channels_] = useFast ? fast.apply(sum) : rq.apply(sum);
+                        rowOut[ow * Channels_] = useFast ? fast.apply(sum) : detail::RequantizerInRange::apply(rq, sum);
                     }
                 }
             }
@@ -755,7 +755,7 @@ namespace tinymind {
                                 }
                             }
 
-                            output[(oh * OutputWidth + ow) * Channels_ + c] = rq.apply(Window::finish(bias, acc));
+                            output[(oh * OutputWidth + ow) * Channels_ + c] = detail::RequantizerInRange::apply(rq, Window::finish(bias, acc));
                         }
                     }
                 }
@@ -826,7 +826,7 @@ namespace tinymind {
 #endif
                 for (std::size_t k = 0; k < 4; ++k)
                 {
-                    output[c + k] = rqs[c + k].apply(acc[k]);
+                    output[c + k] = detail::RequantizerInRange::apply(rqs[c + k], acc[k]);
                 }
             }
             return Blocked;
@@ -887,7 +887,7 @@ namespace tinymind {
                                (static_cast<WindowType>(input[(kh * W_ + kw) * Channels_ + c]) - zp);
                     }
                 }
-                output[c] = rqs[c].apply(Window::finish(bias, acc));
+                output[c] = detail::RequantizerInRange::apply(rqs[c], Window::finish(bias, acc));
             }
         }
     };

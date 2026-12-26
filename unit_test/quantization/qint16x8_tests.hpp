@@ -229,7 +229,7 @@ BOOST_AUTO_TEST_CASE(qint16x8_requantizer_matches_tflite)
         const int64_t acc = (i % 2 == 0) ? narrow(rng) : (wide(rng) >> (rq.shift < 16 ? 16 - rq.shift : 0));
         BOOST_TEST(rq.apply(acc) == qint16x8_test::tfliteRequantize16(acc, rq), "acc " << acc << " m "
                    << rq.multiplier << " s " << rq.shift);
-        BOOST_TEST(rq.applyOneRounding(acc) == rq.apply(acc));
+        BOOST_TEST(tinymind::detail::RequantizerInRange::applyOneRounding(rq, acc) == rq.apply(acc));
     }
 
     // Hand-worked values. m = 2^30 (0.5) reduces to 2^14: (1001 * 2^14 + 2^14) >> 15 rounds 500.5 up.

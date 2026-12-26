@@ -104,8 +104,8 @@ namespace tinymind {
             const InputType zp = input_zero_point;
             const Requantizer<AccumulatorType, OutputType>* const rqs = requantizers;
 
-            if (detail::needsExactSum<detail::BiasRoom<InputType, WeightType, AccumulatorType, WeightsPerFilter> >(
-                    layerBiases, NumFilters_))
+            if (detail::needsExactForward<detail::BiasRoom<InputType, WeightType, AccumulatorType, WeightsPerFilter>, true>(
+                    layerBiases, rqs, NumFilters_))
             {
                 typedef detail::WeightArray<WeightType> Weights;
                 static const detail::SumShape shape = {H_, W_, InChannels_, KH_, KW_, StrideH_, StrideW_, 1, 1, PadTop_, PadLeft_,
@@ -146,7 +146,7 @@ namespace tinymind {
                                     layerWeights + ((f * KH_ + ky) * KW_ + kx) * InChannels_, InChannels_, zp);
                             }
                         }
-                        out[f] = rqs[f].apply(detail::SumLimit<AccumulatorType>::of(acc));
+                        out[f] = detail::RequantizerInRange::apply(rqs[f], detail::SumLimit<AccumulatorType>::of(acc));
                     }
                 }
             }

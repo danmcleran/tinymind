@@ -36,9 +36,10 @@
  * 65,793 products of the largest magnitude, and fewer once the bias takes
  * its share. The number of products is known at compile time and the biases
  * are not: they can come from a weight blob or from on-device training. So
- * every forward() calls needsExactSum() first. It is false for any bias that
- * leaves room for the layer's largest possible sum of products, and the
- * layer's own kernel then runs, whose sum cannot overflow. Otherwise
+ * every forward() calls needsExactForward() first. It is false when every bias
+ * leaves room for the layer's largest possible sum of products and every
+ * requantizer's shift is one that its fast form handles. The layer's own
+ * kernel then runs, whose sums and shifts cannot overflow. Otherwise
  * exactForward() computes the layer with a 64-bit sum, slowly, and limits
  * each sum to the accumulator. A layer with more products than its
  * accumulator holds always takes that path.
@@ -163,12 +164,67 @@ namespace tinymind {
             return bits <= limit;
         }
 
-        /** Whether a layer has to take exactForward(): see the top of this file. */
-        template<typename Room, typename Accum>
-        inline bool needsExactSum(const Accum* biases, std::size_t count)
+        /**
+         * Whether every shift lies in [-32, 31], where RequantizerInRange is
+         * defined: a shift plus 32 has a bit above the sixth exactly when it
+         * does not.
+         */
+        template<typename Accum, typename Output>
+        TINYMIND_NOINLINE bool shiftsFit(const Requantizer<Accum, Output>* requantizers, std::size_t count)
+        {
+            uint32_t shifts = 0;
+            for (std::size_t i = 0; i < count; ++i)
+            {
+                shifts |= static_cast<uint32_t>(requantizers[i].shift) + 32u;
+            }
+            return shifts <= 63u;
+        }
+
+        /** biasesFit() and shiftsFit() in one loop. */
+        template<typename Accum, typename Output>
+        TINYMIND_NOINLINE bool biasesAndShiftsFit(const Accum* biases, const Requantizer<Accum, Output>* requantizers,
+                                                  std::size_t count, Accum limit)
+        {
+            Accum bits = 0;
+            uint32_t shifts = 0;
+            for (std::size_t i = 0; i < count; ++i)
+            {
+                const Accum b = biases[i];
+                bits |= (b < 0) ? static_cast<Accum>(~b) : b;
+                shifts |= static_cast<uint32_t>(requantizers[i].shift) + 32u;
+            }
+            return (bits <= limit) && (shifts <= 63u);
+        }
+
+        /**
+         * Whether a layer has to take exactForward(): see the top of this
+         * file. PerFilter says whether it has a requantizer for each of its
+         * count filters or one for all.
+         */
+        template<typename Room, bool PerFilter, typename Accum, typename Output>
+        inline bool needsExactForward(const Accum* biases, const Requantizer<Accum, Output>* requantizers,
+                                      std::size_t count)
+        {
+            if (Room::none)
+            {
+                return true;
+            }
+            if (!Room::all && (biases != nullptr))
+            {
+                return PerFilter ? !biasesAndShiftsFit<Accum, Output>(biases, requantizers, count, +Room::limit)
+                                 : (((static_cast<uint32_t>(requantizers->shift) + 32u) > 63u) ||
+                                    !biasesFit<Accum>(biases, count, +Room::limit));
+            }
+            return PerFilter ? !shiftsFit<Accum, Output>(requantizers, count)
+                             : ((static_cast<uint32_t>(requantizers->shift) + 32u) > 63u);
+        }
+
+        // The 64-bit requantizer limits its shift itself.
+        template<typename Room, bool PerFilter, typename Output>
+        inline bool needsExactForward(const int64_t* biases, const Requantizer<int64_t, Output>*, std::size_t count)
         {
             return Room::none ||
-                   (!Room::all && (biases != nullptr) && !biasesFit<Accum>(biases, count, +Room::limit));
+                   (!Room::all && (biases != nullptr) && !biasesFit<int64_t>(biases, count, +Room::limit));
         }
 
         /** sum + bias, limited to Accum. |sum| < 2^62. */

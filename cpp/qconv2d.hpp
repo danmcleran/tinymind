@@ -325,7 +325,7 @@ namespace tinymind {
                     const SumType acc = bias +
                         simd::dotProductWithZeroPoint<InputType, WeightType, SumType>(
                             patches + t * Slot_, w, WindowLength_, zeroPoint);
-                    out[t * NumFilters_] = rq.apply(SumLimit<AccumType>::of(acc));
+                    out[t * NumFilters_] = detail::RequantizerInRange::apply(rq, SumLimit<AccumType>::of(acc));
                 }
             }
         }
@@ -502,7 +502,7 @@ namespace tinymind {
 #endif
                     for (std::size_t p = 0; p < 4; ++p)
                     {
-                        out[(ow + p) * NumFilters_] = rq.apply(acc[p]);
+                        out[(ow + p) * NumFilters_] = detail::RequantizerInRange::apply(rq, acc[p]);
                     }
                 }
                 for (std::size_t ow = Blocked; ow < OutputWidth; ++ow)
@@ -516,7 +516,7 @@ namespace tinymind {
                             acc += static_cast<AccumType>(w[kh * KW_ + kw]) * static_cast<AccumType>(r[kw]);
                         }
                     }
-                    out[ow * NumFilters_] = rq.apply(acc);
+                    out[ow * NumFilters_] = detail::RequantizerInRange::apply(rq, acc);
                 }
             }
         }
@@ -905,20 +905,20 @@ namespace tinymind {
                     SumType acc[4] = {bias0, bias1, bias0, bias1};
                     Kernel::apply(rows, ow * pixelStep, w0, zeroPoint, acc);
                     OutputType* const o = rowOut + ow * NumFilters_;
-                    o[0] = rq0.apply(SumLimit<AccumType>::of(acc[0]));
-                    o[1] = rq1.apply(SumLimit<AccumType>::of(acc[1]));
-                    o[NumFilters_] = rq0.apply(SumLimit<AccumType>::of(acc[2]));
-                    o[NumFilters_ + 1] = rq1.apply(SumLimit<AccumType>::of(acc[3]));
+                    o[0] = detail::RequantizerInRange::apply(rq0, SumLimit<AccumType>::of(acc[0]));
+                    o[1] = detail::RequantizerInRange::apply(rq1, SumLimit<AccumType>::of(acc[1]));
+                    o[NumFilters_] = detail::RequantizerInRange::apply(rq0, SumLimit<AccumType>::of(acc[2]));
+                    o[NumFilters_ + 1] = detail::RequantizerInRange::apply(rq1, SumLimit<AccumType>::of(acc[3]));
                 }
             }
             if (pairedWidth < OutputWidth)
             {
                 const std::size_t ow = pairedWidth;
                 OutputType* const o = rowOut + ow * NumFilters_;
-                o[0] = rq0.apply(SumLimit<AccumType>::of(
+                o[0] = detail::RequantizerInRange::apply(rq0, SumLimit<AccumType>::of(
                     bias0 + convRowsDot<InputType, WeightType, SumType, InChannels_, KH_, KW_>(
                                  rows, ow * pixelStep, w0, zeroPoint)));
-                o[1] = rq1.apply(SumLimit<AccumType>::of(
+                o[1] = detail::RequantizerInRange::apply(rq1, SumLimit<AccumType>::of(
                     bias1 + convRowsDot<InputType, WeightType, SumType, InChannels_, KH_, KW_>(
                                  rows, ow * pixelStep, w0 + windowLength, zeroPoint)));
             }
@@ -975,7 +975,7 @@ namespace tinymind {
                     const Requantizer<AccumType, OutputType> rq = rqs[PerChannel ? f : 0];
                     for (std::size_t ow = 0; ow < OutputWidth; ++ow)
                     {
-                        rowOut[ow * NumFilters_ + f] = rq.apply(SumLimit<AccumType>::of(bias +
+                        rowOut[ow * NumFilters_ + f] = detail::RequantizerInRange::apply(rq, SumLimit<AccumType>::of(bias +
                             convRowsDot<InputType, WeightType, SumType, InChannels_, KH_, KW_>(
                                 rows, ow * pixelStep, weights + f * windowLength, zeroPoint)));
                     }
@@ -1053,8 +1053,8 @@ namespace tinymind {
             const InputType inputZeroPoint = input_zero_point;
             const Requantizer<AccumulatorType, OutputType> rq = requantizer;
 
-            if (detail::needsExactSum<detail::BiasRoom<InputType, WeightType, AccumulatorType, WeightsPerFilter> >(
-                    layerBiases, NumFilters_))
+            if (detail::needsExactForward<detail::BiasRoom<InputType, WeightType, AccumulatorType, WeightsPerFilter>, false>(
+                    layerBiases, &requantizer, NumFilters_))
             {
                 typedef detail::WeightArray<WeightType> Weights;
                 static const detail::SumShape shape = {H_, W_, InChannels_, KH_, KW_, StrideH_, StrideW_, 1, 1, PadTop_, PadLeft_,
@@ -1168,8 +1168,8 @@ namespace tinymind {
             const InputType inputZeroPoint = input_zero_point;
             const Requantizer<AccumulatorType, OutputType>* const rqs = requantizers;
 
-            if (detail::needsExactSum<detail::BiasRoom<InputType, WeightType, AccumulatorType, WeightsPerFilter> >(
-                    layerBiases, NumFilters_))
+            if (detail::needsExactForward<detail::BiasRoom<InputType, WeightType, AccumulatorType, WeightsPerFilter>, true>(
+                    layerBiases, rqs, NumFilters_))
             {
                 typedef detail::WeightArray<WeightType> Weights;
                 static const detail::SumShape shape = {H_, W_, InChannels_, KH_, KW_, StrideH_, StrideW_, 1, 1, PadTop_, PadLeft_,
