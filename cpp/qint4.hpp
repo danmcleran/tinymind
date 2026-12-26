@@ -200,8 +200,8 @@ namespace tinymind {
                     const uint8_t* const w0 = packed + (o * NumInputs) / 2;
                     simd::int4Dot1x2WithZeroPoint(input, w0, w0 + NumInputs / 2, NumInputs,
                                                   static_cast<int8_t>(zp), acc);
-                    output[o] = rqs[o].apply(acc[0]);
-                    output[o + 1] = rqs[o + 1].apply(acc[1]);
+                    output[o] = detail::RequantizerInRange::apply(rqs[o], acc[0]);
+                    output[o + 1] = detail::RequantizerInRange::apply(rqs[o + 1], acc[1]);
                 }
                 return pairs;
             }
@@ -225,7 +225,7 @@ namespace tinymind {
             {
                 SumType acc = (biases != nullptr) ? biases[o] : static_cast<SumType>(0);
                 acc += dotInt4<InputType, SumType>(input, packed, o * NumInputs, NumInputs, zp);
-                output[o] = rqs[o].apply(detail::SumLimit<AccumType>::of(acc));
+                output[o] = detail::RequantizerInRange::apply(rqs[o], detail::SumLimit<AccumType>::of(acc));
             }
         }
 
@@ -305,8 +305,8 @@ namespace tinymind {
             const AccumulatorType* const layerBiases = biases;
             const int32_t zp = static_cast<int32_t>(input_zero_point);
             const Requantizer<AccumulatorType, OutputType>* const rqs = requantizers;
-            if (detail::needsExactSum<detail::BiasRoom<InputType, Int4Weights, AccumulatorType, NumInputs_> >(
-                    layerBiases, NumOutputs_))
+            if (detail::needsExactForward<detail::BiasRoom<InputType, Int4Weights, AccumulatorType, NumInputs_>, true>(
+                    layerBiases, rqs, NumOutputs_))
             {
                 typedef detail::WeightArray<Int4Weights> Weights;
                 static const detail::SumShape shape = {1, 1, NumInputs_, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, NumOutputs_, 1, true, false,
@@ -471,8 +471,8 @@ namespace tinymind {
             const int32_t zp = static_cast<int32_t>(inputZeroPoint);
             const Requantizer<AccumulatorType, OutputType>* const rqs = requantizers;
 
-            if (detail::needsExactSum<detail::BiasRoom<InputType, Int4Weights, AccumulatorType, WeightsPerFilter> >(
-                    layerBiases, NumFilters_))
+            if (detail::needsExactForward<detail::BiasRoom<InputType, Int4Weights, AccumulatorType, WeightsPerFilter>, true>(
+                    layerBiases, rqs, NumFilters_))
             {
                 typedef detail::WeightArray<Int4Weights> Weights;
                 static const detail::SumShape shape = {H_, W_, InChannels_, KH_, KW_, StrideH_, StrideW_, 1, 1, PadTop_, PadLeft_,
@@ -521,7 +521,7 @@ namespace tinymind {
                             acc += qint4_detail::dotInt4<InputType, SumType>(
                                 rows[kh] + offset, packed, f * WeightsPerFilter + kh * RowLength, RowLength, zp);
                         }
-                        out[f] = rqs[f].apply(detail::SumLimit<AccumulatorType>::of(acc));
+                        out[f] = detail::RequantizerInRange::apply(rqs[f], detail::SumLimit<AccumulatorType>::of(acc));
                     }
                 }
             }

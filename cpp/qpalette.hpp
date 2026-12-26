@@ -491,8 +491,8 @@ namespace tinymind {
             const InputType zp = input_zero_point;
             const Requantizer<AccumulatorType, OutputType>* const rqs = requantizers;
 
-            if (detail::needsExactSum<detail::BiasRoom<InputType, WeightStorage, AccumulatorType, NumInputs_> >(
-                    layerBiases, NumOutputs_))
+            if (detail::needsExactForward<detail::BiasRoom<InputType, WeightStorage, AccumulatorType, NumInputs_>, true>(
+                    layerBiases, rqs, NumOutputs_))
             {
                 typedef detail::WeightArray<WeightStorage> Weights;
                 static const detail::SumShape shape = {1, 1, NumInputs_, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, NumOutputs_, 1, true, false,
@@ -512,7 +512,7 @@ namespace tinymind {
                     decodePalette<WeightStorage>(packed, o * NumInputs_ + i, n, piece);
                     acc += simd::dotProductWithZeroPoint<InputType, int8_t, SumType>(input + i, piece, n, zp);
                 }
-                output[o] = rqs[o].apply(detail::SumLimit<AccumulatorType>::of(acc));
+                output[o] = detail::RequantizerInRange::apply(rqs[o], detail::SumLimit<AccumulatorType>::of(acc));
             }
         }
     };
@@ -633,8 +633,8 @@ namespace tinymind {
             const InputType inputZeroPoint = input_zero_point;
             const Requantizer<AccumulatorType, OutputType>* const rqs = requantizers;
 
-            if (detail::needsExactSum<detail::BiasRoom<InputType, WeightStorage, AccumulatorType, WeightsPerFilter> >(
-                    layerBiases, NumFilters_))
+            if (detail::needsExactForward<detail::BiasRoom<InputType, WeightStorage, AccumulatorType, WeightsPerFilter>, true>(
+                    layerBiases, rqs, NumFilters_))
             {
                 typedef detail::WeightArray<WeightStorage> Weights;
                 static const detail::SumShape shape = {H_, W_, InChannels_, KH_, KW_, StrideH_, StrideW_, 1, 1, PadTop_, PadLeft_,
@@ -668,7 +668,7 @@ namespace tinymind {
                             acc += simd::dotProductWithZeroPoint<InputType, int8_t, SumType>(
                                 rows[kh] + offset, filter + kh * RowLength, RowLength, inputZeroPoint);
                         }
-                        output[(oh * OutputWidth + ow) * NumFilters_ + f] = rq.apply(detail::SumLimit<AccumulatorType>::of(acc));
+                        output[(oh * OutputWidth + ow) * NumFilters_ + f] = detail::RequantizerInRange::apply(rq, detail::SumLimit<AccumulatorType>::of(acc));
                     }
                 }
             }

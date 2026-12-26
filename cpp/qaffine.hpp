@@ -148,8 +148,7 @@ namespace tinymind {
 
     namespace detail
     {
-        // multiplyByQuantizedMultiplier() for a shift known to lie in
-        // [-31, 31], as every Requantizer's does.
+        // multiplyByQuantizedMultiplier() for a shift in [-32, 31].
         inline int32_t multiplyInRange(int32_t x, int32_t multiplier, int32_t shift)
         {
             const int32_t left_shift  = (shift < 0) ? -shift : 0;
@@ -248,14 +247,14 @@ namespace tinymind {
      * The qmin/qmax fields drive saturation to the destination domain
      * (e.g. -128/127 for symmetric int8, 0/255 for uint8).
      *
-     * The shift lies in [-31, 31]: the constructor sees to it,
-     * quantizeMultiplier always returns such a pair, and a weight blob with
-     * any other is refused. A larger right shift assigned to the field is
-     * undefined behaviour in the shifts below; apply() does not check it,
-     * which would cost the dense layers up to 8%. Every multiplier, zero
-     * point and clamp bound is allowed. unit_test/formal/requantizer proves apply()
-     * free of undefined behaviour and equal to gemmlowp's two-step
-     * definition, computed exactly, over that whole domain.
+     * apply() is defined for every value of every field. quantizeMultiplier()
+     * returns a shift in [-31, 31]; past 31 to the right every accumulator
+     * scales to 0, and past 31 to the left it saturates as it does at 31.
+     * The weight layers test the shift once per forward() and then use the
+     * private form without the test (detail::RequantizerInRange), which only
+     * they can reach. unit_test/formal/requantizer proves apply() free of
+     * undefined behaviour and equal to gemmlowp's two-step definition,
+     * computed exactly, for every shift in [-31, 31].
      */
 /*
  * Dense kernels (QDense, and QPointwiseConv2D / QPointwiseConv2DPerChannel on
@@ -287,6 +286,11 @@ namespace tinymind {
 #endif
 #endif
 
+    namespace detail
+    {
+        struct RequantizerInRange;
+    }
+
     template<typename SrcAccum_, typename DstStorage_>
     struct Requantizer
     {
@@ -299,48 +303,44 @@ namespace tinymind {
         DstStorageType qmin;
         DstStorageType qmax;
 
-        // Uninitialized, or all zero from {}.
-        Requantizer() = default;
-
-        /**
-         * Puts the shift in [-31, 31], where apply() is defined, without
-         * changing a result: past 31 to the right every accumulator scales
-         * to 0, as with multiplier 0, and past 31 to the left it saturates
-         * as it does at 31.
-         */
-        constexpr Requantizer(const int32_t multiplier_, const int32_t shift_, const DstStorageType zeroPoint_,
-                              const DstStorageType qmin_, const DstStorageType qmax_)
-            : multiplier((shift_ > 31) ? 0 : multiplier_), shift((shift_ > 31) ? 0 : ((shift_ < -31) ? -31 : shift_)),
-              zero_point(zeroPoint_), qmin(qmin_), qmax(qmax_)
-        {
-        }
-
         /**
          * True when apply() takes the one-rounding path: multiplier >= 0 and
-         * shift >= 2 (a scale ratio below 0.25), in one sign test.
+         * 2 <= shift <= 31 (a scale ratio below 0.25).
          */
         bool oneRounding() const
         {
-            return (multiplier | (shift - 2)) >= 0;
+            return (shift <= 31) && ((multiplier | ((shift >> 1) - 1)) >= 0);
         }
 
-        /**
-         * apply() for a requantizer with oneRounding() true: the same result,
-         * without the saturating path's code. See
-         * TINYMIND_SPLIT_REQUANTIZER_FORMS for the kernels that use it.
-         */
+        DstStorageType apply(SrcAccumType acc) const
+        {
+            if (oneRounding())
+            {
+                return applyOneRounding(acc);
+            }
+            return addZeroPointAndClamp(
+                limitToRail(multiplyByQuantizedMultiplier(static_cast<int32_t>(acc), multiplier, shift)));
+        }
+
+    private:
+        friend struct detail::RequantizerInRange;
+
+        // apply() for a requantizer with oneRounding() true: the same result,
+        // without the saturating path's code. See
+        // TINYMIND_SPLIT_REQUANTIZER_FORMS for the kernels that use it.
         DstStorageType applyOneRounding(SrcAccumType acc) const
         {
             return addZeroPointAndClamp(
                 roundingHighMulDivideByPOT(static_cast<int32_t>(acc), multiplier, shift));
         }
 
-        DstStorageType apply(SrcAccumType acc) const
+        // apply() for a shift in [-32, 31].
+        DstStorageType applyInRange(SrcAccumType acc) const
         {
             int32_t scaled;
             // multiplier >= 0 and shift >= 2 in one sign test, so the
             // optimizer can hoist a single loop-invariant branch.
-            if (oneRounding())
+            if ((multiplier | (shift - 2)) >= 0)
             {
                 // The common case (scale ratio below 0.25): one rounding
                 // that matches the two-step form below bit for bit.
@@ -352,30 +352,29 @@ namespace tinymind {
                 // overflows (UB) for a large accumulator under a scale ratio
                 // above 1, where the result can only saturate anyway. In
                 // contract the two forms agree bit for bit.
-                scaled = detail::multiplyInRange(static_cast<int32_t>(acc), multiplier, shift);
-
-                // This path can return values near the int32 rails, where
-                // adding the zero point below would overflow, so clamp first.
-                // Storage narrower than int32 has |zero_point|, |qmin| and
-                // |qmax| below 2^16, so clamping to +-2^30 keeps the sum in
-                // int32 and still lands outside [qmin, qmax] whenever it
-                // bites: the final clamp gives the same result. Constant
-                // bounds matter on Cortex-M0+: bounds built from qmin, qmax
-                // and zero_point stay live across the caller's output loop
-                // and cost it registers (+12% on the L031 MLP bench) even
-                // when this branch never runs. 32-bit storage adds the zero
-                // point in int64 below instead.
-                if (sizeof(DstStorageType) < sizeof(int32_t))
-                {
-                    const int32_t rail = static_cast<int32_t>(1) << 30;
-                    scaled = (scaled > rail) ? rail : ((scaled < -rail) ? -rail : scaled);
-                }
+                scaled = limitToRail(detail::multiplyInRange(static_cast<int32_t>(acc), multiplier, shift));
             }
 
             return addZeroPointAndClamp(scaled);
         }
 
-    private:
+        // The saturating path can return values near the int32 rails, where
+        // adding the zero point would overflow, so clamp first. Storage
+        // narrower than int32 has |zero_point|, |qmin| and |qmax| below 2^16,
+        // so clamping to +-2^30 keeps the sum in int32 and still lands
+        // outside [qmin, qmax] whenever it bites: the final clamp gives the
+        // same result. Constant bounds matter on Cortex-M0+: bounds built
+        // from qmin, qmax and zero_point stay live across the caller's output
+        // loop and cost it registers (+12% on the L031 MLP bench) even when
+        // this branch never runs. 32-bit storage adds the zero point in int64
+        // instead.
+        int32_t limitToRail(int32_t scaled) const
+        {
+            const int32_t rail = static_cast<int32_t>(1) << 30;
+            return (sizeof(DstStorageType) >= sizeof(int32_t)) ? scaled
+                : ((scaled > rail) ? rail : ((scaled < -rail) ? -rail : scaled));
+        }
+
         DstStorageType addZeroPointAndClamp(int32_t scaled) const
         {
             if (sizeof(DstStorageType) >= sizeof(int32_t))
@@ -459,11 +458,6 @@ namespace tinymind {
             return true;
         }
 
-        DstStorageType applyOneRounding(SrcAccumType acc) const
-        {
-            return apply(acc);
-        }
-
         DstStorageType apply(SrcAccumType acc) const
         {
             const int64_t accLimit = static_cast<int64_t>(1) << 47;
@@ -531,6 +525,42 @@ namespace tinymind {
     };
 
     namespace detail {
+
+        /**
+         * The calls of a requantizer in kernels that have tested its shift
+         * beforehand (needsExactForward() in qexactsum.hpp). Testing it for
+         * every output instead cost a small dense model up to 8%
+         * (NUCLEO-F411RE and NUCLEO-L031K6).
+         */
+        struct RequantizerInRange
+        {
+            // For a shift in [-32, 31].
+            template<typename SrcAccum_, typename DstStorage_>
+            static DstStorage_ apply(const Requantizer<SrcAccum_, DstStorage_>& rq, SrcAccum_ acc)
+            {
+                return rq.applyInRange(acc);
+            }
+
+            // For oneRounding() true.
+            template<typename SrcAccum_, typename DstStorage_>
+            static DstStorage_ applyOneRounding(const Requantizer<SrcAccum_, DstStorage_>& rq, SrcAccum_ acc)
+            {
+                return rq.applyOneRounding(acc);
+            }
+
+            // The 64-bit form limits its shift itself, and has one path.
+            template<typename DstStorage_>
+            static DstStorage_ apply(const Requantizer<int64_t, DstStorage_>& rq, int64_t acc)
+            {
+                return rq.apply(acc);
+            }
+
+            template<typename DstStorage_>
+            static DstStorage_ applyOneRounding(const Requantizer<int64_t, DstStorage_>& rq, int64_t acc)
+            {
+                return rq.apply(acc);
+            }
+        };
 
         /**
          * Full representable range of a requantizer's destination storage.

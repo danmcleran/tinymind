@@ -15,22 +15,19 @@ ROOT   := ../../../cpp
 OUT    := output
 
 CHECKS := --signed-overflow-check --undefined-shift-check
-# The headers as CBMC 5.95 can parse them: see $(PARSED)/.copied.
-PARSED := $(OUT)/cpp
-DEPS   := harness.cpp select_props.sh $(PARSED)/.copied
+DEPS   := harness.cpp select_props.sh $(ROOT)/qaffine.hpp $(ROOT)/qadd.hpp $(ROOT)/include/tinymind_platform.hpp
 
-# Requantizer's shift lies in -31 .. 31 (its constructor sees to it). One job
-# per shift value: with the shift a constant the solver faces only the multiply.
-SHIFTS := $(shell seq -31 31)
+# Every shift quantizeMultiplier() returns, -31 .. 31, and some past each end.
+# One job per shift value: with the shift a constant the solver faces only the
+# multiply.
+SHIFTS := -1000 -40 -33 -32 $(shell seq -31 31) 32 33 40 1000
 APPLY_TYPES := int8_t uint8_t int16_t int32_t
-# multiplyByQuantizedMultiplier takes any shift: some past each end as well.
-MBQM_SHIFTS := -1000 -40 -32 $(SHIFTS) 32 33 40
 # QAdd's FastAddInput takes shifts 0..31.
 ADDIN_SHIFTS := $(shell seq 0 31)
 
 PROOFS := kernels lshift \
           $(foreach t,$(APPLY_TYPES),$(foreach s,$(SHIFTS),apply_$(t)_$(s))) \
-          $(foreach s,$(MBQM_SHIFTS),mbqm_$(s)) \
+          $(foreach s,$(SHIFTS),mbqm_$(s)) \
           $(foreach s,$(ADDIN_SHIFTS),addin_$(s))
 
 # Planted defects, each run at one point where it must be reported:
@@ -79,9 +76,9 @@ cbmc_cmd = $(CBMC) harness.cpp --cpp11 -I $(1) -D TM_PROP_$(2) -D TM_DST=$(3) \
 # A missing function body is a silent unsoundness in CBMC: the call is skipped
 # and its outputs become unconstrained. Fail on it rather than trust the run.
 define run_proof
-	@props=$$(./select_props.sh $(call cbmc_cmd,$(PARSED),$(2),$(3),$(4))); \
+	@props=$$(./select_props.sh $(call cbmc_cmd,$(ROOT),$(2),$(3),$(4))); \
 	test -n "$$props" || { echo "FAIL   $(1) (no properties selected)"; exit 1; }; \
-	$(call cbmc_cmd,$(PARSED),$(2),$(3),$(4)) $$props $(SOLVER) > $(OUT)/$(1).log 2>&1; rc=$$?; \
+	$(call cbmc_cmd,$(ROOT),$(2),$(3),$(4)) $$props $(SOLVER) > $(OUT)/$(1).log 2>&1; rc=$$?; \
 	if grep -q "no body for function" $(OUT)/$(1).log; then \
 	    echo "FAIL   $(1) (missing function model, see $(OUT)/$(1).log)"; exit 1; fi; \
 	if [ $$rc -ne 0 ] || ! grep -q "^VERIFICATION SUCCESSFUL" $(OUT)/$(1).log; then \
@@ -89,20 +86,10 @@ define run_proof
 	echo "PROVED $(1)"; touch $(OUT)/$(1).proved
 endef
 
-# CBMC 5.95 parses neither a constexpr constructor nor a defaulted one, so the
-# proofs read a copy of the headers in which those two lines of Requantizer
-# are spelled as a C++03 class would. The copy may differ in nothing else.
-$(PARSED)/.copied: $(ROOT)/qaffine.hpp $(ROOT)/qadd.hpp $(ROOT)/include/tinymind_platform.hpp | $(OUT)
-	@rm -rf $(PARSED); mkdir -p $(PARSED); cp -r $(ROOT)/qaffine.hpp $(ROOT)/qadd.hpp $(ROOT)/include $(PARSED)/; \
-	sed -i -e 's/^        constexpr Requantizer(const /        Requantizer(const /' \
-	       -e 's/^        Requantizer() = default;$$/        Requantizer() {}/' $(PARSED)/qaffine.hpp; \
-	n=$$(diff $(ROOT)/qaffine.hpp $(PARSED)/qaffine.hpp | grep -c '^>'); \
-	if [ "$$n" != 2 ]; then echo "FAIL   the copy for CBMC changed $$n lines, not 2"; rm -rf $(PARSED); exit 1; fi; touch $@
-
 # The two once-only lemmas: every check, no property selection.
 $(OUT)/kernels.proved $(OUT)/lshift.proved: $(OUT)/%.proved: $(DEPS) | $(OUT)
 	@prop=$$(echo $* | tr a-z A-Z); \
-	$(CBMC) harness.cpp --cpp11 -I $(PARSED) -D TM_PROP_$$prop $(CHECKS) $(SOLVER) > $(OUT)/$*.log 2>&1; rc=$$?; \
+	$(CBMC) harness.cpp --cpp11 -I $(ROOT) -D TM_PROP_$$prop $(CHECKS) $(SOLVER) > $(OUT)/$*.log 2>&1; rc=$$?; \
 	if grep -q "no body for function" $(OUT)/$*.log; then \
 	    echo "FAIL   $* (missing function model)"; exit 1; fi; \
 	if [ $$rc -ne 0 ] || ! grep -q "^VERIFICATION SUCCESSFUL" $(OUT)/$*.log; then \
@@ -126,9 +113,9 @@ $(OUT)/addin_%.proved: $(DEPS) | $(OUT)
 # itself, never a catch and never a survivor.
 $(OUT)/mutant-%.killed: $(DEPS) | $(OUT)
 	@rm -rf $(OUT)/mutant-$*; mkdir -p $(OUT)/mutant-$*; \
-	cp -r $(PARSED)/qaffine.hpp $(PARSED)/qadd.hpp $(PARSED)/include $(OUT)/mutant-$*/; \
+	cp -r $(ROOT)/qaffine.hpp $(ROOT)/qadd.hpp $(ROOT)/include $(OUT)/mutant-$*/; \
 	sed -i '$(MUT_$*)' $(OUT)/mutant-$*/$(or $(MUT_$*_FILE),qaffine.hpp); \
-	if cmp -s $(PARSED)/$(or $(MUT_$*_FILE),qaffine.hpp) $(OUT)/mutant-$*/$(or $(MUT_$*_FILE),qaffine.hpp); then \
+	if cmp -s $(ROOT)/$(or $(MUT_$*_FILE),qaffine.hpp) $(OUT)/mutant-$*/$(or $(MUT_$*_FILE),qaffine.hpp); then \
 	    echo "FAIL   mutant $* (sed did not change the header)"; exit 1; fi; \
 	set -- $(MUT_$*_ARGS); \
 	props=$$(./select_props.sh $(CBMC) harness.cpp --cpp11 -I $(OUT)/mutant-$* -D TM_PROP_$$1 -D TM_DST=$$2 \

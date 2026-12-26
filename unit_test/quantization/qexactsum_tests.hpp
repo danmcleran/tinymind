@@ -111,7 +111,7 @@ namespace qexactsum_test
         std::mt19937 rng(static_cast<unsigned>(seed));
         std::uniform_int_distribution<int> any(-128, 127);
         const Rq rq = {1 << 30, 24, 0, -128, 127};
-        const std::vector<Rq> rqs(s.F, rq);
+        std::vector<Rq> rqs(s.F, rq);
         setRequantizers(requantizers, rqs);
         Seen seen = {0, 0};
         for (unsigned round = 0; round < 18; ++round)
@@ -133,6 +133,34 @@ namespace qexactsum_test
         }
         BOOST_TEST(seen.fit > 0u);
         BOOST_TEST(seen.limited > 0u);
+
+        // Shifts at and past the ends of [-32, 31], in every filter and, where
+        // each has its own, in the last one only. The biases fit or are absent.
+        const int32_t shifts[] = {31, 32, 33, 64, INT32_MAX, -31, -32, -33, -64, INT32_MIN};
+        const bool perFilter = std::is_pointer<Requantizers>::value;
+        const std::vector<int32_t> bias(s.F, 1000);
+        std::vector<int8_t> x(s.H * s.W * s.C);
+        for (std::size_t i = 0; i < x.size(); ++i)
+        {
+            x[i] = static_cast<int8_t>(any(rng));
+        }
+        layer.input_zero_point = 5;
+        for (const int32_t shift : shifts)
+        {
+            for (unsigned kind = 0; kind < (perFilter ? 4u : 2u); ++kind)
+            {
+                for (std::size_t f = 0; f < s.F; ++f)
+                {
+                    rqs[f].shift = ((kind < 2) || (f + 1 == s.F)) ? shift : 12;
+                }
+                setRequantizers(requantizers, rqs);
+                layer.biases = (kind % 2 == 0) ? bias.data() : nullptr;
+                std::vector<int8_t> got(OH * OW * s.F);
+                layer.forward(x.data(), got.data());
+                BOOST_TEST((got == naive(s, OH, OW, transposed, x, w, layer.biases, 5, rqs, seen)),
+                           "shift " << shift << ", kind " << kind);
+            }
+        }
     }
 
     template<typename Layer>
@@ -153,6 +181,17 @@ namespace qexactsum_test
         Layer layer;
         layer.weights = w.data();
         run(layer, layer.requantizer, s, OH, OW, false, w, seed);
+    }
+
+    // Whether three biases need the exact path, with ordinary requantizers;
+    // the same for one requantizer and for one per filter.
+    template<typename Room>
+    bool needsExact(const int32_t* biases)
+    {
+        const Rq rqs[3] = {{1 << 30, 24, 0, -128, 127}, {1 << 30, 0, 0, -128, 127}, {1 << 30, -5, 0, -128, 127}};
+        const bool each = tinymind::detail::needsExactForward<Room, true>(biases, rqs, 3);
+        BOOST_TEST((tinymind::detail::needsExactForward<Room, false>(biases, rqs, 3)) == each);
+        return each;
     }
 
     // The largest and smallest sums of n products, and the biases around the
@@ -190,6 +229,7 @@ namespace qexactsum_test
 
 BOOST_AUTO_TEST_CASE(qexactsum_bias_check)
 {
+    using qexactsum_test::needsExact;
     typedef tinymind::detail::BiasRoom<int8_t, int8_t, int32_t, 1> One;
     typedef tinymind::detail::BiasRoom<int8_t, int8_t, int32_t, 65793> Last;
     typedef tinymind::detail::BiasRoom<int8_t, int8_t, int32_t, 65794> Past;
@@ -203,18 +243,46 @@ BOOST_AUTO_TEST_CASE(qexactsum_bias_check)
     static_assert(!One::none && !Last::none && Past::none && Wide::all && !One::all && !Int4::none, "");
 
     int32_t biases[3] = {lastLimit, 0, -lastLimit - 1};
-    BOOST_TEST(!tinymind::detail::needsExactSum<Last>(biases, 3));
+    BOOST_TEST(!needsExact<Last>(biases));
     biases[1] = lastLimit + 1;
-    BOOST_TEST(tinymind::detail::needsExactSum<Last>(biases, 3));
-    BOOST_TEST(!tinymind::detail::needsExactSum<One>(biases, 3));
+    BOOST_TEST(needsExact<Last>(biases));
+    BOOST_TEST(!needsExact<One>(biases));
     biases[1] = -lastLimit - 2;
-    BOOST_TEST(tinymind::detail::needsExactSum<Last>(biases, 3));
+    BOOST_TEST(needsExact<Last>(biases));
     biases[1] = INT32_MIN;
-    BOOST_TEST(tinymind::detail::needsExactSum<One>(biases, 3));
+    BOOST_TEST(needsExact<One>(biases));
     const int32_t* none = nullptr;
-    BOOST_TEST(!tinymind::detail::needsExactSum<Last>(none, 3));
-    BOOST_TEST(tinymind::detail::needsExactSum<Past>(none, 3));
-    BOOST_TEST(!tinymind::detail::needsExactSum<Wide>(biases, 3));
+    BOOST_TEST(!needsExact<Last>(none));
+    BOOST_TEST(needsExact<Past>(none));
+    BOOST_TEST(!needsExact<Wide>(biases));
+
+    // A shift past [-32, 31] in any requantizer, whatever the biases.
+    typedef tinymind::Requantizer<int32_t, int8_t> Rq;
+    const int32_t inside[] = {-32, -31, 0, 31};
+    const int32_t outside[] = {-33, 32, 64, INT32_MIN, INT32_MAX};
+    biases[1] = 0;
+    for (std::size_t at = 0; at < 3; ++at)
+    {
+        Rq rqs[3] = {{1, 0, 0, -128, 127}, {1, -32, 0, -128, 127}, {1, 31, 0, -128, 127}};
+        for (const int32_t shift : inside)
+        {
+            rqs[at].shift = shift;
+            BOOST_TEST(!(tinymind::detail::needsExactForward<Last, true>(biases, rqs, 3)));
+            BOOST_TEST(!(tinymind::detail::needsExactForward<Last, true>(none, rqs, 3)));
+            BOOST_TEST(!(tinymind::detail::needsExactForward<Wide, true>(biases, rqs, 3)));
+            BOOST_TEST(!(tinymind::detail::needsExactForward<Last, false>(biases, rqs + at, 3)));
+            BOOST_TEST(!(tinymind::detail::needsExactForward<Last, false>(none, rqs + at, 3)));
+        }
+        for (const int32_t shift : outside)
+        {
+            rqs[at].shift = shift;
+            BOOST_TEST((tinymind::detail::needsExactForward<Last, true>(biases, rqs, 3)));
+            BOOST_TEST((tinymind::detail::needsExactForward<Last, true>(none, rqs, 3)));
+            BOOST_TEST((tinymind::detail::needsExactForward<Wide, true>(biases, rqs, 3)));
+            BOOST_TEST((tinymind::detail::needsExactForward<Last, false>(biases, rqs + at, 3)));
+            BOOST_TEST((tinymind::detail::needsExactForward<Last, false>(none, rqs + at, 3)));
+        }
+    }
 }
 
 BOOST_AUTO_TEST_CASE(qexactsum_dense)

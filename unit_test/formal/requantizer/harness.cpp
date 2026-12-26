@@ -1,6 +1,6 @@
 /*
- * CBMC proofs for the int8 requantizer (cpp/qaffine.hpp), over every input
- * its contract allows:
+ * CBMC proofs for the int8 requantizer (cpp/qaffine.hpp), over every
+ * accumulator, multiplier, zero point and clamp bound:
  *
  *   TM_PROP_APPLY  Requantizer<int32_t, TM_DST>::apply is free of undefined
  *                  behaviour, and equals an independent int64 reference:
@@ -9,6 +9,9 @@
  *                  zero point and the [qmin, qmax] clamp, all in int64. This
  *                  covers the one-rounding fast path and the +-2^30 rail of
  *                  the saturating path, which must both give that result.
+ *                  For a shift in [-32, 31] the same holds of the private
+ *                  applyInRange(), which the weight layers call after they
+ *                  have tested the shift.
  *   TM_PROP_MBQM   multiplyByQuantizedMultiplier (used directly by QAdd,
  *                  QGRU, QSSM, QCfC and others) is free of undefined
  *                  behaviour and equals the reference before the zero point.
@@ -28,8 +31,8 @@
  *
  * Every accumulator, multiplier, zero point and clamp bound is
  * unconstrained. The shift is fixed per run (TM_SHIFT); the Makefile runs
- * every value a Requantizer's constructor lets through, -31 .. 31, and for
- * TM_PROP_MBQM some past both ends (see the README for the bounds).
+ * every value from -31 to 31, as quantizeMultiplier() returns, and some past
+ * both ends (see the README for the bounds).
  */
 
 // CBMC 5.95's newest C++ front end is C++11; see arm_dsp_dot/harness.cpp for
@@ -38,14 +41,18 @@
 #include "include/tinymind_platform.hpp"
 #include <cstdint>
 
+// The proof reaches Requantizer::applyInRange(). Its friend has member
+// templates, which CBMC 5.95 cannot call.
+#define private public
 #include "qaffine.hpp"
+#undef private
 #include "qadd.hpp"
 
 #ifndef TM_DST
 #define TM_DST int8_t
 #endif
 #if !defined(TM_SHIFT) && !defined(TM_PROP_KERNELS) && !defined(TM_PROP_LSHIFT)
-#error "define TM_SHIFT (the Makefile runs every value from -31 to 31)"
+#error "define TM_SHIFT (the Makefile lists the values)"
 #endif
 #if defined(TM_PROP_ADDIN) && ((TM_SHIFT < 0) || (TM_SHIFT > 31))
 #error "FastAddInput takes shifts 0 to 31 only"
@@ -195,7 +202,7 @@ static Dst nondetDst()
 }
 
 // One proof per shift value (TM_SHIFT): with the shift a constant the solver
-// faces only the multiply. The Makefile runs every value in the contract.
+// faces only the multiply.
 static int32_t nondetShift()
 {
 #if defined(TM_SHIFT)
@@ -219,6 +226,10 @@ int main()
     const Dst got = rq.apply(acc);
     const int64_t want = refApply(acc, rq.multiplier, rq.shift, rq.zero_point, rq.qmin, rq.qmax);
     __CPROVER_assert(static_cast<int64_t>(got) == want, "Requantizer::apply equals the int64 reference");
+#if (TM_SHIFT >= -32) && (TM_SHIFT <= 31)
+    __CPROVER_assert(static_cast<int64_t>(rq.applyInRange(acc)) == want,
+                     "Requantizer::applyInRange equals the int64 reference");
+#endif
 #elif defined(TM_PROP_MBQM)
     const int32_t got = tinymind::multiplyByQuantizedMultiplier(acc, rq.multiplier, rq.shift);
     __CPROVER_assert(static_cast<int64_t>(got) == refScaled(acc, rq.multiplier, rq.shift),

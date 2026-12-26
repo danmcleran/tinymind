@@ -36,6 +36,7 @@
 #include <cstdint>
 #include <climits>
 #include <cstring>
+#include <type_traits>
 #include <utility>
 #include <cmath>
 #include <tuple>
@@ -3239,7 +3240,7 @@ namespace
             for (int k = 0; k < 64; ++k)
             {
                 const int32_t acc = (k < 7) ? edges[k] : static_cast<int32_t>(rng.next());
-                if (rq.applyOneRounding(acc) != rq.apply(acc))
+                if (tinymind::detail::RequantizerInRange::applyOneRounding(rq, acc) != rq.apply(acc))
                 {
                     ++mismatches;
                 }

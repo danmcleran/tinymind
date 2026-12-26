@@ -110,7 +110,7 @@ namespace tinymind {
                     input, weights + o * NumInputs, zp, acc);
                 for (std::size_t k = 0; k < 4; ++k)
                 {
-                    output[o + k] = rqs[(o + k) * RqStride].apply(acc[k]);
+                    output[o + k] = detail::RequantizerInRange::apply(rqs[(o + k) * RqStride], acc[k]);
                 }
             }
             for (std::size_t o = Blocked; o < NumOutputs; ++o)
@@ -118,7 +118,7 @@ namespace tinymind {
                 const Accum bias = (biases != nullptr) ? biases[o] : static_cast<Accum>(0);
                 const Accum acc = bias + simd::dotProductWithZeroPoint<Input, Weight, Accum>(
                     input, weights + o * NumInputs, NumInputs, zp);
-                output[o] = rqs[o * RqStride].apply(acc);
+                output[o] = detail::RequantizerInRange::apply(rqs[o * RqStride], acc);
             }
             return true;
         }
@@ -161,8 +161,8 @@ namespace tinymind {
             const InputType inputZeroPoint = input_zero_point;
             const Requantizer<AccumulatorType, OutputType> rq = requantizer;
 
-            if (detail::needsExactSum<detail::BiasRoom<InputType, WeightType, AccumulatorType, NumInputs_> >(
-                    layerBiases, NumOutputs_))
+            if (detail::needsExactForward<detail::BiasRoom<InputType, WeightType, AccumulatorType, NumInputs_>, false>(
+                    layerBiases, &rq, NumOutputs_))
             {
                 typedef detail::WeightArray<WeightType> Weights;
                 static const detail::SumShape shape = {1, 1, NumInputs_, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, NumOutputs_, 1, false, false,
@@ -197,7 +197,7 @@ namespace tinymind {
                     acc += simd::dotProductWithZeroPoint<InputType, WeightType, SumType>(
                         input, w_row, NumInputs_, inputZeroPoint);
 
-                    output[o] = rq.applyOneRounding(detail::SumLimit<AccumulatorType>::of(acc));
+                    output[o] = detail::RequantizerInRange::applyOneRounding(rq, detail::SumLimit<AccumulatorType>::of(acc));
                 }
                 return;
             }
@@ -213,7 +213,7 @@ namespace tinymind {
                 acc += simd::dotProductWithZeroPoint<InputType, WeightType, SumType>(
                     input, w_row, NumInputs_, inputZeroPoint);
 
-                output[o] = rq.apply(detail::SumLimit<AccumulatorType>::of(acc));
+                output[o] = detail::RequantizerInRange::apply(rq, detail::SumLimit<AccumulatorType>::of(acc));
             }
         }
     };
