@@ -1996,6 +1996,62 @@ class AveragePoolWeight(unittest.TestCase):
             self.assertEqual(np.asarray(got).reshape(-1).tolist(), want.reshape(-1).tolist())
 
 
+@unittest.skipUnless(GXX, "needs g++")
+class ResidualDeltas(unittest.TestCase):
+    """Runs without onnx: where backward() adds the deltas of two branches,
+    a fixed-point sum stops at the end of its format. Wrapped, it has the
+    wrong sign, and the step moves the bias away from the target."""
+
+    @staticmethod
+    def dense(name, source):
+        mult, shift = ti.quantize_multiplier(0.01)
+        return ti.OnnxQuantizedLayer(
+            op_type="Dense", name=name, input_name="x", input_scale=0.1, input_zp=0, output_name=name,
+            output_scale=0.1, output_zp=0, weight=np.array([[100]], dtype=np.int8), weight_scale=0.01,
+            weight_scales=[0.01], bias=np.array([0], dtype=np.int32), bias_scale=0.001, multipliers=[mult],
+            shifts=[shift], geometry={"NumInputs": 1, "NumOutputs": 1}, sources=[source])
+
+    def test_sum_of_branches_stops_at_the_format(self):
+        # first -> relu -> add(relu, first) -> last: first takes two deltas.
+        relu = ti.OnnxQuantizedLayer(op_type="Relu", name="relu", input_name="a", input_scale=0.1, input_zp=0,
+                                     output_name="r", output_scale=0.1, output_zp=0, sources=[0])
+        add = ti.OnnxQuantizedLayer(op_type="Add", name="res", input_name="r", input_scale=0.1, input_zp=0,
+                                    output_name="s", output_scale=0.1, output_zp=0, input_b_name="a",
+                                    input_b_scale=0.1, input_b_zp=0, sources=[1, 0])
+        layers = [self.dense("first", -1), relu, add, self.dense("last", 2)]
+        with tempfile.TemporaryDirectory() as d:
+            ti.emit_weights_header(os.path.join(d, "w.hpp"), "net", layers)
+            cg.emit_model_header(os.path.join(d, "m.hpp"), "net", layers, "w.hpp", trainable={"first": "bias"},
+                                 train_value_type="q16.16")
+            exe = _compile('''#include "m.hpp"
+#include <cstdio>
+int main()
+{
+    static int8_t arena[net::kModelArenaSize];
+    static net::ModelTrainValue deltas[net::kModelDeltaSize];
+    const int32_t raws[2] = {-1310720000, 1310720000};   // 20000 in Q16.16
+    for (const int32_t raw : raws)
+    {
+        net::ModelTrainable params;
+        net::initTrainable(params);
+        const int8_t input[1] = {10};
+        int8_t output[1];
+        net::forward(params, input, output, arena);
+        deltas[0] = net::ModelTrainValue(static_cast<net::ModelTrainValue::FullWidthFieldType>(raw));
+        net::backward(params, input, output, arena, deltas, net::ModelTrainValue(static_cast<net::ModelTrainValue::FullWidthFieldType>(64)));
+        std::printf("%d %d\\n", static_cast<int>(output[0]), static_cast<int>(params.first_biases[0]));
+    }
+    return 0;
+}
+''', d, "residual", ["-DTINYMIND_ENABLE_QUANTIZATION=1"])
+            out = subprocess.run([exe], capture_output=True, text=True, check=True).stdout.split("\n")
+        # 2 x 20000 stops at 32768; times the rate 1/1024, over the bias scale 0.001.
+        for line, want in zip(out, (-32000, 32000)):
+            value, bias = (int(v) for v in line.split())
+            self.assertEqual(value, 20)
+            self.assertLess(abs(bias - want), 200)
+
+
 def simulate_plan(layers, sizes, plan, overlap=None):
     """Run the plan on a byte-tagged arena, independently of the planner's
     own bookkeeping: each layer checks that every arena input still holds the

@@ -38,6 +38,7 @@
 #include <cstring>
 #include <utility>
 #include <cmath>
+#include <tuple>
 #include <vector>
 #include <algorithm>
 #include <random>
@@ -9604,6 +9605,7 @@ BOOST_AUTO_TEST_CASE(qstatic_gbdt_policies_match_qgbdt)
 #include "qelu_tests.hpp"
 #include "qdetection_tests.hpp"
 #include "qtrain_tests.hpp"
+#include "qtrain_range_tests.hpp"
 #include "qtta_tests.hpp"
 #include "qoverlap_tests.hpp"
 #include "qbanded_tests.hpp"
