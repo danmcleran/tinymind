@@ -28,6 +28,10 @@
  *                  HighMul, roundingHighMulDivideByPOT) cannot overflow for
  *                  any int32 operands, and the high multiply equals
  *                  gemmlowp's definition. Shift-independent; run once.
+ *   TM_PROP_CASES  splitCase() gives every accumulator and multiplier a case
+ *                  from 0 to TM_CASES - 1. A job that the solver does not
+ *                  finish in one piece runs once for each of these cases
+ *                  (TM_CASE), so together they cover every input. Run once.
  *
  * Every accumulator, multiplier, zero point and clamp bound is
  * unconstrained. The shift is fixed per run (TM_SHIFT); the Makefile runs
@@ -51,11 +55,14 @@
 #ifndef TM_DST
 #define TM_DST int8_t
 #endif
-#if !defined(TM_SHIFT) && !defined(TM_PROP_KERNELS) && !defined(TM_PROP_LSHIFT)
+#if !defined(TM_SHIFT) && !defined(TM_PROP_KERNELS) && !defined(TM_PROP_LSHIFT) && !defined(TM_PROP_CASES)
 #error "define TM_SHIFT (the Makefile lists the values)"
 #endif
 #if defined(TM_PROP_ADDIN) && ((TM_SHIFT < 0) || (TM_SHIFT > 31))
 #error "FastAddInput takes shifts 0 to 31 only"
+#endif
+#if defined(TM_CASE) && !defined(TM_PROP_APPLY)
+#error "only the apply jobs are split into cases"
 #endif
 
 typedef TM_DST Dst;
@@ -212,6 +219,24 @@ static int32_t nondetShift()
 #endif
 }
 
+// The case an input belongs to: one for each pair of signs, except that a
+// negative accumulator with a negative multiplier, the hard one, is split 16
+// ways by the two bits below each sign.
+static int32_t splitCase(int32_t acc, int32_t multiplier)
+{
+    if (acc >= 0)
+    {
+        return (multiplier >= 0) ? 0 : 1;
+    }
+    if (multiplier >= 0)
+    {
+        return 2;
+    }
+    const uint32_t accBits = (static_cast<uint32_t>(acc) >> 29) & 3u;
+    const uint32_t multiplierBits = (static_cast<uint32_t>(multiplier) >> 29) & 3u;
+    return static_cast<int32_t>(3u + 4u * multiplierBits + accBits);
+}
+
 int main()
 {
     tinymind::Requantizer<int32_t, Dst> rq;
@@ -221,6 +246,10 @@ int main()
     rq.qmin = nondetDst();
     rq.qmax = nondetDst();
     const int32_t acc = nondet_int32();
+
+#if defined(TM_CASE)
+    __CPROVER_assume(splitCase(acc, rq.multiplier) == TM_CASE);
+#endif
 
 #if defined(TM_PROP_APPLY)
     const Dst got = rq.apply(acc);
@@ -285,8 +314,11 @@ int main()
     __CPROVER_assume((left >= 0) && (left <= 40));
     __CPROVER_assert(refLeftShiftShaped(acc, left) == refLeftShift(acc, left),
                      "shaped left shift equals acc * 2^left saturated");
+#elif defined(TM_PROP_CASES)
+    const int32_t inputCase = splitCase(acc, rq.multiplier);
+    __CPROVER_assert((inputCase >= 0) && (inputCase < TM_CASES), "every input belongs to a case that is run");
 #else
-#error "define TM_PROP_APPLY, TM_PROP_MBQM, TM_PROP_ADDIN, TM_PROP_KERNELS or TM_PROP_LSHIFT"
+#error "define TM_PROP_APPLY, TM_PROP_MBQM, TM_PROP_ADDIN, TM_PROP_KERNELS, TM_PROP_LSHIFT or TM_PROP_CASES"
 #endif
     return 0;
 }
