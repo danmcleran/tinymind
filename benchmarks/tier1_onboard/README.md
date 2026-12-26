@@ -246,32 +246,33 @@ and adds the host does not. The F411 runs every method in one image; the L031 on
 
 | Method | F411 -O3 forward | F411 -O3 backward | F411 -O2 backward | L031 -O2 forward | L031 -O2 backward |
 |---|---:|---:|---:|---:|---:|
-| `head` | 239,254 | 125,697 (1.3) | 120,895 | 780,148 | 2,559,373 (80.0) |
-| `bias` | 239,767 | 67,869 (0.7) | 77,108 | 784,106 | 1,656,496 (51.8) |
-| `bias_head` | 238,511 | 192,960 (1.9) | 209,915 | 781,226 | 4,208,728 (131.5) |
-| `sparse` | 238,438 | 197,938 (2.0) | 214,352 | 783,206 | 4,374,231 (136.7) |
-| `last_two` | 238,621 | 191,858 (1.9) | 200,048 | 782,488 | 4,106,225 (128.3) |
-| `all_bias_head` | 238,852 | 295,777 (3.0) | 341,778 | | |
+| `head` | 233,661 | 125,708 (1.3) | 120,899 | 778,667 | 2,559,373 (80.0) |
+| `bias` | 235,005 | 67,818 (0.7) | 77,205 | 782,538 | 1,656,496 (51.8) |
+| `bias_head` | 233,696 | 192,714 (1.9) | 209,985 | 779,661 | 4,208,728 (131.5) |
+| `sparse` | 233,633 | 197,961 (2.0) | 214,356 | 781,520 | 4,374,231 (136.7) |
+| `last_two` | 233,618 | 188,424 (1.9) | 200,052 | 782,197 | 4,106,227 (128.3) |
+| `all_bias_head` | 233,418 | 299,467 (3.0) | 342,018 | | |
 
 `all_bias_head` trains through the residual `Add` (every bias and the dense weights): its 1,536 float
 deltas and 2,048-byte arena do not fit the L031, so it runs on the F411 only.
 
 With `VALUE=q` the same methods run with q12.20 fixed-point deltas (`model_<method>_q.hpp`, no floating
-point), and the L031 images fit at -O3 too. `backward()`, float against q12.20:
+point), and the L031 images fit at -O3 too, except `sparse`'s, which is 1,148 bytes
+too large. `backward()`, float against q12.20:
 
 | Method | F411 -O3 | F411 -O2 | L031 -O3 | L031 -O2 |
 |---|---:|---:|---:|---:|
-| `head` | 125,697 / 104,743 | 120,895 / 101,851 | / 767,580 | 2,559,373 / 767,633 |
-| `bias` | 67,869 / 55,117 | 77,108 / 63,083 | / 381,203 | 1,656,496 / 401,271 |
-| `bias_head` | 192,960 / 157,521 | 209,915 / 160,083 | / 1,162,719 | 4,208,728 / 1,160,462 |
-| `sparse` | 197,938 / 155,702 | 214,352 / 169,267 | / 1,202,758 | 4,374,231 / 1,214,909 |
-| `last_two` | 191,858 / 153,303 | 200,048 / 166,249 | / 1,177,760 | 4,106,225 / 1,169,712 |
-| `all_bias_head` | 295,777 / 248,936 | 341,778 / 295,495 |  |  |
+| `head` | 125,708 / 104,758 | 120,899 / 101,870 | / 767,580 | 2,559,373 / 767,633 |
+| `bias` | 67,818 / 58,250 | 77,205 / 65,651 | / 385,054 | 1,656,496 / 410,526 |
+| `bias_head` | 192,714 / 152,120 | 209,985 / 162,777 | / 1,156,326 | 4,208,728 / 1,164,091 |
+| `sparse` | 197,961 / 153,088 | 214,356 / 171,910 | does not fit | 4,374,231 / 1,214,200 |
+| `last_two` | 188,424 / 151,611 | 200,052 / 168,831 | / 1,178,516 | 4,106,227 / 1,164,722 |
+| `all_bias_head` | 299,467 / 253,572 | 342,018 / 298,363 |  |  |
 
-On the F411 at -O3 `forward()` takes 238,438 to 239,767 cycles, against 233,161 for the inference-only
-digits model in its own image, 2% to 3% more; images that hold different code time differently. The L031
+On the F411 at -O3 `forward()` takes 233,418 to 235,005 cycles, against 235,354 for the inference-only
+digits model in its own image, built from the same sources. The L031
 has no FPU: its float deltas run in software, and a step costs 3.1 to 6.6 inferences
-against 1.28 to 1.83 on the F411; with q12.20 deltas, 1.5 to 2.6 on the L031. The first version of the float rounding converted every weight step
+against 1.29 to 1.85 on the F411; with q12.20 deltas, 1.5 to 2.6 on the L031. The first version of the float rounding converted every weight step
 through `int64_t`, a library call per weight on the Cortex-M4: head-only `backward()` took 626,760
 cycles at -O3 before it converted through `int32_t` (clamped at 2^30).
 
@@ -360,12 +361,12 @@ with float deltas, and float against q12.20:
 
 | Method | -O3 forward | -O3 backward | -O2 backward | -O3 float / q12.20 | -O2 float / q12.20 |
 |---|---:|---:|---:|---:|---:|
-| `head` | 129,164 | 144,173 (0.36) | 144,140 | 144,173 / 76,863 | 144,140 / 74,128 |
-| `bias` | 128,979 | 58,049 (0.15) | 62,869 | 58,049 / 32,730 | 62,869 / 36,238 |
-| `bias_head` | 129,059 | 201,713 (0.50) | 205,989 | 201,713 / 104,847 | 205,989 / 108,995 |
-| `sparse` | 129,314 | 208,067 (0.52) | 215,578 | 208,067 / 108,892 | 215,578 / 114,020 |
-| `last_two` | 129,521 | 187,812 (0.47) | 205,933 | 187,812 / 102,392 | 205,933 / 111,356 |
-| `all_bias_head` | 132,335 | 280,086 (0.70) | 310,402 | 280,086 / 160,787 | 310,402 / 191,664 |
+| `head` | 130,496 | 144,285 (0.36) | 144,134 | 144,285 / 76,951 | 144,134 / 74,063 |
+| `bias` | 130,527 | 58,067 (0.15) | 62,898 | 58,067 / 32,596 | 62,898 / 36,084 |
+| `bias_head` | 130,395 | 201,811 (0.50) | 205,974 | 201,811 / 104,941 | 205,974 / 108,620 |
+| `sparse` | 130,427 | 208,047 (0.52) | 215,614 | 208,047 / 108,319 | 215,614 / 113,760 |
+| `last_two` | 130,607 | 187,780 (0.47) | 205,925 | 187,780 / 102,516 | 205,925 / 111,263 |
+| `all_bias_head` | 131,540 | 280,349 (0.70) | 310,509 | 280,349 / 160,552 | 310,509 / 191,480 |
 
 Test-time adaptation (`IMG=tta`, `adapt_pixel_step=4`):
 

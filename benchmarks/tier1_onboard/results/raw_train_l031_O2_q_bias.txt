@@ -1,8 +1,8 @@
 img=train board=l031 level=O2 dsp=0 toolchain=gcc compiler=arm-none-eabi-g++ (15:13.2.rel1-2) 13.2.1 20231009
-size   22916	      0	   3040	  25956	   6564	build/l031/O2_q_bias/train.elf
+size   24800	      0	   3040	  27840	   6cc0	build/l031/O2_q_bias/train.elf
 # begin bench
-work=train_bias_q_forward med=784106 min=784024 max=784206 stack=1644 match=1 
-work=train_bias_q_backward med=401271 min=391988 max=411281 stack=1644 match=1 
+work=train_bias_q_forward med=782538 min=782455 max=782623 stack=1660 match=1 
+work=train_bias_q_backward med=410526 min=401112 max=420661 stack=1660 match=1 
 trainable=136 deltas=1536 arena=1024 
 stack_baseline=336 static_ram=3040 
 # end bench

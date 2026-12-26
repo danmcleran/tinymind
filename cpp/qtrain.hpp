@@ -201,10 +201,26 @@ namespace tinymind {
             }
         };
 
+        // The output, in one dimension, whose window reads the input at
+        // position (its index plus the leading padding) with this tap. Returns
+        // false when there is none.
+        inline bool qTrainOutputOf(const std::size_t position, const std::size_t tap, const std::size_t stride,
+                                   const std::size_t outputs, std::size_t& output)
+        {
+            if ((position < tap) || (((position - tap) % stride) != 0))
+            {
+                return false;
+            }
+
+            output = (position - tap) / stride;
+            return output < outputs;
+        }
+
         // How the backward passes add up deltas. Direct sums in ValueType, as
         // float types always do and a QValue may when nothing can leave its
         // format; Wide sums a QValue's raw values in int64 and limits the
-        // result to the format. Wide runs rarely, so it is kept small.
+        // result to the format, once: a sum that leaves the format on the way
+        // and comes back is exact. Wide runs rarely, so it is kept small.
         template<typename ValueType>
         struct QTrainDirect
         {
@@ -261,9 +277,19 @@ namespace tinymind {
                     static_cast<typename ValueType::MultiplicationResultFullWidthValueType>(product))));
             }
 
-            static TINYMIND_NOINLINE void addTap(ValueType& sum, const ValueType& scaled, const int weight)
+            // delta * weightScale * weight in LSBs. The scaled delta is rounded
+            // as in the format but may leave it: it is limited only so far
+            // that Terms such products always fit int64.
+            template<std::size_t Terms>
+            static TINYMIND_NOINLINE int64_t tap(const ValueType& delta, const ValueType& weightScale, const int weight)
             {
-                sum = limited(static_cast<int64_t>(sum.getValue()) + static_cast<int64_t>(scaled.getValue()) * weight);
+                constexpr int64_t most = static_cast<int64_t>((static_cast<uint64_t>(1) << 62) / 128u / Terms);
+                static_assert(most > 0, "An input feeds too many weights: its delta is a sum over them in int64.");
+                const int64_t product = static_cast<int64_t>(delta.getValue()) * static_cast<int64_t>(weightScale.getValue());
+                const int64_t scaled = static_cast<int64_t>(ValueType::RoundingPolicy::round(
+                    static_cast<typename ValueType::MultiplicationResultFullWidthValueType>(product)));
+
+                return ((scaled > most) ? most : ((scaled < -most) ? -most : scaled)) * weight;
             }
 
             // learningRate * sum, rounded to nearest.
@@ -305,9 +331,58 @@ namespace tinymind {
             };
         };
 
+        // What a layer's input deltas are formed from, besides its output deltas.
+        template<typename ValueType>
+        struct WeightedSource
+        {
+            WeightedSource(const int8_t* layerWeights, const QTrainScales<ValueType>& layerScales)
+                : weights(layerWeights), weightScales(layerScales.weightScales)
+            {
+            }
+
+            const int8_t* weights;
+            const ValueType* weightScales;
+        };
+
+        struct MaxPoolSource
+        {
+            MaxPoolSource(const int8_t* poolInput, const int8_t* poolOutput) : input(poolInput), output(poolOutput)
+            {
+            }
+
+            const int8_t* input;
+            const int8_t* output;
+        };
+
+        struct AvgPoolSource
+        {
+        };
+
+        // What a pool's backward pass needs of its geometry: the forward
+        // pool's rules, and a window whose tap count is an int. An input then
+        // takes deltas from fewer than 2^31 windows, which int64 can add.
+        template<std::size_t H, std::size_t W, std::size_t Channels, std::size_t KH, std::size_t KW,
+                 std::size_t StrideH, std::size_t StrideW, std::size_t PadTop, std::size_t PadBottom,
+                 std::size_t PadLeft, std::size_t PadRight>
+        struct PoolBackwardGeometry
+        {
+            static_assert(H > 0 && W > 0 && Channels > 0, "Pool backward: dimensions must be > 0.");
+            static_assert(KH > 0 && KW > 0 && StrideH > 0 && StrideW > 0, "Pool backward: window and strides must be > 0.");
+            static_assert(H + PadTop + PadBottom >= KH && W + PadLeft + PadRight >= KW,
+                          "Pool backward: window larger than padded input.");
+            static_assert(PadTop < KH && PadBottom < KH && PadLeft < KW && PadRight < KW,
+                          "Pool backward: padding must be smaller than the window.");
+            static_assert(KH <= static_cast<std::size_t>(INT32_MAX) / ((KW > 0) ? KW : 1),
+                          "Pool backward: the window has more than 2^31 - 1 taps.");
+
+            static constexpr std::size_t OutputHeight = (H + PadTop + PadBottom - KH) / StrideH + 1;
+            static constexpr std::size_t OutputWidth = (W + PadLeft + PadRight - KW) / StrideW + 1;
+        };
+
         // The parts of a backward pass that differ between float types and
-        // QValues. Layer is the backward struct; its inputDeltasWith() and
-        // stepChannelWith() hold the loops.
+        // QValues. Layer is the backward struct; its addInputDeltas() and
+        // stepChannelWith() hold the loops, and its inputDeltaSum() is the
+        // whole sum for one input delta.
         template<typename ValueType, bool IsFloat = tinymind::is_floating_point<ValueType>::value>
         struct QTrainArithmetic
         {
@@ -365,12 +440,20 @@ namespace tinymind {
 
                 if (direct)
                 {
-                    Layer::template inputDeltasWith<Direct>(weights, scales, outputDeltas, inputDeltas, accumulate);
+                    Layer::addInputDeltas(weights, scales, outputDeltas, inputDeltas, accumulate);
                 }
                 else
                 {
-                    wideInputDeltas<Layer>(weights, scales, outputDeltas, inputDeltas, accumulate);
+                    wideInputDeltas<Layer>(WeightedSource<ValueType>(weights, scales), outputDeltas, inputDeltas, accumulate);
                 }
+            }
+
+            // A pool's input deltas.
+            template<typename Layer, typename Source>
+            static void poolInputDeltas(const Source& source, const ValueType* outputDeltas, ValueType* inputDeltas,
+                                        const bool accumulate)
+            {
+                addPoolDeltas<Layer>(source, outputDeltas, inputDeltas, accumulate, WindowsOverlap<(Layer::WindowsPerInput > 1u)>());
             }
 
             template<typename Layer>
@@ -417,12 +500,47 @@ namespace tinymind {
             }
 
         private:
-            template<typename Layer>
-            static TINYMIND_NOINLINE void wideInputDeltas(const int8_t* weights, const QTrainScales<ValueType>& scales,
-                                                          const ValueType* outputDeltas, ValueType* inputDeltas,
-                                                          const bool accumulate)
+            template<bool Overlap>
+            struct WindowsOverlap
             {
-                Layer::template inputDeltasWith<Wide>(weights, scales, outputDeltas, inputDeltas, accumulate);
+            };
+
+            // One window per input makes one addition, which addDelta() limits.
+            template<typename Layer, typename Source>
+            static void addPoolDeltas(const Source& source, const ValueType* outputDeltas, ValueType* inputDeltas,
+                                      const bool accumulate, WindowsOverlap<false>)
+            {
+                Layer::addInputDeltas(source, outputDeltas, inputDeltas, accumulate);
+            }
+
+            template<typename Layer, typename Source>
+            static void addPoolDeltas(const Source& source, const ValueType* outputDeltas, ValueType* inputDeltas,
+                                      const bool accumulate, WindowsOverlap<true>)
+            {
+                const uint64_t delta = largest(outputDeltas, Layer::OutputDeltaCount, 1);
+                const bool direct = accumulate
+                    ? (fits<1u, Layer::WindowsPerInput, 2u>(delta) && fits<1u, 1u, 2u>(largest(inputDeltas, Layer::InputDeltaCount, 1)))
+                    : fits<1u, Layer::WindowsPerInput, 1u>(delta);
+
+                if (direct)
+                {
+                    Layer::addInputDeltas(source, outputDeltas, inputDeltas, accumulate);
+                }
+                else
+                {
+                    wideInputDeltas<Layer>(source, outputDeltas, inputDeltas, accumulate);
+                }
+            }
+
+            template<typename Layer, typename Source>
+            static TINYMIND_NOINLINE void wideInputDeltas(const Source& source, const ValueType* outputDeltas,
+                                                          ValueType* inputDeltas, const bool accumulate)
+            {
+                for (std::size_t k = 0; k < Layer::InputDeltaCount; ++k)
+                {
+                    const int64_t start = accumulate ? static_cast<int64_t>(inputDeltas[k].getValue()) : 0;
+                    inputDeltas[k] = Wide::limited(start + Layer::inputDeltaSum(source, outputDeltas, k));
+                }
             }
 
             template<typename Layer>
@@ -449,7 +567,14 @@ namespace tinymind {
             static void inputDeltas(const int8_t* weights, const QTrainScales<ValueType>& scales,
                                     const ValueType* outputDeltas, ValueType* inputDeltas, const bool accumulate)
             {
-                Layer::template inputDeltasWith<Direct>(weights, scales, outputDeltas, inputDeltas, accumulate);
+                Layer::addInputDeltas(weights, scales, outputDeltas, inputDeltas, accumulate);
+            }
+
+            template<typename Layer, typename Source>
+            static void poolInputDeltas(const Source& source, const ValueType* outputDeltas, ValueType* inputDeltas,
+                                        const bool accumulate)
+            {
+                Layer::addInputDeltas(source, outputDeltas, inputDeltas, accumulate);
             }
 
             template<typename Layer>
@@ -631,10 +756,9 @@ namespace tinymind {
             Arithmetic::template inputDeltas<QPointwiseBackward>(weights, scales, outputDeltas, inputDeltas, accumulate);
         }
 
-        // The loops of inputDeltas(), with the arithmetic it chose.
-        template<typename Sums>
-        static void inputDeltasWith(const int8_t* weights, const QTrainScales<ValueType>& scales,
-                                    const ValueType* outputDeltas, ValueType* inputDeltas, const bool accumulate)
+        // inputDeltas() when every sum fits ValueType.
+        static void addInputDeltas(const int8_t* weights, const QTrainScales<ValueType>& scales,
+                                   const ValueType* outputDeltas, ValueType* inputDeltas, const bool accumulate)
         {
             const ValueType zero = detail::QTrainValue<ValueType>::zero();
             for (std::size_t p = 0; p < Pixels; ++p)
@@ -653,14 +777,30 @@ namespace tinymind {
                         continue;
                     }
 
-                    const ValueType scaled = Sums::scale(out[o], scales.weightScales[o]);
+                    const ValueType scaled = Arithmetic::Direct::scale(out[o], scales.weightScales[o]);
                     const int8_t* const row = weights + o * InChannels;
                     for (std::size_t i = 0; i < InChannels; ++i)
                     {
-                        Sums::addTap(in[i], scaled, static_cast<int>(row[i]));
+                        Arithmetic::Direct::addTap(in[i], scaled, static_cast<int>(row[i]));
                     }
                 }
             }
+        }
+
+        // Input delta k, exact, in LSBs of a QValue.
+        static int64_t inputDeltaSum(const detail::WeightedSource<ValueType>& source, const ValueType* outputDeltas,
+                                     const std::size_t k)
+        {
+            const ValueType* const out = outputDeltas + (k / InChannels) * OutChannels;
+            const int8_t* const column = source.weights + (k % InChannels);
+            int64_t sum = 0;
+            for (std::size_t o = 0; o < OutChannels; ++o)
+            {
+                sum += Arithmetic::Wide::template tap<TapsPerInput>(out[o], source.weightScales[o],
+                                                                    static_cast<int>(column[o * InChannels]));
+            }
+
+            return sum;
         }
 
         /**
@@ -761,10 +901,9 @@ namespace tinymind {
             Arithmetic::template inputDeltas<QDepthwiseBackward>(weights, scales, outputDeltas, inputDeltas, accumulate);
         }
 
-        // The loops of inputDeltas(), with the arithmetic it chose.
-        template<typename Sums>
-        static void inputDeltasWith(const int8_t* weights, const QTrainScales<ValueType>& scales,
-                                    const ValueType* outputDeltas, ValueType* inputDeltas, const bool accumulate)
+        // inputDeltas() when every sum fits ValueType.
+        static void addInputDeltas(const int8_t* weights, const QTrainScales<ValueType>& scales,
+                                   const ValueType* outputDeltas, ValueType* inputDeltas, const bool accumulate)
         {
             const ValueType zero = detail::QTrainValue<ValueType>::zero();
             for (std::size_t k = 0; (k < H * W * Channels) && !accumulate; ++k)
@@ -784,7 +923,7 @@ namespace tinymind {
                             continue;
                         }
 
-                        const ValueType scaled = Sums::scale(delta, scales.weightScales[c]);
+                        const ValueType scaled = Arithmetic::Direct::scale(delta, scales.weightScales[c]);
                         const int8_t* const taps = weights + c * KH * KW;
                         for (std::size_t kh = 0; kh < KH; ++kh)
                         {
@@ -802,13 +941,46 @@ namespace tinymind {
                                     continue;
                                 }
 
-                                Sums::addTap(inputDeltas[((row - PadTop) * W + (column - PadLeft)) * Channels + c],
+                                Arithmetic::Direct::addTap(inputDeltas[((row - PadTop) * W + (column - PadLeft)) * Channels + c],
                                              scaled, static_cast<int>(taps[kh * KW + kw]));
                             }
                         }
                     }
                 }
             }
+        }
+
+        // Input delta k, exact, in LSBs of a QValue.
+        static int64_t inputDeltaSum(const detail::WeightedSource<ValueType>& source, const ValueType* outputDeltas,
+                                     const std::size_t k)
+        {
+            const std::size_t channel = k % Channels;
+            const std::size_t column = (k / Channels) % W + PadLeft;
+            const std::size_t row = k / Channels / W + PadTop;
+            int64_t sum = 0;
+            for (std::size_t kh = 0; kh < KH; ++kh)
+            {
+                std::size_t oh = 0;
+                if (!detail::qTrainOutputOf(row, kh, StrideH, OutputHeight, oh))
+                {
+                    continue;
+                }
+
+                for (std::size_t kw = 0; kw < KW; ++kw)
+                {
+                    std::size_t ow = 0;
+                    if (!detail::qTrainOutputOf(column, kw, StrideW, OutputWidth, ow))
+                    {
+                        continue;
+                    }
+
+                    sum += Arithmetic::Wide::template tap<TapsPerInput>(
+                        outputDeltas[(oh * OutputWidth + ow) * Channels + channel], source.weightScales[channel],
+                        static_cast<int>(source.weights[(channel * KH + kh) * KW + kw]));
+                }
+            }
+
+            return sum;
         }
 
         /**
@@ -928,10 +1100,9 @@ namespace tinymind {
             Arithmetic::template inputDeltas<QConv2DBackward>(weights, scales, outputDeltas, inputDeltas, accumulate);
         }
 
-        // The loops of inputDeltas(), with the arithmetic it chose.
-        template<typename Sums>
-        static void inputDeltasWith(const int8_t* weights, const QTrainScales<ValueType>& scales,
-                                    const ValueType* outputDeltas, ValueType* inputDeltas, const bool accumulate)
+        // inputDeltas() when every sum fits ValueType.
+        static void addInputDeltas(const int8_t* weights, const QTrainScales<ValueType>& scales,
+                                   const ValueType* outputDeltas, ValueType* inputDeltas, const bool accumulate)
         {
             const ValueType zero = detail::QTrainValue<ValueType>::zero();
             for (std::size_t k = 0; (k < H * W * InChannels) && !accumulate; ++k)
@@ -951,7 +1122,7 @@ namespace tinymind {
                             continue;
                         }
 
-                        const ValueType scaled = Sums::scale(delta, scales.weightScales[f]);
+                        const ValueType scaled = Arithmetic::Direct::scale(delta, scales.weightScales[f]);
                         for (std::size_t kh = 0; kh < KH; ++kh)
                         {
                             const std::size_t row = oh * StrideH + kh;
@@ -972,13 +1143,49 @@ namespace tinymind {
                                 ValueType* const in = inputDeltas + ((row - PadTop) * W + (column - PadLeft)) * InChannels;
                                 for (std::size_t i = 0; i < InChannels; ++i)
                                 {
-                                    Sums::addTap(in[i], scaled, static_cast<int>(taps[i]));
+                                    Arithmetic::Direct::addTap(in[i], scaled, static_cast<int>(taps[i]));
                                 }
                             }
                         }
                     }
                 }
             }
+        }
+
+        // Input delta k, exact, in LSBs of a QValue.
+        static int64_t inputDeltaSum(const detail::WeightedSource<ValueType>& source, const ValueType* outputDeltas,
+                                     const std::size_t k)
+        {
+            const std::size_t channel = k % InChannels;
+            const std::size_t column = (k / InChannels) % W + PadLeft;
+            const std::size_t row = k / InChannels / W + PadTop;
+            int64_t sum = 0;
+            for (std::size_t kh = 0; kh < KH; ++kh)
+            {
+                std::size_t oh = 0;
+                if (!detail::qTrainOutputOf(row, kh, StrideH, OutputHeight, oh))
+                {
+                    continue;
+                }
+
+                for (std::size_t kw = 0; kw < KW; ++kw)
+                {
+                    std::size_t ow = 0;
+                    if (!detail::qTrainOutputOf(column, kw, StrideW, OutputWidth, ow))
+                    {
+                        continue;
+                    }
+
+                    for (std::size_t f = 0; f < Filters; ++f)
+                    {
+                        sum += Arithmetic::Wide::template tap<TapsPerInput>(
+                            outputDeltas[(oh * OutputWidth + ow) * Filters + f], source.weightScales[f],
+                            static_cast<int>(source.weights[((f * KH + kh) * KW + kw) * InChannels + channel]));
+                    }
+                }
+            }
+
+            return sum;
         }
 
         /**
@@ -1076,12 +1283,28 @@ namespace tinymind {
              std::size_t PadLeft, std::size_t PadRight>
     struct QMaxPoolBackward
     {
-        static constexpr std::size_t OutputHeight = (H + PadTop + PadBottom - KH) / StrideH + 1;
-        static constexpr std::size_t OutputWidth = (W + PadLeft + PadRight - KW) / StrideW + 1;
+        typedef detail::PoolBackwardGeometry<H, W, Channels, KH, KW, StrideH, StrideW, PadTop, PadBottom, PadLeft, PadRight> Geometry;
+        static_assert(sizeof(Geometry) > 0, "Needs the complete type, so its checks run whenever this type is used.");
+        static constexpr std::size_t OutputHeight = Geometry::OutputHeight;
+        static constexpr std::size_t OutputWidth = Geometry::OutputWidth;
+        static constexpr std::size_t OutputDeltaCount = OutputHeight * OutputWidth * Channels;
+        static constexpr std::size_t InputDeltaCount = H * W * Channels;
+        // The most windows that read one input.
+        static constexpr std::size_t WindowsPerInput = ((KH + StrideH - 1) / StrideH) * ((KW + StrideW - 1) / StrideW);
 
         static void inputDeltas(const int8_t* input, const int8_t* output, const ValueType* outputDeltas,
                                 ValueType* inputDeltas, const bool accumulate = false)
         {
+            detail::QTrainArithmetic<ValueType>::template poolInputDeltas<QMaxPoolBackward>(
+                detail::MaxPoolSource(input, output), outputDeltas, inputDeltas, accumulate);
+        }
+
+        // inputDeltas() when every sum fits ValueType.
+        static void addInputDeltas(const detail::MaxPoolSource& source, const ValueType* outputDeltas,
+                                   ValueType* inputDeltas, const bool accumulate)
+        {
+            const int8_t* const input = source.input;
+            const int8_t* const output = source.output;
             for (std::size_t k = 0; (k < H * W * Channels) && !accumulate; ++k)
             {
                 inputDeltas[k] = detail::QTrainValue<ValueType>::zero();
@@ -1117,6 +1340,54 @@ namespace tinymind {
                 }
             }
         }
+
+        // Input delta k, exact, in LSBs of a QValue.
+        static int64_t inputDeltaSum(const detail::MaxPoolSource& source, const ValueType* outputDeltas, const std::size_t k)
+        {
+            const std::size_t channel = k % Channels;
+            const std::size_t column = (k / Channels) % W;
+            const std::size_t row = k / Channels / W;
+            int64_t sum = 0;
+            for (std::size_t kh = 0; kh < KH; ++kh)
+            {
+                std::size_t oh = 0;
+                if (!detail::qTrainOutputOf(row + PadTop, kh, StrideH, OutputHeight, oh))
+                {
+                    continue;
+                }
+
+                std::size_t ih0 = 0;
+                std::size_t ih1 = 0;
+                detail::poolWindow(oh, StrideH, PadTop, KH, H, ih0, ih1);
+                for (std::size_t kw = 0; kw < KW; ++kw)
+                {
+                    std::size_t ow = 0;
+                    if (!detail::qTrainOutputOf(column + PadLeft, kw, StrideW, OutputWidth, ow))
+                    {
+                        continue;
+                    }
+
+                    std::size_t iw0 = 0;
+                    std::size_t iw1 = 0;
+                    detail::poolWindow(ow, StrideW, PadLeft, KW, W, iw0, iw1);
+                    const std::size_t o = (oh * OutputWidth + ow) * Channels + channel;
+                    // The first input of the window that equals the output.
+                    std::size_t taken = InputDeltaCount;
+                    for (std::size_t ih = ih0; (ih < ih1) && (taken == InputDeltaCount); ++ih)
+                    {
+                        for (std::size_t iw = iw0; (iw < iw1) && (taken == InputDeltaCount); ++iw)
+                        {
+                            const std::size_t i = (ih * W + iw) * Channels + channel;
+                            taken = (source.input[i] == source.output[o]) ? i : taken;
+                        }
+                    }
+
+                    sum += (taken == k) ? static_cast<int64_t>(outputDeltas[o].getValue()) : 0;
+                }
+            }
+
+            return sum;
+        }
     };
 
     /**
@@ -1130,10 +1401,24 @@ namespace tinymind {
              std::size_t PadLeft, std::size_t PadRight>
     struct QAvgPoolBackward
     {
-        static constexpr std::size_t OutputHeight = (H + PadTop + PadBottom - KH) / StrideH + 1;
-        static constexpr std::size_t OutputWidth = (W + PadLeft + PadRight - KW) / StrideW + 1;
+        typedef detail::PoolBackwardGeometry<H, W, Channels, KH, KW, StrideH, StrideW, PadTop, PadBottom, PadLeft, PadRight> Geometry;
+        static_assert(sizeof(Geometry) > 0, "Needs the complete type, so its checks run whenever this type is used.");
+        static constexpr std::size_t OutputHeight = Geometry::OutputHeight;
+        static constexpr std::size_t OutputWidth = Geometry::OutputWidth;
+        static constexpr std::size_t OutputDeltaCount = OutputHeight * OutputWidth * Channels;
+        static constexpr std::size_t InputDeltaCount = H * W * Channels;
+        // The most windows that read one input.
+        static constexpr std::size_t WindowsPerInput = ((KH + StrideH - 1) / StrideH) * ((KW + StrideW - 1) / StrideW);
 
         static void inputDeltas(const ValueType* outputDeltas, ValueType* inputDeltas, const bool accumulate = false)
+        {
+            detail::QTrainArithmetic<ValueType>::template poolInputDeltas<QAvgPoolBackward>(
+                detail::AvgPoolSource(), outputDeltas, inputDeltas, accumulate);
+        }
+
+        // inputDeltas() when every sum fits ValueType.
+        static void addInputDeltas(const detail::AvgPoolSource&, const ValueType* outputDeltas,
+                                   ValueType* inputDeltas, const bool accumulate)
         {
             for (std::size_t k = 0; (k < H * W * Channels) && !accumulate; ++k)
             {
@@ -1164,6 +1449,44 @@ namespace tinymind {
                     }
                 }
             }
+        }
+
+        // Input delta k, exact, in LSBs of a QValue.
+        static int64_t inputDeltaSum(const detail::AvgPoolSource&, const ValueType* outputDeltas, const std::size_t k)
+        {
+            const std::size_t channel = k % Channels;
+            const std::size_t column = (k / Channels) % W;
+            const std::size_t row = k / Channels / W;
+            int64_t sum = 0;
+            for (std::size_t kh = 0; kh < KH; ++kh)
+            {
+                std::size_t oh = 0;
+                if (!detail::qTrainOutputOf(row + PadTop, kh, StrideH, OutputHeight, oh))
+                {
+                    continue;
+                }
+
+                std::size_t ih0 = 0;
+                std::size_t ih1 = 0;
+                detail::poolWindow(oh, StrideH, PadTop, KH, H, ih0, ih1);
+                for (std::size_t kw = 0; kw < KW; ++kw)
+                {
+                    std::size_t ow = 0;
+                    if (!detail::qTrainOutputOf(column + PadLeft, kw, StrideW, OutputWidth, ow))
+                    {
+                        continue;
+                    }
+
+                    std::size_t iw0 = 0;
+                    std::size_t iw1 = 0;
+                    detail::poolWindow(ow, StrideW, PadLeft, KW, W, iw0, iw1);
+                    const std::size_t o = (oh * OutputWidth + ow) * Channels + channel;
+                    const ValueType share = outputDeltas[o] / static_cast<int>((ih1 - ih0) * (iw1 - iw0));
+                    sum += static_cast<int64_t>(share.getValue());
+                }
+            }
+
+            return sum;
         }
     };
 

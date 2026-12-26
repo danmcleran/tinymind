@@ -222,8 +222,9 @@ qtree_static_regressions:
 # QAvgPool2D / QGlobalAvgPool2D accumulator checks (cpp/qpool2d.hpp).
 #
 # Clean, qpool_static_regressions.cpp must build at C++14 and C++17. Each
-# QPOOL_BAD_* build asks an int32_t to sum one value (or row) too many and must
-# be refused with the message that names the layer.
+# QPOOL_BAD_* build asks an int32_t to sum one value (or row) too many, or a
+# backward pass for a window it cannot serve, and must be refused with the
+# message that names the layer.
 QPOOL_REG     = qpool_static_regressions.cpp
 QPOOL_REG_OUT = ./output/qpool_static_regressions
 
@@ -240,7 +241,13 @@ qpool_static_regressions:
 	@$(CC) $(WARN) $(EXPECT_FAIL) -DQPOOL_BAD_WINDOW -c $(QPOOL_REG) -o /dev/null $(INCLUDES) 2>&1 | grep -q "QAvgPool2D: AccumType cannot hold the sum"
 	@echo "[qpool] a padded window past its accumulator must fail"
 	@$(CC) $(WARN) $(EXPECT_FAIL) -DQPOOL_BAD_PADDED -c $(QPOOL_REG) -o /dev/null $(INCLUDES) 2>&1 | grep -q "QAvgPool2D: AccumType cannot hold the sum"
-	@echo "[qpool] all accumulator checks behaved as expected"
+	@echo "[qpool] a max pool backward pass over 2^31 taps must fail"
+	@$(CC) $(WARN) $(EXPECT_FAIL) -DQPOOL_BAD_MAX_BACKWARD -c $(QPOOL_REG) -o /dev/null $(INCLUDES) 2>&1 | grep -q "Pool backward: the window has more than"
+	@echo "[qpool] an average pool backward pass over 2^31 taps must fail"
+	@$(CC) $(WARN) $(EXPECT_FAIL) -DQPOOL_BAD_AVG_BACKWARD -c $(QPOOL_REG) -o /dev/null $(INCLUDES) 2>&1 | grep -q "Pool backward: the window has more than"
+	@echo "[qpool] a backward pass with padding as large as the window must fail"
+	@$(CC) $(WARN) $(EXPECT_FAIL) -DQPOOL_BAD_BACKWARD_PADDING -c $(QPOOL_REG) -o /dev/null $(INCLUDES) 2>&1 | grep -q "Pool backward: padding must be smaller"
+	@echo "[qpool] all pool checks behaved as expected"
 
 # Accumulator checks of the attention layers (cpp/q*attention*.hpp).
 #

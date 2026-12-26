@@ -24,13 +24,16 @@
 // (cpp/qpool2d.hpp), driven by the qpool_static_regressions make target.
 //
 // Built clean, it instantiates the largest int16_t pools an int32_t
-// accumulator holds and larger ones with an int64_t. Each QPOOL_BAD_* build
-// asks an int32_t for one value too many and must fail to compile. The results
-// are tested in unit_test/quantization/qpool_wide_sum_tests.hpp.
+// accumulator holds and larger ones with an int64_t, and the backward passes
+// (cpp/qtrain.hpp) of the largest window whose tap count is an int. Each
+// QPOOL_BAD_* build asks an int32_t for one value too many, or a backward pass
+// for a window that it cannot serve, and must fail to compile. The results are
+// tested in unit_test/quantization/qpool_wide_sum_tests.hpp.
 
 #define TINYMIND_ENABLE_QUANTIZATION 1
 
 #include "qpool2d.hpp"
+#include "qtrain.hpp"
 
 namespace
 {
@@ -41,18 +44,31 @@ namespace
     // The window is larger than the input: it sums 256 x 256 values at most.
     typedef tinymind::QAvgPool2D<int16_t, int32_t, 256, 256, 1, 257, 257, 1, 1, 1, 1, 1, 1> PaddedWindow;
 
+    // 2^31 - 1 taps is the most that a backward pass accepts.
+    typedef tinymind::QValue<16, 16, true> Delta;
+    typedef tinymind::QMaxPoolBackward<Delta, 1, 2147483647, 1, 1, 2147483647, 1, 1, 0, 0, 0, 0> LargestMaxBackward;
+    typedef tinymind::QAvgPoolBackward<float, 1, 2147483647, 1, 1, 2147483647, 1, 1, 0, 0, 0, 0> LargestAvgBackward;
+
 #if defined(QPOOL_BAD_GLOBAL)
     typedef tinymind::QGlobalAvgPool2D<int16_t, int32_t, 1, 65537, 1> Bad;
 #elif defined(QPOOL_BAD_WINDOW)
     typedef tinymind::QAvgPool2D<int16_t, int32_t, 1, 65537, 1, 1, 65537> Bad;
 #elif defined(QPOOL_BAD_PADDED)
     typedef tinymind::QAvgPool2D<int16_t, int32_t, 257, 256, 1, 257, 256, 1, 1, 1, 0, 0, 0> Bad;
+#elif defined(QPOOL_BAD_MAX_BACKWARD)
+    typedef tinymind::QMaxPoolBackward<Delta, 65536, 32768, 1, 65536, 32768, 1, 1, 0, 0, 0, 0> Bad;
+#elif defined(QPOOL_BAD_AVG_BACKWARD)
+    typedef tinymind::QAvgPoolBackward<float, 65536, 32768, 1, 65536, 32768, 1, 1, 0, 0, 0, 0> Bad;
+#elif defined(QPOOL_BAD_BACKWARD_PADDING)
+    // The first window would lie in the padding and have no taps.
+    typedef tinymind::QAvgPoolBackward<float, 4, 4, 1, 2, 2, 2, 2, 2, 0, 0, 0> Bad;
 #else
     typedef LargestGlobal Bad;
 #endif
 
     const std::size_t sizes[] = {sizeof(LargestGlobal), sizeof(LargestWindow), sizeof(WideGlobal),
-                                 sizeof(WideWindow), sizeof(PaddedWindow), sizeof(Bad)};
+                                 sizeof(WideWindow), sizeof(PaddedWindow), sizeof(LargestMaxBackward),
+                                 sizeof(LargestAvgBackward), sizeof(Bad)};
 }
 
 int main()

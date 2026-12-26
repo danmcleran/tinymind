@@ -225,8 +225,9 @@ run: $(B)/$(IMG).elf
 
 # The training images, float and q12.20 deltas: every method in one image on
 # the F411; on the L031 one image per method, and the float ones at -O2 only
-# (at -O3 none fits its 32 KB of flash; the q12.20 ones do).
+# (at -O3 none fits its 32 KB of flash; the q12.20 ones do, except sparse's).
 TRAIN_METHODS = head bias bias_head sparse last_two
+TRAIN_METHODS_Q = $(if $(filter l031O3,$(BOARD)$(LEVEL)),$(filter-out sparse,$(TRAIN_METHODS)),$(TRAIN_METHODS))
 
 all-run:
 	@for img in int8 int4 palette blob mnv3 16x8 tta features faults autoencoder detect speech; do \
@@ -240,7 +241,7 @@ ifeq ($(LEVEL),O3)
 else
 	@for t in $(TRAIN_METHODS); do $(MAKE) --no-print-directory IMG=train TRAIN=$$t run || exit 1; done
 endif
-	@for t in $(TRAIN_METHODS); do $(MAKE) --no-print-directory IMG=train VALUE=q TRAIN=$$t run || exit 1; done
+	@for t in $(TRAIN_METHODS_Q); do $(MAKE) --no-print-directory IMG=train VALUE=q TRAIN=$$t run || exit 1; done
 else
 	@$(MAKE) --no-print-directory IMG=train DSP=$(DSP) run
 	@$(MAKE) --no-print-directory IMG=train VALUE=q DSP=$(DSP) run

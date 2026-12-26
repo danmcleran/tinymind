@@ -83,21 +83,20 @@ host's bit for bit after a step per digit (built with `-ffp-contract=off` on bot
 
 | Method | Cortex-M4 F411 at 100 MHz, -O3: forward / backward | Cortex-M0+ L031 at 32 MHz, -O2: forward / backward | Cortex-M7 H753 at 400 MHz, -O3: forward / backward |
 |---|---|---|---|
-| `head` | 239,254 / 125,697 (2.4 + 1.3 ms) | 780,148 / 2,559,373 (24.4 + 80.0 ms) | 129,164 / 144,173 (0.32 + 0.36 ms) |
-| `bias` | 239,767 / 67,869 (2.4 + 0.7 ms) | 784,106 / 1,656,496 (24.5 + 51.8 ms) | 128,979 / 58,049 (0.32 + 0.15 ms) |
-| `bias_head` | 238,511 / 192,960 (2.4 + 1.9 ms) | 781,226 / 4,208,728 (24.4 + 131.5 ms) | 129,059 / 201,713 (0.32 + 0.50 ms) |
-| `sparse` | 238,438 / 197,938 (2.4 + 2.0 ms) | 783,206 / 4,374,231 (24.5 + 136.7 ms) | 129,314 / 208,067 (0.32 + 0.52 ms) |
-| `last_two` | 238,621 / 191,858 (2.4 + 1.9 ms) | 782,488 / 4,106,225 (24.5 + 128.3 ms) | 129,521 / 187,812 (0.32 + 0.47 ms) |
-| `all_bias_head` | 238,852 / 295,777 (2.4 + 3.0 ms) | does not fit | 132,335 / 280,086 (0.33 + 0.70 ms) |
+| `head` | 233,661 / 125,708 (2.3 + 1.3 ms) | 778,667 / 2,559,373 (24.3 + 80.0 ms) | 130,496 / 144,285 (0.33 + 0.36 ms) |
+| `bias` | 235,005 / 67,818 (2.4 + 0.7 ms) | 782,538 / 1,656,496 (24.5 + 51.8 ms) | 130,527 / 58,067 (0.33 + 0.15 ms) |
+| `bias_head` | 233,696 / 192,714 (2.3 + 1.9 ms) | 779,661 / 4,208,728 (24.4 + 131.5 ms) | 130,395 / 201,811 (0.33 + 0.50 ms) |
+| `sparse` | 233,633 / 197,961 (2.3 + 2.0 ms) | 781,520 / 4,374,231 (24.4 + 136.7 ms) | 130,427 / 208,047 (0.33 + 0.52 ms) |
+| `last_two` | 233,618 / 188,424 (2.3 + 1.9 ms) | 782,197 / 4,106,227 (24.4 + 128.3 ms) | 130,607 / 187,780 (0.33 + 0.47 ms) |
+| `all_bias_head` | 233,418 / 299,467 (2.3 + 3.0 ms) | does not fit | 131,540 / 280,349 (0.33 + 0.70 ms) |
 
-On the F411, `forward()` over the trained parameters in RAM takes 238,438 to 239,767 cycles at -O3,
-against 233,161 for the inference-only model in its own image, so keeping them in RAM costs at most
-3% (images that hold different code also time differently). On the Cortex-M4 a training step is 1.28
-to 1.83 times an inference (2.2 through the residual trunk); on the Cortex-M0+, which has no FPU, the
+On the F411, `forward()` over the trained parameters in RAM takes 233,418 to 235,005 cycles at -O3,
+against 235,354 for the inference-only model in its own image, so keeping them in RAM costs nothing. On the Cortex-M4 a training step is 1.29
+to 1.85 times an inference (2.3 through the residual trunk); on the Cortex-M0+, which has no FPU, the
 float deltas run in software and the step is 3.1 to 6.6 times an inference. On the Cortex-M7
-the forward pass takes 54% of the M4's cycles but the float `backward()` about as many, so a step is 1.45 to
-2.61 times an inference (3.1 through the residual trunk). Ten shots per class for
-20 epochs is 2,000 steps: 8.6 s for `bias_head` on the F411 and 1.7 s on the H753. Every L031 image fits its 32 KB of
+the forward pass takes 56% of the M4's cycles but the float `backward()` about as many, so a step is 1.44 to
+2.60 times an inference (3.1 through the residual trunk). Ten shots per class for
+20 epochs is 2,000 steps: 8.5 s for `bias_head` on the F411 and 1.7 s on the H753. Every L031 image fits its 32 KB of
 flash and 8 KB of RAM at `-O2` (not at `-O3`), except `all_bias_head`'s, whose 6 KB of deltas and
 2 KB arena do not.
 
@@ -121,16 +120,17 @@ every board model matching the host's:
 
 | Method | F411 -O3 backward, float / q12.20 | L031 -O2 backward, float / q12.20 | H753 -O3 backward, float / q12.20 |
 |---|---|---|---|
-| `head` | 125,697 / 104,743 | 2,559,373 / 767,633 (3.3x) | 144,173 / 76,863 |
-| `bias` | 67,869 / 55,117 | 1,656,496 / 401,271 (4.1x) | 58,049 / 32,730 |
-| `bias_head` | 192,960 / 157,521 | 4,208,728 / 1,160,462 (3.6x) | 201,713 / 104,847 |
-| `sparse` | 197,938 / 155,702 | 4,374,231 / 1,214,909 (3.6x) | 208,067 / 108,892 |
-| `last_two` | 191,858 / 153,303 | 4,106,225 / 1,169,712 (3.5x) | 187,812 / 102,392 |
-| `all_bias_head` | 295,777 / 248,936 | does not fit | 280,086 / 160,787 |
+| `head` | 125,708 / 104,758 | 2,559,373 / 767,633 (3.3x) | 144,285 / 76,951 |
+| `bias` | 67,818 / 58,250 | 1,656,496 / 410,526 (4.0x) | 58,067 / 32,596 |
+| `bias_head` | 192,714 / 152,120 | 4,208,728 / 1,164,091 (3.6x) | 201,811 / 104,941 |
+| `sparse` | 197,961 / 153,088 | 4,374,231 / 1,214,200 (3.6x) | 208,047 / 108,319 |
+| `last_two` | 188,424 / 151,611 | 4,106,227 / 1,164,722 (3.5x) | 187,780 / 102,516 |
+| `all_bias_head` | 299,467 / 253,572 | does not fit | 280,349 / 160,552 |
 
 On the Cortex-M0+ a training step falls from 3.1 to 6.6 inferences to 1.5 to 2.6 (`bias`: 24.5 ms
-forward and 12.5 ms backward at 32 MHz), and the images fit its flash at `-O3` as well. On the
-Cortex-M4, which has an FPU, `backward()` still takes 16 to 21% fewer cycles in fixed point,
+forward and 12.8 ms backward at 32 MHz), and the images fit its flash at `-O3` as well, except
+`sparse`'s, which is 1,148 bytes too large. On the
+Cortex-M4, which has an FPU, `backward()` still takes 14 to 23% fewer cycles in fixed point,
 and on the Cortex-M7 43 to 48% fewer.
 
 ## Build and run
