@@ -403,14 +403,15 @@ namespace tinymind
                    OutputType*      o_row) const
         {
             projectQ(d_row, q_row);
-            // append() keeps length <= EncSeqLength_; restating the bound lets GCC 15
-            // see the loops below never run past the caller's scratch, which
-            // it otherwise reports at -O3 as -Wstringop-overflow.
+            // append() keeps length <= EncSeqLength_; restating the bound, here
+            // and in the first loop, lets GCC 15 see that the loops below never
+            // run past the caller's scratch. It otherwise reports them at -O3 as
+            // -Wstringop-overflow, depending on what it inlines.
             const std::size_t L = (cache.length < EncSeqLength_) ? cache.length : EncSeqLength_;
 
             const int32_t q_zp = static_cast<int32_t>(q_zero_point);
             const int32_t k_zp = static_cast<int32_t>(k_zero_point);
-            for (std::size_t j = 0; j < L; ++j)
+            for (std::size_t j = 0; (j < EncSeqLength_) && (j < L); ++j)
             {
                 const ProjType* k_cached = cache.k + j * ProjectionDim_;
                 AccumType acc = 0;

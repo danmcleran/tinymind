@@ -9653,5 +9653,6 @@ BOOST_AUTO_TEST_CASE(qstatic_gbdt_policies_match_qgbdt)
 #include "quncertainty_tests.hpp"
 #include "qmicrofrontend_tests.hpp"
 #include "qfomo_tests.hpp"
+#include "qcrossattention_tests.hpp"
 
 BOOST_AUTO_TEST_SUITE_END()
