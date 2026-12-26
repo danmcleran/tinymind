@@ -58,6 +58,24 @@
  * value converters; cascading them through a buffer is the caller's job.
  */
 
+#if TINYMIND_ENABLE_QUANTIZATION || TINYMIND_ENABLE_FLOAT
+
+namespace tinymind {
+
+    namespace detail {
+
+        /** value limited to int32: a sample and a zero point are added or subtracted in int64, as either can lie anywhere in int32. */
+        inline int32_t bridgeToInt32(int64_t value)
+        {
+            return (value > INT32_MAX) ? INT32_MAX : ((value < INT32_MIN) ? INT32_MIN : static_cast<int32_t>(value));
+        }
+
+    } // namespace detail
+
+} // namespace tinymind
+
+#endif // TINYMIND_ENABLE_QUANTIZATION || TINYMIND_ENABLE_FLOAT
+
 #if TINYMIND_ENABLE_QUANTIZATION
 
 #include "qaffine.hpp"
@@ -101,20 +119,16 @@ namespace tinymind {
     namespace detail {
 
         /**
-         * Saturating cast of a Q-format raw value to int32. QValue raw types
-         * up to int32 pass through unchanged; the wider Q32.32 / Q64.0 raw
-         * type saturates here rather than wrapping. Callers needing the full
-         * dynamic range of a wide Q-format on the target should pre-narrow
-         * before the bridge.
+         * The integer bridge computes in int32, which a wider raw value does
+         * not fit: Q32.32 would be cut off at 0.5.
          */
-        inline int32_t qBridgeRawToInt32Sat(int64_t raw)
+        template<typename QV>
+        struct IntegerBridgeFormat
         {
-            const int64_t hi = static_cast<int64_t>(0x7FFFFFFF);
-            const int64_t lo = -hi - 1;
-            if (raw > hi) return static_cast<int32_t>(hi);
-            if (raw < lo) return static_cast<int32_t>(lo);
-            return static_cast<int32_t>(raw);
-        }
+            static_assert(QV::NumberOfFixedBits + QV::NumberOfFractionalBits <= 32,
+                          "The integer bridge takes Q formats of up to 32 bits; convert a wider value to a narrower format first.");
+            typedef typename QV::FullWidthValueType RawType;
+        };
 
     } // namespace detail
 
@@ -126,8 +140,8 @@ namespace tinymind {
     template<typename QV, typename SrcStorage>
     inline QV affineToQValueInt(SrcStorage q, const AffineToQValueIntParams<QV>& p)
     {
-        typedef typename QV::FullWidthValueType RawType;
-        const int32_t shifted = static_cast<int32_t>(q) - p.zero_point;
+        typedef typename detail::IntegerBridgeFormat<QV>::RawType RawType;
+        const int32_t shifted = detail::bridgeToInt32(static_cast<int64_t>(q) - p.zero_point);
         const int32_t scaled = multiplyByQuantizedMultiplier(shifted, p.multiplier, p.shift);
 
         const int64_t lo = static_cast<int64_t>(QV::QFormatMinValue());
@@ -147,10 +161,11 @@ namespace tinymind {
     template<typename QV, typename DstStorage>
     inline DstStorage qValueToAffineInt(const QV& qv, const QValueToAffineIntParams<QV>& p)
     {
-        const int32_t raw = detail::qBridgeRawToInt32Sat(
-            static_cast<int64_t>(qv.getValue()));
+        typedef typename detail::IntegerBridgeFormat<QV>::RawType RawType;
+        const int32_t raw = detail::bridgeToInt32(
+            static_cast<int64_t>(static_cast<RawType>(qv.getValue())));
         const int32_t scaled = multiplyByQuantizedMultiplier(raw, p.multiplier, p.shift);
-        int32_t with_zp = detail::limitedSum<int32_t>(scaled, p.zero_point);
+        int32_t with_zp = detail::bridgeToInt32(static_cast<int64_t>(scaled) + p.zero_point);
         if (with_zp < p.qmin) with_zp = p.qmin;
         if (with_zp > p.qmax) with_zp = p.qmax;
         return static_cast<DstStorage>(with_zp);
@@ -246,14 +261,43 @@ namespace tinymind {
     namespace detail {
 
         /**
-         * Round-half-away-from-zero, freestanding. Avoids std::lround so
-         * the bridge stays usable at STD=0.
+         * Round-half-away-from-zero, limited to [lowest, highest], which
+         * holds 0; a NaN gives 0. Freestanding: avoids std::lround so the
+         * bridge stays usable at STD=0. The limits are applied to the float,
+         * because converting one that the integer type cannot hold is
+         * undefined.
          */
-        inline int32_t roundFloatToInt(float x)
+        template<typename Integer>
+        inline Integer roundFloatToRange(float x, Integer lowest, Integer highest)
         {
-            return (x >= 0.0f)
-                ? static_cast<int32_t>(x + 0.5f)
-                : static_cast<int32_t>(x - 0.5f);
+            // Below 2^30 the rounded value fits an int32, which one comparison
+            // decides; a NaN fails it.
+            if (((x < 0.0f) ? -x : x) < 1073741824.0f)
+            {
+                const int32_t rounded = static_cast<int32_t>((x >= 0.0f) ? (x + 0.5f) : (x - 0.5f));
+                if (static_cast<int64_t>(rounded) > static_cast<int64_t>(highest))
+                {
+                    return highest;
+                }
+                if (static_cast<int64_t>(rounded) < static_cast<int64_t>(lowest))
+                {
+                    return lowest;
+                }
+                return static_cast<Integer>(rounded);
+            }
+            if (x >= static_cast<float>(highest))
+            {
+                return highest;
+            }
+            if (x <= static_cast<float>(lowest))
+            {
+                return lowest;
+            }
+            if (x != x)
+            {
+                return static_cast<Integer>(0);
+            }
+            return static_cast<Integer>((x >= 0.0f) ? (x + 0.5f) : (x - 0.5f));
         }
 
         template<typename FloatType>
@@ -279,7 +323,7 @@ namespace tinymind {
     template<typename SrcStorage>
     inline float affineDequantize(SrcStorage q, float scale, int32_t zero_point)
     {
-        const int32_t shifted = static_cast<int32_t>(q) - zero_point;
+        const int32_t shifted = detail::bridgeToInt32(static_cast<int64_t>(q) - zero_point);
         return scale * static_cast<float>(shifted);
     }
 
@@ -293,7 +337,19 @@ namespace tinymind {
                                      int32_t qmin, int32_t qmax)
     {
         const float reciprocal_scale = 1.0f / scale;
-        int32_t q = detail::roundFloatToInt(x * reciprocal_scale) + zero_point;
+        const float scaled = x * reciprocal_scale;
+        const int32_t limit = static_cast<int32_t>(1) << 30;
+        int32_t q;
+        if ((((scaled < 0.0f) ? -scaled : scaled) < 1073741824.0f) && (zero_point > -limit) && (zero_point < limit))
+        {
+            // Both terms are below 2^30, so their sum fits.
+            q = static_cast<int32_t>((scaled >= 0.0f) ? (scaled + 0.5f) : (scaled - 0.5f)) + zero_point;
+        }
+        else
+        {
+            q = detail::bridgeToInt32(static_cast<int64_t>(
+                detail::roundFloatToRange<int32_t>(scaled, INT32_MIN, INT32_MAX)) + zero_point);
+        }
         if (q < qmin) q = qmin;
         if (q > qmax) q = qmax;
         return static_cast<DstStorage>(q);
@@ -320,16 +376,12 @@ namespace tinymind {
     inline QV floatToQValue(float x)
     {
         typedef typename QV::FullWidthValueType RawType;
-        const float scale = static_cast<float>(
-            static_cast<uint64_t>(1) << QV::NumberOfFractionalBits);
-        int64_t raw = static_cast<int64_t>(detail::roundFloatToInt(x * scale));
+        // Two factors, so that 64 fractional bits or more work.
+        const float scale =
+            static_cast<float>(static_cast<uint64_t>(1) << (QV::NumberOfFractionalBits / 2u)) *
+            static_cast<float>(static_cast<uint64_t>(1) << (QV::NumberOfFractionalBits - QV::NumberOfFractionalBits / 2u));
 
-        const int64_t lo = static_cast<int64_t>(QV::QFormatMinValue());
-        const int64_t hi = static_cast<int64_t>(QV::QFormatMaxValue());
-        if (raw < lo) raw = lo;
-        if (raw > hi) raw = hi;
-
-        return QV(static_cast<RawType>(raw));
+        return QV(detail::roundFloatToRange<RawType>(x * scale, QV::QFormatMinValue(), QV::QFormatMaxValue()));
     }
 
     /**

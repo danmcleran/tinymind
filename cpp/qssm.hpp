@@ -63,8 +63,9 @@
  *
  * Coefficients are per-channel integer (multiplier, shift) pairs built host-side
  * (buildQSSMParams / buildQSelectiveGateParams in qcalibration.hpp): a[c] is the
- * dimensionless decay, b/c/d fold the scale ratios. Stability requires |a[c]| <
- * 1, which keeps the int32 state bounded. Pure integer at runtime;
+ * dimensionless decay, b/c/d fold the scale ratios. With |a[c]| < 1 the state
+ * stays bounded; otherwise it can grow to the end of int32, where it stops
+ * (it never wraps). Pure integer at runtime;
  * freestanding-safe (no LUT, the gate is a clamped affine).
  */
 

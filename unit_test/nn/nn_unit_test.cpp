@@ -8705,3 +8705,4 @@ BOOST_AUTO_TEST_SUITE_END()
 #include "wide_mean_tests.hpp"
 #include "output_error_range_tests.hpp"
 #include "anfis_range_tests.hpp"
+#include "value_converter_range_tests.hpp"

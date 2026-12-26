@@ -152,10 +152,7 @@ namespace tinymind {
 
         const double zp = static_cast<double>(qmin) -
                           static_cast<double>(fmin) / static_cast<double>(out.scale);
-        long zp_round = std::lround(zp);
-        if (zp_round < qmin) zp_round = qmin;
-        if (zp_round > qmax) zp_round = qmax;
-        out.zero_point = static_cast<int32_t>(zp_round);
+        out.zero_point = detail::roundToRange(zp, qmin, qmax);
         return out;
     }
 
@@ -196,12 +193,9 @@ namespace tinymind {
     inline DstStorage quantize(float x, float scale, int32_t zero_point,
                                int32_t qmin, int32_t qmax)
     {
-        const double q = std::lround(static_cast<double>(x) / static_cast<double>(scale)) +
+        const double q = std::round(static_cast<double>(x) / static_cast<double>(scale)) +
                          static_cast<double>(zero_point);
-        long qi = static_cast<long>(q);
-        if (qi < qmin) qi = qmin;
-        if (qi > qmax) qi = qmax;
-        return static_cast<DstStorage>(qi);
+        return static_cast<DstStorage>(detail::roundToRange(q, qmin, qmax));
     }
 
     /**
@@ -211,7 +205,7 @@ namespace tinymind {
     template<typename SrcStorage>
     inline float dequantize(SrcStorage q, float scale, int32_t zero_point)
     {
-        return scale * static_cast<float>(static_cast<int32_t>(q) - zero_point);
+        return scale * static_cast<float>(static_cast<int64_t>(q) - zero_point);
     }
 
     /**
@@ -498,13 +492,13 @@ namespace tinymind {
 
             const float offset_real =
                 beta[c] - sigma_eff * mean[c];
-            const long bias_q = std::lround(
+            const int32_t bias_q = detail::roundToInt32(
                 static_cast<double>(offset_real) /
                 static_cast<double>(output_scale));
 
             out[c].multiplier = mult;
             out[c].shift = shft;
-            out[c].bias_addend = static_cast<int32_t>(bias_q);
+            out[c].bias_addend = bias_q;
         }
     }
 
@@ -664,10 +658,9 @@ namespace tinymind {
         const std::size_t total = 4 * num_hidden;
         for (std::size_t i = 0; i < total; ++i)
         {
-            const long q = std::lround(
+            bias_int_out[i] = detail::roundToInt32(
                 static_cast<double>(bias_real[i]) /
                 static_cast<double>(lut_input_scale));
-            bias_int_out[i] = static_cast<int32_t>(q);
         }
     }
 
@@ -737,10 +730,9 @@ namespace tinymind {
         const std::size_t total = 3 * num_hidden;
         for (std::size_t i = 0; i < total; ++i)
         {
-            const long q = std::lround(
+            bias_int_out[i] = detail::roundToInt32(
                 static_cast<double>(bias_real[i]) /
                 static_cast<double>(lut_input_scale));
-            bias_int_out[i] = static_cast<int32_t>(q);
         }
     }
 
@@ -822,9 +814,9 @@ namespace tinymind {
                                  float lut_input_scale, int32_t* bias_int_out)
     {
         for (std::size_t i = 0; i < count; ++i)
-            bias_int_out[i] = static_cast<int32_t>(std::lround(
+            bias_int_out[i] = detail::roundToInt32(
                 static_cast<double>(bias_real[i]) /
-                static_cast<double>(lut_input_scale)));
+                static_cast<double>(lut_input_scale));
     }
 
     // Combined time-gate bias: q( b_A * ts + b_B ) in the LUT input scale. ts is
@@ -837,8 +829,8 @@ namespace tinymind {
         {
             const double real = static_cast<double>(b_a_real[i]) * ts +
                                 static_cast<double>(b_b_real[i]);
-            bias_int_out[i] = static_cast<int32_t>(std::lround(
-                real / static_cast<double>(lut_input_scale)));
+            bias_int_out[i] = detail::roundToInt32(
+                real / static_cast<double>(lut_input_scale));
         }
     }
 
@@ -1396,8 +1388,9 @@ namespace tinymind {
      *   c[c]  readout      : ratio = c[c] * s_scale / y_scale
      *   d[c]  skip         : ratio = d[c] * x_scale / y_scale (d may be nullptr)
      *
-     * s_scale is the calibrated state scale (state stored int32). Stability
-     * needs |a[c]| < 1 so the recurrence -- and the int32 state -- stays bounded.
+     * s_scale is the calibrated state scale (state stored int32). With
+     * |a[c]| < 1 the recurrence stays bounded; otherwise the layer limits the
+     * state to int32.
      * The d_* output arrays may be nullptr together with d_real to skip the
      * skip path.
      */
@@ -1453,8 +1446,8 @@ namespace tinymind {
             signedQuantizeMultiplier(static_cast<double>(wg_real[c]) *
                                      static_cast<double>(x_scale) * q15,
                                      gate_mult[c], gate_shift[c]);
-            gate_bias[c] = static_cast<int32_t>(std::lround(
-                static_cast<double>(bg_real[c]) * q15));
+            gate_bias[c] = detail::roundToInt32(
+                static_cast<double>(bg_real[c]) * q15);
         }
     }
 
@@ -1536,7 +1529,15 @@ namespace tinymind {
             }
             if (!(peak > 0.0f)) { peak = 1e-12f; }
 
-            const float weight_scale = peak / 127.0f;
+            // The bias shares the products' scale, so a constant that dwarfs
+            // every coefficient, or stands alone, needs a coarser one than the
+            // coefficients do: 2^30 steps of it, half of int32.
+            float weight_scale = peak / 127.0f;
+            const float constant = std::fabs(constants[r]);
+            if (constant / (input_scale * weight_scale) > 1073741824.0f)
+            {
+                weight_scale = constant / input_scale / 1073741824.0f;
+            }
 
             for (std::size_t i = 0; i < num_inputs; ++i)
             {
@@ -1550,8 +1551,8 @@ namespace tinymind {
             // The rule's accumulator scale, which its bias must share.
             const float rule_scale = input_scale * weight_scale;
             const float b = constants[r] / rule_scale;
-            biases_out[r] = static_cast<int32_t>(
-                (b >= 0.0f) ? std::floor(b + 0.5f) : std::ceil(b - 0.5f));
+            biases_out[r] = detail::roundToInt32(
+                static_cast<double>((b >= 0.0f) ? std::floor(b + 0.5f) : std::ceil(b - 0.5f)));
 
             int32_t multiplier = 0;
             int32_t shift = 0;

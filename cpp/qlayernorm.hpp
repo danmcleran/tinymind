@@ -290,11 +290,8 @@ namespace tinymind {
     {
         for (std::size_t i = 0; i < n; ++i)
         {
-            long q = std::lround(static_cast<double>(gamma_real[i]) *
-                                 static_cast<double>(1 << 14));
-            if (q < -32768) q = -32768;
-            if (q >  32767) q =  32767;
-            gamma_int_out[i] = static_cast<int16_t>(q);
+            gamma_int_out[i] = static_cast<int16_t>(detail::roundToRange(
+                static_cast<double>(gamma_real[i]) * static_cast<double>(1 << 14), -32768, 32767));
         }
     }
 
@@ -305,10 +302,9 @@ namespace tinymind {
     {
         for (std::size_t i = 0; i < n; ++i)
         {
-            const long q = std::lround(
+            beta_int_out[i] = detail::roundToInt32(
                 static_cast<double>(beta_real[i]) /
                 static_cast<double>(output_scale));
-            beta_int_out[i] = static_cast<int32_t>(q);
         }
     }
 
@@ -328,8 +324,7 @@ namespace tinymind {
         const double s2 = static_cast<double>(input_scale) *
                           static_cast<double>(input_scale);
         if (s2 <= 0.0) return 1;
-        const long q = std::lround(static_cast<double>(epsilon) / s2);
-        return (q < 1) ? 1 : static_cast<int32_t>(q);
+        return detail::roundToRange(static_cast<double>(epsilon) / s2, 1, INT32_MAX);
     }
 
 } // namespace tinymind
