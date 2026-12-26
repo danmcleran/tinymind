@@ -45,8 +45,10 @@ FileManager::storeNetworkWeights(network, "weights.bin");
 
 // Load weights from text file
 std::ifstream inFile("weights.txt");
-FileManager::template loadNetworkWeights<SourceType, DestType>(network, inFile);
+const bool complete = FileManager::template loadNetworkWeights<SourceType, DestType>(network, inFile);
 ```
+
+`loadNetworkWeights` returns `false` when the file has fewer lines than the network has weights; the weights that are missing are set to 0. A value outside `DestType`'s range is loaded as the nearest value it holds, whether the file has real numbers or raw fixed-point integers.
 
 # Weight File Formats
 

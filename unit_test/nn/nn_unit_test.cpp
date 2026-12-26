@@ -46,6 +46,7 @@ TINYMIND_DISABLE_WARNING_POP
 #include "teacherForcing.hpp"
 #include "dual.hpp"
 #include "pinn.hpp"
+#include "kan.hpp"
 #include "conv1d.hpp"
 #include "pool1d.hpp"
 #include "upsample1d.hpp"
@@ -74,6 +75,8 @@ TINYMIND_DISABLE_WARNING_POP
 
 #include <iostream>
 #include <sstream>
+#include <memory>
+#include <string>
 #include <cstdlib>
 #include <fstream>
 #include <random>
@@ -8736,3 +8739,4 @@ BOOST_AUTO_TEST_SUITE_END()
 #include "output_error_range_tests.hpp"
 #include "anfis_range_tests.hpp"
 #include "value_converter_range_tests.hpp"
+#include "weight_file_tests.hpp"

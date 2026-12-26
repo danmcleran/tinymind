@@ -207,8 +207,10 @@ FileManager::storeNetworkWeights(kanNet, outFile);
 
 // Load
 std::ifstream inFile("kan_weights.txt");
-FileManager::template loadNetworkWeights<ValueType, ValueType>(kanNet, inFile);
+const bool complete = FileManager::template loadNetworkWeights<ValueType, ValueType>(kanNet, inFile);
 ```
+
+The file holds every layer: the input layer, the inner hidden layers in order and the last hidden layer. `loadNetworkWeights` returns `false` when the file has fewer lines than the network has weights, and sets the missing ones to 0. To load a file of real numbers into a fixed-point network, name `double` as the first type.
 
 # When To Use KAN vs MLP
 

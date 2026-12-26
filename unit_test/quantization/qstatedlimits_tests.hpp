@@ -163,6 +163,20 @@ BOOST_AUTO_TEST_CASE(qadd_reference_stops_at_int32)
     BOOST_TEST(out[0] == 127);
 }
 
+BOOST_AUTO_TEST_CASE(qadd_params_limit_the_left_shift)
+{
+    // As the layer does, so that both compute with the same shift.
+    const int32_t shifts[6][2] = {{INT32_MIN, 0}, {-1, 0}, {32, 31}, {63, 31}, {64, 31}, {INT32_MAX, 31}};
+    for (const auto& shift : shifts)
+    {
+        const tinymind::QAddParams p = tinymind::buildQAddParams(0.02f, 0.05f, 0.06f, shift[0]);
+        const tinymind::QAddParams q = tinymind::buildQAddParams(0.02f, 0.05f, 0.06f, shift[1]);
+        BOOST_TEST(p.left_shift == shift[1]);
+        BOOST_TEST(p.output_multiplier == q.output_multiplier);
+        BOOST_TEST(p.output_shift == q.output_shift);
+    }
+}
+
 BOOST_AUTO_TEST_CASE(qsoftmax_fixed_point_takes_any_scale)
 {
     const int8_t input[4] = {-128, 0, 5, 127};
