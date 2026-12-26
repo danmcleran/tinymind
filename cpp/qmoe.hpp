@@ -25,6 +25,7 @@
 #include "include/tinymind_platform.hpp"
 #include "include/simd/simd_dispatch.hpp"
 #include "qaffine.hpp"
+#include "qexactsum.hpp"
 #include "qdense.hpp"
 #include "qsoftmax.hpp"
 
@@ -112,14 +113,14 @@ namespace tinymind {
 
             for (std::size_t e = 0; e < NumExperts_; ++e)
             {
-                AccumulatorType acc = (router_biases != nullptr)
+                const AccumulatorType bias = (router_biases != nullptr)
                     ? router_biases[e]
                     : static_cast<AccumulatorType>(0);
 
                 const WeightType* w_row = router_weights + e * NumInputs_;
-                acc += simd::dotProductWithZeroPoint<InputType, WeightType,
-                                                     AccumulatorType>(
-                    input, w_row, NumInputs_, input_zero_point);
+                const AccumulatorType acc = detail::addBias<AccumulatorType>(
+                    simd::dotProductWithZeroPoint<InputType, WeightType, AccumulatorType>(
+                        input, w_row, NumInputs_, input_zero_point), bias);
 
                 if (logits != nullptr)
                 {
@@ -151,6 +152,8 @@ namespace tinymind {
 
         static_assert(NumExperts_ > 0, "Number of experts must be > 0.");
         static_assert(NumInputs_ > 0, "Number of inputs must be > 0.");
+        static_assert(NumInputs_ <= detail::WeightedSum<AccumType_, WeightStorage_, InputStorage_>::maxCount,
+                      "QMixtureOfExperts: AccumType cannot hold the router's sum; use int64_t.");
         static_assert(NumOutputs_ > 0, "Number of outputs must be > 0.");
     };
 
@@ -227,13 +230,13 @@ namespace tinymind {
             AccumulatorType logits[NumExperts_];
             for (std::size_t e = 0; e < NumExperts_; ++e)
             {
-                AccumulatorType acc = (router_biases != nullptr)
+                const AccumulatorType bias = (router_biases != nullptr)
                     ? router_biases[e]
                     : static_cast<AccumulatorType>(0);
                 const WeightType* w_row = router_weights + e * NumInputs_;
-                acc += simd::dotProductWithZeroPoint<InputType, WeightType,
-                                                     AccumulatorType>(
-                    input, w_row, NumInputs_, input_zero_point);
+                const AccumulatorType acc = detail::addBias<AccumulatorType>(
+                    simd::dotProductWithZeroPoint<InputType, WeightType, AccumulatorType>(
+                        input, w_row, NumInputs_, input_zero_point), bias);
                 logits[e] = acc;
             }
 
@@ -341,6 +344,8 @@ namespace tinymind {
         static_assert(K_ > 0, "K must be > 0.");
         static_assert(K_ <= NumExperts_, "K must be <= NumExperts.");
         static_assert(NumInputs_ > 0, "Number of inputs must be > 0.");
+        static_assert(NumInputs_ <= detail::WeightedSum<AccumType_, WeightStorage_, InputStorage_>::maxCount,
+                      "QTopKMixtureOfExperts: AccumType cannot hold the router's sum; use int64_t.");
         static_assert(NumOutputs_ > 0, "Number of outputs must be > 0.");
     };
 

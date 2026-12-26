@@ -288,7 +288,9 @@ normalization or no input gate (CIFG) is refused, as is a cell scale that is
 not a power of two, which TFLM requires too. `QLSTMSequence::forward()`
 starts each call from TFLM's initial state (hidden state at its zero point,
 cell state 0), which is what a fresh TFLM interpreter computes; `step()`
-advances caller-owned state one time step.
+advances caller-owned state one time step. A gate's sum of
+products and bias that leaves `int32_t` is limited to it, where TFLM's wraps;
+only a bias close to 2^31 can cause that.
 
 TensorFlow has no SVDF layer, so an `SVDF` comes from a hand-built or
 third-party model, such as the keyword-spotting models TFLM benchmarks with.

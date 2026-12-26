@@ -150,7 +150,7 @@ namespace tinymind {
         const int32_t raw = detail::qBridgeRawToInt32Sat(
             static_cast<int64_t>(qv.getValue()));
         const int32_t scaled = multiplyByQuantizedMultiplier(raw, p.multiplier, p.shift);
-        int32_t with_zp = scaled + p.zero_point;
+        int32_t with_zp = detail::limitedSum<int32_t>(scaled, p.zero_point);
         if (with_zp < p.qmin) with_zp = p.qmin;
         if (with_zp > p.qmax) with_zp = p.qmax;
         return static_cast<DstStorage>(with_zp);

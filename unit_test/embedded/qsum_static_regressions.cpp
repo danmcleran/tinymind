@@ -1,0 +1,95 @@
+/**
+* Copyright (c) 2026 Dan McLeran
+*
+* Permission is hereby granted, free of charge, to any person obtaining a copy
+* of this software and associated documentation files (the "Software"), to deal
+* in the Software without restriction, including without limitation the rights
+* to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+* copies of the Software, and to permit persons to whom the Software is
+* furnished to do so, subject to the following conditions:
+*
+* The above copyright notice and this permission notice shall be included in all
+* copies or substantial portions of the Software.
+*
+* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+* IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+* FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+* AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+* LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+* OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+* SOFTWARE.
+*/
+
+// Compile-time limits on the number of products in one sum, for the recurrent
+// cells (cpp/qlstm.hpp, qgru.hpp, qcfc.hpp, qlstmsequence.hpp), the
+// mixture-of-experts routers (qmoe.hpp) and the neuro-fuzzy consequent
+// (qanfis.hpp), driven by the qsum_static_regressions make target.
+//
+// Built clean, it instantiates the largest layers an int32_t holds, and larger
+// ones with an int64_t. Each QSUM_BAD=n build asks for one product too many, or
+// for more than an int16_t holds (one), and must fail to compile with that
+// layer's message. The types are only declared, never run.
+
+#define TINYMIND_ENABLE_QUANTIZATION 1
+
+#include "qanfis.hpp"
+#include "qcfc.hpp"
+#include "qgru.hpp"
+#include "qlstm.hpp"
+#include "qlstmsequence.hpp"
+#include "qmoe.hpp"
+
+namespace
+{
+    // I and H are the numbers of inputs and hidden units, B the trunk's width.
+    template<std::size_t I, std::size_t H>
+    using Lstm = tinymind::QLSTMCell<int8_t, int8_t, int32_t, int8_t, int8_t, int8_t, I, H>;
+    template<std::size_t I, std::size_t H>
+    using Gru = tinymind::QGRUCell<int8_t, int8_t, int32_t, int8_t, int8_t, I, H>;
+    template<std::size_t I, std::size_t H, std::size_t B>
+    using Cfc = tinymind::QCfCCell<int8_t, int8_t, int32_t, int8_t, I, H, B>;
+    template<std::size_t I, std::size_t H>
+    using Sequence = tinymind::QLSTMSequence<int8_t, I, H, 1>;
+    template<typename A, std::size_t I>
+    using Top1 = tinymind::QMixtureOfExperts<int8_t, int8_t, A, int8_t, I, 1, 2>;
+    template<typename A, std::size_t I>
+    using TopK = tinymind::QTopKMixtureOfExperts<int8_t, int8_t, A, int8_t, I, 1, 2, 1>;
+    template<typename A, std::size_t I>
+    using Fuzzy = tinymind::QAnfis<int8_t, int8_t, uint16_t, A, int8_t, I, 1, 1>;
+
+    const std::size_t N = 65793u;            // 128 * 255 * N fits int32_t
+
+    // The size of a type without an object of it.
+    const std::size_t sizes[] = {
+        sizeof(Lstm<N, N>), sizeof(Gru<N, N>), sizeof(Cfc<N, N, N>), sizeof(Sequence<N, N>),
+        sizeof(Top1<int32_t, N>), sizeof(TopK<int32_t, N>), sizeof(Fuzzy<int32_t, N>),
+        sizeof(Top1<int16_t, 1>), sizeof(Fuzzy<int16_t, 1>),
+        sizeof(Top1<int64_t, N + 1u>), sizeof(TopK<int64_t, N + 1u>), sizeof(Fuzzy<int64_t, N + 1u>)};
+
+#if defined(QSUM_BAD)
+    // The bad builds, in the order of the Makefile's list of messages.
+    template<int I> struct Bad;
+    template<> struct Bad<1> { typedef Lstm<N + 1u, 1> type; };
+    template<> struct Bad<2> { typedef Lstm<1, N + 1u> type; };
+    template<> struct Bad<3> { typedef Gru<N + 1u, 1> type; };
+    template<> struct Bad<4> { typedef Gru<1, N + 1u> type; };
+    template<> struct Bad<5> { typedef Cfc<N + 1u, 1, 1> type; };
+    template<> struct Bad<6> { typedef Cfc<1, N + 1u, 1> type; };
+    template<> struct Bad<7> { typedef Cfc<1, 1, N + 1u> type; };
+    template<> struct Bad<8> { typedef Sequence<N + 1u, 1> type; };
+    template<> struct Bad<9> { typedef Sequence<1, N + 1u> type; };
+    template<> struct Bad<10> { typedef Top1<int32_t, N + 1u> type; };
+    template<> struct Bad<11> { typedef TopK<int32_t, N + 1u> type; };
+    template<> struct Bad<12> { typedef Fuzzy<int32_t, N + 1u> type; };
+    template<> struct Bad<13> { typedef Top1<int16_t, 2> type; };
+    template<> struct Bad<14> { typedef Fuzzy<int16_t, 2> type; };
+    const std::size_t bad = sizeof(Bad<QSUM_BAD>::type);
+#else
+    const std::size_t bad = 0;
+#endif
+}
+
+int main()
+{
+    return ((sizes[0] > 0u) && (bad == 0u)) ? 0 : 1;
+}

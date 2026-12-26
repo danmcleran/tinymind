@@ -152,6 +152,10 @@ namespace tinymind {
         static constexpr std::size_t NumHidden = NumHidden_;
         static constexpr std::size_t NumGates  = kQLstmNumGates;
 
+        static_assert(NumInputs_ <= detail::WeightedSum<int32_t, WeightStorage_, InputStorage_>::maxCount &&
+                      NumHidden_ <= detail::WeightedSum<int32_t, WeightStorage_, HiddenStorage_>::maxCount,
+                      "QLSTMCell: an int32 sum cannot hold this many products.");
+
         // [4][NumHidden][NumInputs], gate-major.
         const WeightType* w_input;
         // [4][NumHidden][NumHidden], gate-major.
@@ -240,7 +244,7 @@ namespace tinymind {
                     const int32_t r_rec =
                         multiplyByQuantizedMultiplier(acc_rec, mr, sr);
                     const int32_t pre_int32 =
-                        r_in + r_rec + static_cast<int32_t>(bias_g[hi]);
+                        detail::limitedSum<int32_t>(r_in, r_rec, detail::SumLimit<int32_t>::of(bias_g[hi]));
 
                     pre_act[g * NumHidden_ + hi] =
                         static_cast<int8_t>(detail::qLstmSaturateInt8(pre_int32));
@@ -286,7 +290,7 @@ namespace tinymind {
                 const int32_t scaled_ig = multiplyByQuantizedMultiplier(
                     prod_ig, i_times_g_multiplier, i_times_g_shift);
 
-                int32_t c_new = scaled_fc + scaled_ig + c_zp;
+                int32_t c_new = detail::limitedSum<int32_t>(scaled_fc, scaled_ig, c_zp);
                 if (c_new < cell_lo) c_new = cell_lo;
                 if (c_new > cell_hi) c_new = cell_hi;
                 c_state[hi] = static_cast<CellType>(c_new);

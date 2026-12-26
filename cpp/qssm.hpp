@@ -155,16 +155,17 @@ namespace tinymind
                     static_cast<int32_t>(state.s[c]), a_multiplier[c], a_shift[c]);
                 const int32_t b_term = multiplyByQuantizedMultiplier(
                     xv, b_multiplier[c], b_shift[c]);
-                state.s[c] = static_cast<AccumType>(a_term + b_term);
+                state.s[c] = detail::limitedSum<AccumType>(a_term, b_term);
 
-                int32_t acc = multiplyByQuantizedMultiplier(
+                const int32_t c_term = multiplyByQuantizedMultiplier(
                     static_cast<int32_t>(state.s[c]), c_multiplier[c], c_shift[c]);
+                int32_t d_term = 0;
                 if (d_multiplier != nullptr)
                 {
-                    acc += multiplyByQuantizedMultiplier(xv, d_multiplier[c], d_shift[c]);
+                    d_term = multiplyByQuantizedMultiplier(xv, d_multiplier[c], d_shift[c]);
                 }
 
-                int32_t yv = acc + out_zp;
+                int32_t yv = detail::limitedSum<int32_t>(c_term, d_term, out_zp);
                 if (yv < lo) yv = lo;
                 if (yv > hi) yv = hi;
                 y[c] = static_cast<OutputType>(yv);
@@ -253,8 +254,8 @@ namespace tinymind
                     xv, b_multiplier[c], b_shift[c]);
 
                 // Per-channel hard-sigmoid input gate (Q15, clamped to [0,1]).
-                int32_t g = multiplyByQuantizedMultiplier(
-                    xv, gate_multiplier[c], gate_shift[c]) + gate_bias[c];
+                int32_t g = detail::limitedSum<int32_t>(multiplyByQuantizedMultiplier(
+                    xv, gate_multiplier[c], gate_shift[c]), gate_bias[c]);
                 if (g < 0)        g = 0;
                 if (g > kGateOne) g = kGateOne;
 
@@ -264,16 +265,17 @@ namespace tinymind
                      (static_cast<int64_t>(1) << (kGateFracBits - 1)))
                     >> kGateFracBits;
 
-                state.s[c] = static_cast<AccumType>(a_term + static_cast<int32_t>(gated));
+                state.s[c] = detail::limitedSum<AccumType>(a_term, static_cast<int32_t>(gated));
 
-                int32_t acc = multiplyByQuantizedMultiplier(
+                const int32_t c_term = multiplyByQuantizedMultiplier(
                     static_cast<int32_t>(state.s[c]), c_multiplier[c], c_shift[c]);
+                int32_t d_term = 0;
                 if (d_multiplier != nullptr)
                 {
-                    acc += multiplyByQuantizedMultiplier(xv, d_multiplier[c], d_shift[c]);
+                    d_term = multiplyByQuantizedMultiplier(xv, d_multiplier[c], d_shift[c]);
                 }
 
-                int32_t yv = acc + out_zp;
+                int32_t yv = detail::limitedSum<int32_t>(c_term, d_term, out_zp);
                 if (yv < lo) yv = lo;
                 if (yv > hi) yv = hi;
                 y[c] = static_cast<OutputType>(yv);

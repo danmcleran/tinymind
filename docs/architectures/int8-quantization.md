@@ -102,6 +102,8 @@ Dense layers (`QDense`, and the pointwise layers on a single pixel) call the req
 
 **No sum wraps.** A weight layer checks its biases at the start of every `forward()`. If one leaves the `int32_t` accumulator too little room for the layer's largest possible sum, or the layer has more than 65,793 weights per output, it takes a slower path that sums in 64 bits and limits the result to `int32_t`. Ordinary biases are nowhere near that, and the layer then runs its usual kernel; the check cost 0.1% to 5.5% of whole-model time on the NUCLEO boards, the most on a small MLP, and the extra path 1.2 to 2.5 KB of code.
 
+The other int8 layers (recurrent cells, attention, mixture of experts, neuro-fuzzy, state space, normalization) add their biases, and the rescaled halves of a gate or a state update, in 64 bits and limit the result to `int32_t`, so a bias at the end of the range saturates the output instead of changing its sign. A recurrent cell, router or neuro-fuzzy layer with more inputs than its accumulator can sum does not compile.
+
 ## Layer Family
 
 All layers are templated on `<InputType, WeightType, AccumType, OutputType>` (plus shape/size constants). Each carries its own `Requantizer` and accepts caller-owned weight / bias / lookup-table buffers — the same model can be built once on the host and re-used across many MCU targets.

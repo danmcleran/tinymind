@@ -289,6 +289,44 @@ qattention_static_regressions:
 	@echo "[qattention] all accumulator checks behaved as expected"
 
 # -----------------------------------------------------------------------------
+# Compile-time limits on the number of products in the sums of the recurrent
+# cells, the mixture-of-experts routers and QAnfis.
+# -----------------------------------------------------------------------------
+# Clean, qsum_static_regressions.cpp must build at C++14 and C++17. Each
+# QSUM_BAD=n build asks one sum for more than its accumulator holds, and must be
+# refused with the message that names the layer.
+QSUM_REG     = qsum_static_regressions.cpp
+QSUM_REG_OUT = ./output/qsum_static_regressions
+QSUM_BAD     = \
+                 "1|QLSTMCell: an int32 sum" \
+                 "2|QLSTMCell: an int32 sum" \
+                 "3|QGRUCell: an int32 sum" \
+                 "4|QGRUCell: an int32 sum" \
+                 "5|QCfCCell: an int32 sum" \
+                 "6|QCfCCell: an int32 sum" \
+                 "7|QCfCCell: an int32 sum" \
+                 "8|QLSTMSequence: an int32 sum" \
+                 "9|QLSTMSequence: an int32 sum" \
+                 "10|QMixtureOfExperts: AccumType cannot hold the router's sum" \
+                 "11|QTopKMixtureOfExperts: AccumType cannot hold the router's sum" \
+                 "12|QAnfis: AccumType cannot hold a consequent's sum" \
+                 "13|QMixtureOfExperts: AccumType cannot hold the router's sum" \
+                 "14|QAnfis: AccumType cannot hold a consequent's sum"
+
+.PHONY: qsum_static_regressions
+qsum_static_regressions:
+	$(MKDIR)
+	@for std in c++14 c++17; do \
+		echo "[qsum] clean build at -std=$$std"; \
+		$(CC) -std=$$std $(WARN) -o $(QSUM_REG_OUT) $(QSUM_REG) $(INCLUDES) && $(QSUM_REG_OUT) || exit 1; \
+	done
+	@for bad in $(QSUM_BAD); do \
+		echo "[qsum] must fail: $${bad#*|}"; \
+		$(CC) $(WARN) $(EXPECT_FAIL) -DQSUM_BAD=$${bad%%|*} -c $(QSUM_REG) -o /dev/null $(INCLUDES) 2>&1 | grep -qF "$${bad#*|}" || { echo "[qsum] FAIL: bad build $${bad%%|*} was not refused as expected"; exit 1; }; \
+	done
+	@echo "[qsum] all product counts behaved as expected"
+
+# -----------------------------------------------------------------------------
 # Compile-time class limit of the softmax in a DenseHead (cpp/densehead.hpp)
 # and in a network with a classifier output layer.
 # -----------------------------------------------------------------------------

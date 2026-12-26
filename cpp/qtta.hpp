@@ -26,6 +26,7 @@
 
 #include "include/tinymind_platform.hpp"
 #include "qaffine.hpp"
+#include "qexactsum.hpp"
 #include "qconv2d.hpp"
 #include "qdepthwiseconv2d.hpp"
 #include "qpointwiseconv2d.hpp"
@@ -173,7 +174,7 @@ namespace tinymind {
                 const std::size_t ow = pixel % Layer::OutputWidth;
                 const int32_t zeroPoint = static_cast<int32_t>(layer.input_zero_point);
                 const W* const filter = layer.weights + channel * Layer::WeightsPerFilter;
-                int32_t acc = bias;
+                typename ProductSumType<I, W, int32_t, Layer::WeightsPerFilter>::type acc = 0;
                 for (std::size_t kh = 0; kh < KH_; ++kh)
                 {
                     const std::size_t ihPadded = oh * SH_ + kh;
@@ -198,7 +199,7 @@ namespace tinymind {
                         }
                     }
                 }
-                return acc;
+                return addBias<int32_t>(static_cast<int64_t>(acc), bias);
             }
         };
 
@@ -221,7 +222,7 @@ namespace tinymind {
                 const std::size_t oh = pixel / Layer::OutputWidth;
                 const std::size_t ow = pixel % Layer::OutputWidth;
                 const int32_t zeroPoint = static_cast<int32_t>(layer.input_zero_point);
-                int32_t acc = bias;
+                typename ProductSumType<I, W, int32_t, Layer::WeightsPerChannel>::type acc = 0;
                 for (std::size_t kh = 0; kh < KH_; ++kh)
                 {
                     const std::size_t ihPadded = oh * SH_ + kh;
@@ -244,7 +245,7 @@ namespace tinymind {
                         acc += (x - zeroPoint) * w;
                     }
                 }
-                return acc;
+                return addBias<int32_t>(static_cast<int64_t>(acc), bias);
             }
         };
 
@@ -264,12 +265,12 @@ namespace tinymind {
                 const int32_t zeroPoint = static_cast<int32_t>(layer.input_zero_point);
                 const InputType* const x = input + pixel * C_;
                 const W* const w = layer.weights + channel * C_;
-                int32_t acc = bias;
+                typename ProductSumType<I, W, int32_t, C_>::type acc = 0;
                 for (std::size_t c = 0; c < C_; ++c)
                 {
                     acc += (static_cast<int32_t>(x[c]) - zeroPoint) * static_cast<int32_t>(w[c]);
                 }
-                return acc;
+                return addBias<int32_t>(static_cast<int64_t>(acc), bias);
             }
         };
 
