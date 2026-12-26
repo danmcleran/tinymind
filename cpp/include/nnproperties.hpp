@@ -126,12 +126,18 @@ namespace tinymind {
         typedef typename SourceType::FullWidthValueType FullWidthValueType;
         typedef int64_t ParsedValueType;
 
+        // A raw fixed-point value, limited to the format: past its ends the
+        // nearest value it holds, not the one that is left when bits are cut
+        // off, which often has the wrong sign.
         static int64_t parseValue(char const* const buffer)
         {
-            int64_t value;
+            static_assert(SourceType::NumberOfFixedBits + SourceType::NumberOfFractionalBits + (SourceType::IsSigned ? 0u : 1u) <= 64u,
+                          "ValueParser: a raw value of this format does not fit int64_t.");
+            const int64_t largest = static_cast<int64_t>(SourceType::QFormatMaxValue());
+            const int64_t smallest = static_cast<int64_t>(SourceType::QFormatMinValue());
             char* endPtr;
-            value = strtoll(buffer, &endPtr, 10);
-            return value;
+            const int64_t value = strtoll(buffer, &endPtr, 10);
+            return (value > largest) ? largest : ((value < smallest) ? smallest : value);
         }
     };
 
@@ -563,6 +569,35 @@ namespace tinymind {
             FullPrecisionStreamGuard(const FullPrecisionStreamGuard&) = delete;
             FullPrecisionStreamGuard& operator=(const FullPrecisionStreamGuard&) = delete;
         };
+
+        // The next line of a weight file as a weight. When the file has no
+        // more lines the weight is 0 and the result false.
+        template<typename SourceType, typename DestinationType>
+        bool readWeight(std::ifstream& inFile, DestinationType& weight)
+        {
+            char buffer[256] = {};
+            const bool read = !inFile.getline(buffer, 255).fail();
+            weight = ValueConverter<SourceType, DestinationType>::convertToDestinationType(
+                ValueParser<SourceType>::parseValue(read ? buffer : "0"));
+            return read;
+        }
+
+        // Every weight of a network, in LayoutType's order.
+        template<typename LayoutType, typename SourceType, typename DestinationType, typename NeuralNetworkType>
+        bool loadWeights(NeuralNetworkType& neuralNetwork, std::ifstream& inFile)
+        {
+            NetworkWeightLocation loc;
+            bool complete = true;
+
+            for (size_t k = 0; LayoutType::locate(k, loc); ++k)
+            {
+                DestinationType weight;
+                complete = readWeight<SourceType>(inFile, weight) && complete;
+                LayoutType::set(neuralNetwork, loc, weight);
+            }
+
+            return complete;
+        }
     } // namespace detail
 
     /**
@@ -581,22 +616,15 @@ namespace tinymind {
         static const size_t NumberOfHiddenLayerNeurons = NeuralNetworkType::NumberOfHiddenLayerNeurons;
         static const size_t NumberOfOutputLayerNeurons = NeuralNetworkType::NumberOfOutputLayerNeurons;
 
+        /**
+         * Reads one value per line, limited to DestinationType's range.
+         * Returns false if the file has fewer lines than the network has
+         * weights; the weights that are missing are 0.
+         */
         template<typename SourceType, typename DestinationType>
-        static void loadNetworkWeights(NeuralNetworkType& neuralNetwork, std::ifstream& inFile)
+        static bool loadNetworkWeights(NeuralNetworkType& neuralNetwork, std::ifstream& inFile)
         {
-            typedef ValueParser<SourceType> ValueParserType;
-            typedef ValueConverter<SourceType, DestinationType> ValueConverterType;
-            typedef typename ValueParserType::ParsedValueType ParsedValueType;
-            char buffer[256];
-            ParsedValueType weight;
-            detail::NetworkWeightLocation loc;
-
-            for (size_t k = 0; LayoutType::locate(k, loc); ++k)
-            {
-                inFile.getline(buffer, 255);
-                weight = ValueParserType::parseValue(buffer);
-                LayoutType::set(neuralNetwork, loc, ValueConverterType::convertToDestinationType(weight));
-            }
+            return detail::loadWeights<LayoutType, SourceType, DestinationType>(neuralNetwork, inFile);
         }
 
         template<typename SourceType, typename DestinationType>
@@ -721,22 +749,15 @@ namespace tinymind {
 
         static_assert(NeuralNetworkType::NeuralNetworkHasRecurrentLayer, "RecurrentNetworkPropertiesFileManager needs a recurrent network; use NetworkPropertiesFileManager.");
 
+        /**
+         * Reads one value per line, limited to DestinationType's range.
+         * Returns false if the file has fewer lines than the network has
+         * weights; the weights that are missing are 0.
+         */
         template<typename SourceType, typename DestinationType>
-        static void loadNetworkWeights(NeuralNetworkType& neuralNetwork, std::ifstream& inFile)
+        static bool loadNetworkWeights(NeuralNetworkType& neuralNetwork, std::ifstream& inFile)
         {
-            typedef ValueParser<SourceType> ValueParserType;
-            typedef ValueConverter<SourceType, DestinationType> ValueConverterType;
-            typedef typename ValueParserType::ParsedValueType ParsedValueType;
-            char buffer[256];
-            ParsedValueType weight;
-            detail::NetworkWeightLocation loc;
-
-            for (size_t k = 0; LayoutType::locate(k, loc); ++k)
-            {
-                inFile.getline(buffer, 255);
-                weight = ValueParserType::parseValue(buffer);
-                LayoutType::set(neuralNetwork, loc, ValueConverterType::convertToDestinationType(weight));
-            }
+            return detail::loadWeights<LayoutType, SourceType, DestinationType>(neuralNetwork, inFile);
         }
 
         static void storeNetworkWeights(NeuralNetworkType& neuralNetwork, std::ofstream& outFile, char const* const delimiter = "\n")
@@ -777,85 +798,108 @@ namespace tinymind {
         static const size_t SplineDegree = KanNetworkType::KanSplineDegree;
         static const size_t NumberOfCoefficients = GridSize + SplineDegree;
 
+        /**
+         * Reads one value per line, limited to DestinationType's range.
+         * Returns false if the file has fewer lines than the network has
+         * weights; the weights that are missing are 0.
+         */
         template<typename SourceType, typename DestinationType>
-        static void loadNetworkWeights(KanNetworkType& network, std::ifstream& inFile)
+        static bool loadNetworkWeights(KanNetworkType& network, std::ifstream& inFile)
         {
-            char buffer[256];
+            ConnectionLoader<SourceType, DestinationType> loader(inFile);
+            forEachConnection(network, loader);
 
-            // Input layer: each neuron has NumberOfHiddenLayerNeurons outgoing KAN connections
-            for (uint32_t i = 0; i < NumberOfInputLayerNeurons; ++i)
-            {
-                for (uint32_t h = 0; h < NumberOfHiddenLayerNeurons; ++h)
-                {
-                    loadKanConnection(network.getInputLayer().getNeuron(i)->getConnection(h),
-                                     inFile, buffer);
-                }
-            }
-
-            // Last hidden layer: each neuron has NumberOfOutputLayerNeurons outgoing KAN connections
-            for (uint32_t h = 0; h < NumberOfHiddenLayerNeurons; ++h)
-            {
-                for (uint32_t o = 0; o < NumberOfOutputLayerNeurons; ++o)
-                {
-                    loadKanConnection(network.getLastHiddenLayer().getNeuron(h)->getConnection(o),
-                                     inFile, buffer);
-                }
-            }
+            return loader.mComplete;
         }
 
         static void storeNetworkWeights(KanNetworkType& network, std::ofstream& outFile, char const* const delimiter = "\n")
         {
-            // Input layer
-            for (uint32_t i = 0; i < NumberOfInputLayerNeurons; ++i)
-            {
-                for (uint32_t h = 0; h < NumberOfHiddenLayerNeurons; ++h)
-                {
-                    storeKanConnection(network.getInputLayer().getNeuron(i)->getConnection(h),
-                                      outFile, delimiter);
-                }
-            }
-
-            // Last hidden layer
-            for (uint32_t h = 0; h < NumberOfHiddenLayerNeurons; ++h)
-            {
-                for (uint32_t o = 0; o < NumberOfOutputLayerNeurons; ++o)
-                {
-                    storeKanConnection(network.getLastHiddenLayer().getNeuron(h)->getConnection(o),
-                                      outFile, delimiter);
-                }
-            }
+            const detail::FullPrecisionStreamGuard precisionGuard(outFile);
+            ConnectionStorer storer(outFile, delimiter);
+            forEachConnection(network, storer);
         }
 
     private:
-        template<typename ConnectionType>
-        static void loadKanConnection(ConnectionType* conn, std::ifstream& inFile, char* buffer)
+        template<typename SourceType, typename DestinationType>
+        struct ConnectionLoader
         {
-            typedef ValueParser<ValueType> ValueParserType;
-
-            // Base weight
-            inFile.getline(buffer, 255);
-            conn->setBaseWeight(ValueParserType::parseValue(buffer));
-
-            // Spline weight
-            inFile.getline(buffer, 255);
-            conn->setSplineWeight(ValueParserType::parseValue(buffer));
-
-            // Spline coefficients
-            for (uint32_t c = 0; c < NumberOfCoefficients; ++c)
+            explicit ConnectionLoader(std::ifstream& inFile) : mComplete(true), mInFile(inFile)
             {
-                inFile.getline(buffer, 255);
-                conn->setCoefficient(c, ValueParserType::parseValue(buffer));
             }
+
+            template<typename ConnectionType>
+            void operator()(ConnectionType& connection)
+            {
+                connection.setBaseWeight(next());
+                connection.setSplineWeight(next());
+
+                for (uint32_t c = 0; c < NumberOfCoefficients; ++c)
+                {
+                    connection.setCoefficient(c, next());
+                }
+            }
+
+            bool mComplete;
+
+        private:
+            DestinationType next()
+            {
+                DestinationType weight;
+                mComplete = detail::readWeight<SourceType>(mInFile, weight) && mComplete;
+
+                return weight;
+            }
+
+            std::ifstream& mInFile;
+        };
+
+        struct ConnectionStorer
+        {
+            ConnectionStorer(std::ofstream& outFile, char const* const delimiter) : mOutFile(outFile), mDelimiter(delimiter)
+            {
+            }
+
+            template<typename ConnectionType>
+            void operator()(const ConnectionType& connection)
+            {
+                mOutFile << connection.getBaseWeight() << mDelimiter;
+                mOutFile << connection.getSplineWeight() << mDelimiter;
+
+                for (uint32_t c = 0; c < NumberOfCoefficients; ++c)
+                {
+                    mOutFile << connection.getCoefficient(c) << mDelimiter;
+                }
+            }
+
+        private:
+            std::ofstream& mOutFile;
+            char const* const mDelimiter;
+        };
+
+        // The connections of every layer, in the order of the file.
+        template<typename Visitor>
+        static void forEachConnection(KanNetworkType& network, Visitor& visitor)
+        {
+            visitLayer<NumberOfInputLayerNeurons, NumberOfHiddenLayerNeurons>(network.getInputLayer(), visitor);
+
+            for (size_t layer = 0; layer < NumberOfInnerHiddenLayers; ++layer)
+            {
+                visitLayer<NumberOfHiddenLayerNeurons, NumberOfHiddenLayerNeurons>(
+                    network.getPointerToInnerHiddenLayers()[layer], visitor);
+            }
+
+            visitLayer<NumberOfHiddenLayerNeurons, NumberOfOutputLayerNeurons>(network.getLastHiddenLayer(), visitor);
         }
 
-        template<typename ConnectionType>
-        static void storeKanConnection(const ConnectionType* conn, std::ofstream& outFile, char const* const delimiter)
+        template<size_t Neurons, size_t Connections, typename LayerType, typename Visitor>
+        static void visitLayer(LayerType& layer, Visitor& visitor)
         {
-            outFile << conn->getBaseWeight() << delimiter;
-            outFile << conn->getSplineWeight() << delimiter;
-            for (uint32_t c = 0; c < NumberOfCoefficients; ++c)
+            for (uint32_t n = 0; n < Neurons; ++n)
             {
-                outFile << conn->getCoefficient(c) << delimiter;
+                for (uint32_t c = 0; c < Connections; ++c)
+                {
+                    visitor(*layer.getNeuron(n)->getConnection(c));
+                }
             }
         }
     };

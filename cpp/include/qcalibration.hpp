@@ -322,6 +322,8 @@ namespace tinymind {
      * two input rescalers and the output rescaler so the int32
      * intermediate has enough head room without overflowing.
      *
+     * left_shift is limited to [0, 31], as in the layer.
+     *
      * Output: writes into the int32 fields of `out`. The struct shape
      * matches QAdd<>; caller copies these values into the layer.
      */
@@ -339,6 +341,9 @@ namespace tinymind {
     inline QAddParams buildQAddParams(float input_a_scale, float input_b_scale,
                                       float output_scale, int32_t left_shift = 20)
     {
+        // The range the layer computes with; it limits left_shift the same way.
+        left_shift = (left_shift < 0) ? 0 : ((left_shift > 31) ? 31 : left_shift);
+
         QAddParams out;
         out.left_shift = left_shift;
 
