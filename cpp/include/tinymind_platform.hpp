@@ -54,6 +54,17 @@
 #endif
 
 /*
+ * TINYMIND_COLD marks a function that hardly ever runs: GCC and Clang build
+ * it for size at every optimization level, and treat the branch that calls
+ * it as unlikely (see detail::exactForward in qexactsum.hpp).
+ */
+#if defined(__GNUC__) || defined(__clang__)
+#define TINYMIND_COLD __attribute__((cold))
+#else
+#define TINYMIND_COLD
+#endif
+
+/*
  * TINYMIND_ALWAYS_INLINE inlines a small helper that a kernel calls from
  * more than one place, where a compiler would otherwise keep it out of line
  * and pass its results through memory (see convSingleChannelBlock in

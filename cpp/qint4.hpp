@@ -25,6 +25,7 @@
 #include "include/tinymind_platform.hpp"
 #include "include/simd/simd_dispatch.hpp"
 #include "qaffine.hpp"
+#include "qexactsum.hpp"
 #include "qconv2d.hpp"
 #include "qdepthwiseconv2d.hpp"
 
@@ -304,6 +305,17 @@ namespace tinymind {
             const AccumulatorType* const layerBiases = biases;
             const int32_t zp = static_cast<int32_t>(input_zero_point);
             const Requantizer<AccumulatorType, OutputType>* const rqs = requantizers;
+            if (detail::needsExactSum<detail::BiasRoom<InputType, Int4Weights, AccumulatorType, NumInputs_> >(
+                    layerBiases, NumOutputs_))
+            {
+                typedef detail::WeightArray<Int4Weights> Weights;
+                static const detail::SumShape shape = {1, 1, NumInputs_, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, NumOutputs_, 1, true, false,
+                                                       Weights::tableBits, Weights::elementsPerTable, Weights::tableStride};
+                detail::exactForward<typename Weights::ExactTag, InputType, AccumulatorType, OutputType>(
+                    shape, input, output, packed, layerBiases, input_zero_point, rqs);
+                return;
+            }
+
             qint4_detail::denseForward<InputType, AccumulatorType, OutputType, NumInputs_, NumOutputs_>(
                 input, packed, layerBiases, zp, rqs, output);
         }
@@ -458,6 +470,18 @@ namespace tinymind {
             const InputType inputZeroPoint = input_zero_point;
             const int32_t zp = static_cast<int32_t>(inputZeroPoint);
             const Requantizer<AccumulatorType, OutputType>* const rqs = requantizers;
+
+            if (detail::needsExactSum<detail::BiasRoom<InputType, Int4Weights, AccumulatorType, WeightsPerFilter> >(
+                    layerBiases, NumFilters_))
+            {
+                typedef detail::WeightArray<Int4Weights> Weights;
+                static const detail::SumShape shape = {H_, W_, InChannels_, KH_, KW_, StrideH_, StrideW_, 1, 1, PadTop_, PadLeft_,
+                                                       OutputHeight, OutputWidth, NumFilters_, 1, true, false,
+                                                       Weights::tableBits, Weights::elementsPerTable, Weights::tableStride};
+                detail::exactForward<typename Weights::ExactTag, InputType, AccumulatorType, OutputType>(
+                    shape, input, output, packed, layerBiases, inputZeroPoint, rqs);
+                return;
+            }
 
             typename detail::ConvRowSource<InputType, H_, W_, InChannels_, KH_, StrideH_,
                                            PadTop_, PadBottom_, PadLeft_, PadRight_>::type source(input, inputZeroPoint);

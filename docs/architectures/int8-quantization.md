@@ -100,6 +100,8 @@ The two helpers `saturatingRoundingDoublingHighMul` and `roundingDivideByPOT` fo
 
 Dense layers (`QDense`, and the pointwise layers on a single pixel) call the requantizer once per output, so `apply`'s saturating path, which typical layers never take, still sits in their output loop. On Thumb-1 (Cortex-M0/M0+) that cost GCC at `-O2` registers its dot product needed, and the L031 MLP ran 36% slower. With `TINYMIND_SPLIT_REQUANTIZER_FORMS`, on by default for GCC on Thumb-1 only, those layers check `Requantizer::oneRounding()` once per layer and run a copy of the loop that calls `applyOneRounding()`, which gives the same result without that path. Other compilers and cores measured slower with the split and keep a single loop.
 
+**No sum wraps.** A weight layer checks its biases at the start of every `forward()`. If one leaves the `int32_t` accumulator too little room for the layer's largest possible sum, or the layer has more than 65,793 weights per output, it takes a slower path that sums in 64 bits and limits the result to `int32_t`. Ordinary biases are nowhere near that, and the layer then runs its usual kernel; the check cost 0.1% to 5.5% of whole-model time on the NUCLEO boards, the most on a small MLP, and the extra path 1.2 to 2.5 KB of code.
+
 ## Layer Family
 
 All layers are templated on `<InputType, WeightType, AccumType, OutputType>` (plus shape/size constants). Each carries its own `Requantizer` and accepts caller-owned weight / bias / lookup-table buffers — the same model can be built once on the host and re-used across many MCU targets.
