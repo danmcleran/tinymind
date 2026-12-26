@@ -253,6 +253,8 @@ typedef tinymind::QValue<8, 8, true> WrappingQ8_8Type;
 
 `MinMaxSaturatePolicy` is especially important for neural network training with fixed-point, where accumulated gradients or large learning rates can push values beyond the representable range.
 
+The policy applies to the operators of `QValue`. Where a layer adds up many values, or takes a difference that a narrow format often cannot hold, the library uses a wider integer ([`widearithmetic.hpp`](https://github.com/danmcleran/tinymind/blob/master/cpp/widearithmetic.hpp)) and limits only the result, whatever the policy: the mean squared error, the output error that training follows, batch normalization, `DenseHead`, `PrototypeHead` and ANFIS work this way. Inside a `NeuralNetwork`, the sums and the weight updates still follow the policy.
+
 # 128-Bit Support
 
 On platforms that support `__int128` (GCC, Clang), QValue can use up to 64 bits total (e.g. Q32.32) because intermediate multiplication and division results use 128-bit arithmetic. On platforms without `__int128`, the maximum is 32 bits total (e.g. Q16.16) with 64-bit intermediates.

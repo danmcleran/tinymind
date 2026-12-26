@@ -11,6 +11,24 @@ tinymind, TensorFlow Lite for Microcontrollers (TFLM, now LiteRT for Microcontro
 {: .note }
 Re-measured 2026-12-14 at #388: the framework comparisons were re-run whole on all three boards, and every tier1 image whose code #388 changed; the rest were checked identical, instruction for instruction. At #390 (2026-12-14) the x86 host timings of tinymind were re-run; its Cortex-M images were checked identical to #389's. At #386 (2026-12-13) the framework comparisons were also re-run whole on all three boards, and the tier1 workloads' scalar and Cortex-M0+ images too; tier1's F411 and H753 SMLAD images were checked byte-identical to the previous build and not re-run; the x86 host timings of tinymind were re-run, and TFLM's were not. The code is in [`benchmarks/framework_comparison_f411`](https://github.com/danmcleran/tinymind/tree/master/benchmarks/framework_comparison_f411). These are numbers from three boards, one compiler and five models. They describe this setup, not every workload. Updated after [#192](https://github.com/danmcleran/tinymind/pull/192), [#195](https://github.com/danmcleran/tinymind/pull/195), [#198](https://github.com/danmcleran/tinymind/pull/198), [#199](https://github.com/danmcleran/tinymind/pull/199), [#202](https://github.com/danmcleran/tinymind/pull/202), [#204](https://github.com/danmcleran/tinymind/pull/204), [#208](https://github.com/danmcleran/tinymind/pull/208), [#210](https://github.com/danmcleran/tinymind/pull/210) and [#211](https://github.com/danmcleran/tinymind/pull/211), nine tinymind fixes this benchmark prompted (see [what changed](#what-changed-since-the-first-run)), after [#229](https://github.com/danmcleran/tinymind/pull/229) and [#273](https://github.com/danmcleran/tinymind/pull/273), which the MLPerf Tiny models prompted, after [#275](https://github.com/danmcleran/tinymind/pull/275), a Cortex-M0+ fix an earlier refresh prompted, after #386, which made the portable scalar kernels faster, and after #388, which sped up the scalar dense and pointwise layers and the strided depthwise layers.
 
+Since these runs, v29.0 added checks of biases (#432) and requantizer shifts (#437) to every int8 weight layer. They run once per layer call, so they cost a small model the most. The framework comparison tables on this page are from before the checks. These are the models timed again, with the same results bit for bit:
+
+| Board | Model | Flags | Before | v29.0 |
+|---|---|---|---:|---:|
+| F411 | MLP, scalar | `-O2` | 14,347 | 15,322 (+6.8%) |
+| F411 | MLP, scalar | `-O3` | 13,464 | 14,304 (+6.2%) |
+| F411 | MLP, SMLAD | `-O2` | 10,037 | 10,940 (+9.0%) |
+| F411 | MLP, SMLAD | `-O3` | 9,664 | 10,373 (+7.3%) |
+| F411 | KWS, scalar | `-O2` | 203,532 | 204,796 (+0.6%) |
+| F411 | KWS, scalar | `-O3` | 178,691 | 180,564 (+1.0%) |
+| F411 | KWS, SMLAD | `-O3` | 166,194 | 169,464 (+2.0%) |
+| F411 | MLPerf Tiny KWS, SMLAD | `-O3` | 7,970,167 | 8,092,150 (+1.5%) |
+| F411 | ResNet-8, scalar | `-O3` | 49,285,640 | 50,026,039 (+1.5%) |
+| L031 | MLP | `-O2` | 33,010 | 35,198 (+6.6%) |
+| L031 | MLP | `-O3` | 32,644 | 35,503 (+8.8%) |
+
+The images also grow, by 1.2 to 2.5 KB for the bias check. The H753 was not timed again.
+
 ## Setup
 
 | | |
