@@ -25,8 +25,8 @@ APPLY_TYPES := int8_t uint8_t int16_t int32_t
 # QAdd's FastAddInput takes shifts 0..31.
 ADDIN_SHIFTS := $(shell seq 0 31)
 
-# Bitwuzla does not finish these in one piece (over three hours, with four
-# different seeds), although the jobs next to them take under a minute. Each
+# Bitwuzla does not finish these in one piece (it was stopped after more than
+# three hours), although the jobs next to them take under a minute. Each
 # runs once per case of the harness's splitCase(); the cases job proves that
 # every input falls into one of the CASES that are run.
 SPLIT := apply_uint8_t_32

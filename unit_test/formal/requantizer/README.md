@@ -62,8 +62,8 @@ operands, which covers every call site. `select_props.sh` makes the selection;
 every other check CBMC generates is kept.
 
 One job is run in parts. Bitwuzla did not finish `apply_uint8_t_32` in over
-three hours, with four different seeds, although the jobs next to it take
-under a minute. The Makefile's `SPLIT` list names such jobs. Each runs once
+three hours, nor in an hour and a half with each of three other seeds,
+although the jobs next to it take under a minute. The Makefile's `SPLIT` list names such jobs. Each runs once
 per case of the harness's `splitCase()`, as `case_<n>_<job>`: one case for
 each pair of signs of the accumulator and the multiplier, except that the
 pair with both negative, the hard one, is split 16 ways by the two bits below
