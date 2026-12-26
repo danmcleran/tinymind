@@ -146,6 +146,56 @@ namespace tinymind {
         return static_cast<int32_t>(static_cast<uint32_t>(v >> 32)) >> (exponent - 1);
     }
 
+    namespace detail
+    {
+        // multiplyByQuantizedMultiplier() for a shift known to lie in
+        // [-31, 31], as every Requantizer's does.
+        inline int32_t multiplyInRange(int32_t x, int32_t multiplier, int32_t shift)
+        {
+            const int32_t left_shift  = (shift < 0) ? -shift : 0;
+            const int32_t right_shift = (shift > 0) ?  shift : 0;
+
+            // Left-shift, saturating to the int32 rails before the Q0.31
+            // multiply. The plain `x * (1 << left_shift)` was signed-overflow
+            // UB: `1 << left_shift` itself overflows at left_shift >= 31, and the
+            // int32 product overflows for a large accumulator at moderate
+            // left_shift. Saturation leaves in-contract (small left_shift)
+            // inputs unchanged and only replaces the UB of out-of-contract ones.
+            //
+            // The range test is done in int32 rather than by shifting in int64:
+            // the result is the same, but Cortex-M0+ has no 32x32->64 multiply,
+            // so the int64 form costs a libgcc __aeabi_lmul plus 64-bit compares
+            // on every left-shifting call.
+            int32_t shifted = x;
+            if (left_shift > 30)
+            {
+                // Any non-zero x saturates; 2^31 itself is not representable.
+                shifted = (x > 0) ? INT32_MAX : ((x < 0) ? INT32_MIN : 0);
+            }
+            else if (left_shift > 0)
+            {
+                // x * 2^left_shift fits int32 exactly when x lies in
+                // [-2^(31 - left_shift), 2^(31 - left_shift) - 1].
+                const int32_t limit = INT32_MAX >> left_shift;
+                if (x > limit)
+                {
+                    shifted = INT32_MAX;
+                }
+                else if (x < -limit - 1)
+                {
+                    shifted = INT32_MIN;
+                }
+                else
+                {
+                    shifted = x * (static_cast<int32_t>(1) << left_shift);
+                }
+            }
+
+            const int32_t mul = saturatingRoundingDoublingHighMul(shifted, multiplier);
+            return roundingDivideByPOT(mul, right_shift);
+        }
+    }
+
     /**
      * Combine saturatingRoundingDoublingHighMul with roundingDivideByPOT,
      * and handle the left-shift case (shift < 0) up front. This is the
@@ -157,51 +207,14 @@ namespace tinymind {
      * directly when they need the int32 intermediate before the final
      * Requantizer; the existing Requantizer.apply continues to call the
      * primitives separately for back-compat.
+     *
+     * Any shift is allowed: a ratio below 2^-32 rounds every x to 0, and
+     * every left shift from 31 up gives the same result.
      */
     inline int32_t multiplyByQuantizedMultiplier(int32_t x, int32_t multiplier,
                                                  int32_t shift)
     {
-        const int32_t left_shift  = (shift < 0) ? -shift : 0;
-        const int32_t right_shift = (shift > 0) ?  shift : 0;
-
-        // Left-shift, saturating to the int32 rails before the Q0.31
-        // multiply. The plain `x * (1 << left_shift)` was signed-overflow
-        // UB: `1 << left_shift` itself overflows at left_shift >= 31, and the
-        // int32 product overflows for a large accumulator at moderate
-        // left_shift. Saturation leaves in-contract (small left_shift)
-        // inputs unchanged and only replaces the UB of out-of-contract ones.
-        //
-        // The range test is done in int32 rather than by shifting in int64:
-        // the result is the same, but Cortex-M0+ has no 32x32->64 multiply,
-        // so the int64 form costs a libgcc __aeabi_lmul plus 64-bit compares
-        // on every left-shifting call.
-        int32_t shifted = x;
-        if (left_shift > 30)
-        {
-            // Any non-zero x saturates; 2^31 itself is not representable.
-            shifted = (x > 0) ? INT32_MAX : ((x < 0) ? INT32_MIN : 0);
-        }
-        else if (left_shift > 0)
-        {
-            // x * 2^left_shift fits int32 exactly when x lies in
-            // [-2^(31 - left_shift), 2^(31 - left_shift) - 1].
-            const int32_t limit = INT32_MAX >> left_shift;
-            if (x > limit)
-            {
-                shifted = INT32_MAX;
-            }
-            else if (x < -limit - 1)
-            {
-                shifted = INT32_MIN;
-            }
-            else
-            {
-                shifted = x * (static_cast<int32_t>(1) << left_shift);
-            }
-        }
-
-        const int32_t mul = saturatingRoundingDoublingHighMul(shifted, multiplier);
-        return roundingDivideByPOT(mul, right_shift);
+        return (shift > 31) ? 0 : detail::multiplyInRange(x, multiplier, (shift < -31) ? -31 : shift);
     }
 
     /**
@@ -235,11 +248,12 @@ namespace tinymind {
      * The qmin/qmax fields drive saturation to the destination domain
      * (e.g. -128/127 for symmetric int8, 0/255 for uint8).
      *
-     * Contract: -31 <= shift <= 31 (quantizeMultiplier always returns such
-     * a pair). A larger right shift is undefined behaviour in the shifts
-     * below; a left shift of 31 or more already saturates every non-zero
-     * accumulator, so -31 loses nothing. Every multiplier, zero point and
-     * clamp bound is allowed. unit_test/formal/requantizer proves apply()
+     * The shift lies in [-31, 31]: the constructor sees to it,
+     * quantizeMultiplier always returns such a pair, and a weight blob with
+     * any other is refused. A larger right shift assigned to the field is
+     * undefined behaviour in the shifts below; apply() does not check it,
+     * which would cost the dense layers up to 8%. Every multiplier, zero
+     * point and clamp bound is allowed. unit_test/formal/requantizer proves apply()
      * free of undefined behaviour and equal to gemmlowp's two-step
      * definition, computed exactly, over that whole domain.
      */
@@ -285,6 +299,22 @@ namespace tinymind {
         DstStorageType qmin;
         DstStorageType qmax;
 
+        // Uninitialized, or all zero from {}.
+        Requantizer() = default;
+
+        /**
+         * Puts the shift in [-31, 31], where apply() is defined, without
+         * changing a result: past 31 to the right every accumulator scales
+         * to 0, as with multiplier 0, and past 31 to the left it saturates
+         * as it does at 31.
+         */
+        constexpr Requantizer(const int32_t multiplier_, const int32_t shift_, const DstStorageType zeroPoint_,
+                              const DstStorageType qmin_, const DstStorageType qmax_)
+            : multiplier((shift_ > 31) ? 0 : multiplier_), shift((shift_ > 31) ? 0 : ((shift_ < -31) ? -31 : shift_)),
+              zero_point(zeroPoint_), qmin(qmin_), qmax(qmax_)
+        {
+        }
+
         /**
          * True when apply() takes the one-rounding path: multiplier >= 0 and
          * shift >= 2 (a scale ratio below 0.25), in one sign test.
@@ -322,7 +352,7 @@ namespace tinymind {
                 // overflows (UB) for a large accumulator under a scale ratio
                 // above 1, where the result can only saturate anyway. In
                 // contract the two forms agree bit for bit.
-                scaled = multiplyByQuantizedMultiplier(static_cast<int32_t>(acc), multiplier, shift);
+                scaled = detail::multiplyInRange(static_cast<int32_t>(acc), multiplier, shift);
 
                 // This path can return values near the int32 rails, where
                 // adding the zero point below would overflow, so clamp first.
