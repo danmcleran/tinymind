@@ -126,10 +126,41 @@ BOOST_AUTO_TEST_CASE_TEMPLATE(qtrain_sums_stop_at_the_format, Q, TrainFormats)
     sumsStopAtTheFormat< ::tinymind::QConv2DBackward<Q, 2, 2, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0>, Q>();
 }
 
+// The input deltas that a layer has to give, in LSBs: the same layer run in
+// double on the raw values, where every sum below is exact, and limited to the
+// format once at the end.
+template<typename Q>
+int64_t limitedRaw(const double raw)
+{
+    return static_cast<int64_t>(std::max(static_cast<double>(Q::QFormatMinValue()),
+                                         std::min(static_cast<double>(Q::QFormatMaxValue()), raw)));
+}
+
+template<typename RealLayer, typename Q>
+std::vector<int64_t> exactInputDeltas(const std::vector<int8_t>& weights, const std::vector<Q>& weightScales,
+                                      const std::vector<Q>& deltas, const std::vector<Q>& start, const bool accumulate)
+{
+    const std::size_t channels = weightScales.size();
+    const std::vector<double> ones(channels, 1.0);
+    const ::tinymind::QTrainScales<double> scales = {1.0, 1.0, ones.data(), ones.data()};
+    std::vector<double> scaled, sums;
+    for (std::size_t k = 0; k < deltas.size(); ++k)
+    {
+        // A QValue product rounds down.
+        scaled.push_back(std::floor(static_cast<double>(deltas[k].getValue()) *
+                                    static_cast<double>(weightScales[k % channels].getValue()) * lsb<Q>()));
+    }
+    for (const Q& value : start) { sums.push_back(static_cast<double>(value.getValue())); }
+    RealLayer::inputDeltas(weights.data(), scales, scaled.data(), sums.data(), accumulate);
+    std::vector<int64_t> result;
+    for (const double sum : sums) { result.push_back(limitedRaw<Q>(sum)); }
+    return result;
+}
+
 // Every layer looks at its deltas and picks a sum in the format or in int64.
-// The choice must never show: for deltas of every size, the result is that of
-// the int64 sums.
-template<typename Layer, typename Q>
+// The choice must never show: for deltas of every size, the input deltas are
+// the exact ones, and the weights those of the int64 sums.
+template<typename Layer, typename RealLayer, typename Q>
 void choiceDoesNotShow(const std::size_t weightCount, const uint32_t seed)
 {
     typedef ::tinymind::detail::QTrainWide<Q> Wide;
@@ -170,12 +201,12 @@ void choiceDoesNotShow(const std::size_t weightCount, const uint32_t seed)
 
         for (int accumulate = 0; accumulate < 2; ++accumulate)
         {
-            std::vector<Q> chosen(start), wide(start);
+            std::vector<Q> chosen(start);
             Layer::inputDeltas(weights.data(), scales, deltas.data(), chosen.data(), accumulate != 0);
-            Layer::template inputDeltasWith<Wide>(weights.data(), scales, deltas.data(), wide.data(), accumulate != 0);
+            const std::vector<int64_t> exact = exactInputDeltas<RealLayer, Q>(weights, weightScales, deltas, start, accumulate != 0);
             for (std::size_t k = 0; k < inputs; ++k)
             {
-                mismatches += (chosen[k].getValue() != wide[k].getValue()) ? 1u : 0u;
+                mismatches += (static_cast<int64_t>(chosen[k].getValue()) != exact[k]) ? 1u : 0u;
             }
         }
 
@@ -193,17 +224,138 @@ void choiceDoesNotShow(const std::size_t weightCount, const uint32_t seed)
 
 BOOST_AUTO_TEST_CASE_TEMPLATE(qtrain_choice_of_sum_does_not_show, Q, TrainFormats)
 {
-    choiceDoesNotShow< ::tinymind::QPointwiseBackward<Q, 6, 3, 4>, Q>(12, 1u);
-    choiceDoesNotShow< ::tinymind::QDepthwiseBackward<Q, 5, 4, 3, 3, 3, 1, 1, 1, 1, 1, 1>, Q>(27, 2u);
-    choiceDoesNotShow< ::tinymind::QConv2DBackward<Q, 5, 4, 2, 3, 3, 1, 1, 3, 1, 1, 1, 1>, Q>(54, 3u);
+    using namespace ::tinymind;
+    choiceDoesNotShow<QPointwiseBackward<Q, 6, 3, 4>, QPointwiseBackward<double, 6, 3, 4>, Q>(12, 1u);
+    choiceDoesNotShow<QDepthwiseBackward<Q, 5, 4, 3, 3, 3, 1, 1, 1, 1, 1, 1>,
+                      QDepthwiseBackward<double, 5, 4, 3, 3, 3, 1, 1, 1, 1, 1, 1>, Q>(27, 2u);
+    choiceDoesNotShow<QConv2DBackward<Q, 5, 4, 2, 3, 3, 1, 1, 3, 1, 1, 1, 1>,
+                      QConv2DBackward<double, 5, 4, 2, 3, 3, 1, 1, 3, 1, 1, 1, 1>, Q>(54, 3u);
+    // Strides, and padding on one side only.
+    choiceDoesNotShow<QDepthwiseBackward<Q, 6, 7, 2, 3, 4, 2, 3, 0, 1, 1, 0>,
+                      QDepthwiseBackward<double, 6, 7, 2, 3, 4, 2, 3, 0, 1, 1, 0>, Q>(24, 6u);
+    choiceDoesNotShow<QConv2DBackward<Q, 6, 7, 2, 3, 4, 2, 3, 2, 0, 1, 1, 0>,
+                      QConv2DBackward<double, 6, 7, 2, 3, 4, 2, 3, 2, 0, 1, 1, 0>, Q>(48, 7u);
 }
 
 // The shapes and the format qtrain_tests.hpp runs with small deltas only.
 BOOST_AUTO_TEST_CASE(qtrain_choice_of_sum_does_not_show_in_small_layers)
 {
     typedef ::tinymind::QValue<24, 8, true> Q24_8;
-    choiceDoesNotShow< ::tinymind::QPointwiseBackward<Q16_16, 2, 3, 2>, Q16_16>(6, 4u);
-    choiceDoesNotShow< ::tinymind::QPointwiseBackward<Q24_8, 1, 1, 1>, Q24_8>(1, 5u);
+    using namespace ::tinymind;
+    choiceDoesNotShow<QPointwiseBackward<Q16_16, 2, 3, 2>, QPointwiseBackward<double, 2, 3, 2>, Q16_16>(6, 4u);
+    choiceDoesNotShow<QPointwiseBackward<Q24_8, 1, 1, 1>, QPointwiseBackward<double, 1, 1, 1>, Q24_8>(1, 5u);
+    choiceDoesNotShow<QPointwiseBackward<Q8_8, 1, 1, 3>, QPointwiseBackward<double, 1, 1, 3>, Q8_8>(3, 11u);
+}
+
+// A sum that leaves the format on the way and comes back.
+BOOST_AUTO_TEST_CASE(qtrain_sum_that_comes_back_is_exact)
+{
+    const Q8_8 one[3] = {fromReal<Q8_8>(1.0), fromReal<Q8_8>(1.0), fromReal<Q8_8>(1.0)};
+    const ::tinymind::QTrainScales<Q8_8> scales = {one[0], one[0], one, one};
+    const int8_t weights[3] = {1, 1, 1};
+    const Q8_8 deltas[3] = {fromReal<Q8_8>(100.0), fromReal<Q8_8>(100.0), fromReal<Q8_8>(-100.0)};
+    Q8_8 below;
+    ::tinymind::QPointwiseBackward<Q8_8, 1, 1, 3>::inputDeltas(weights, scales, deltas, &below);
+    BOOST_TEST(toReal(below) == 100.0);
+
+    // The same with a scaled delta that is itself past the format.
+    const Q8_8 two[3] = {fromReal<Q8_8>(2.0), fromReal<Q8_8>(2.0), fromReal<Q8_8>(1.0)};
+    const ::tinymind::QTrainScales<Q8_8> larger = {one[0], one[0], two, one};
+    const int8_t mixed[3] = {1, -1, 1};
+    ::tinymind::QPointwiseBackward<Q8_8, 1, 1, 3>::inputDeltas(mixed, larger, deltas, &below);
+    BOOST_TEST(toReal(below) == -100.0);
+
+    // Every window of a pool takes its delta to the middle input.
+    const int8_t input[5] = {0, 0, 5, 0, 0};
+    const int8_t output[3] = {5, 5, 5};
+    Q8_8 pooled[5];
+    ::tinymind::QMaxPoolBackward<Q8_8, 1, 5, 1, 1, 3, 1, 1, 0, 0, 0, 0>::inputDeltas(input, output, deltas, pooled);
+    BOOST_TEST(toReal(pooled[2]) == 100.0);
+}
+
+// Pools with overlapping windows, against the same pool in double. For the
+// average, each delta is a multiple of the window's size, so that the shares
+// are whole; without padding every window has that size.
+template<typename Q, std::size_t H, std::size_t W, std::size_t Channels, std::size_t KH, std::size_t KW, std::size_t SH, std::size_t SW, std::size_t Pad>
+void poolSumsAreExact(const uint32_t seed)
+{
+    using namespace ::tinymind;
+    typedef QMaxPoolBackward<Q, H, W, Channels, KH, KW, SH, SW, Pad, Pad, Pad, Pad> Max;
+    typedef QMaxPoolBackward<double, H, W, Channels, KH, KW, SH, SW, Pad, Pad, Pad, Pad> RealMax;
+    typedef QAvgPoolBackward<Q, H, W, Channels, KH, KW, SH, SW, 0, 0, 0, 0> Avg;
+    typedef QAvgPoolBackward<double, H, W, Channels, KH, KW, SH, SW, 0, 0, 0, 0> RealAvg;
+    typedef typename Q::FullWidthValueType Raw;
+    std::mt19937 rng(seed);
+    const PortableUniformInt anyInput(-4, 4);
+    const unsigned bits = Q::NumberOfFixedBits + Q::NumberOfFractionalBits;
+    std::size_t mismatches = 0;
+
+    for (unsigned round = 0; round < 40u * bits; ++round)
+    {
+        const int64_t divisor = static_cast<int64_t>(1) << (round % 5u);
+        std::vector<int8_t> input(Max::InputDeltaCount), output(Max::OutputDeltaCount);
+        for (int8_t& x : input) { x = static_cast<int8_t>(anyInput(rng)); }
+        for (std::size_t o = 0; o < output.size(); ++o)
+        {
+            const std::size_t c = o % Channels;
+            const std::size_t ow = (o / Channels) % Max::OutputWidth;
+            const std::size_t oh = o / Channels / Max::OutputWidth;
+            int largest = -128;
+            for (std::size_t r = oh * SH; r < oh * SH + KH; ++r)
+            {
+                for (std::size_t k = ow * SW; k < ow * SW + KW; ++k)
+                {
+                    if ((r >= Pad) && (r - Pad < H) && (k >= Pad) && (k - Pad < W))
+                    {
+                        largest = std::max(largest, static_cast<int>(input[((r - Pad) * W + (k - Pad)) * Channels + c]));
+                    }
+                }
+            }
+            output[o] = static_cast<int8_t>(largest);
+        }
+
+        std::vector<Q> start(Max::InputDeltaCount), deltas(Max::OutputDeltaCount), shares(Avg::OutputDeltaCount);
+        std::vector<double> realDeltas, realShares;
+        for (Q& d : start) { d.setValue(static_cast<Raw>(static_cast<int64_t>(static_cast<Raw>(rng())) / divisor)); }
+        for (Q& d : deltas)
+        {
+            d.setValue(static_cast<Raw>(static_cast<int64_t>(static_cast<Raw>(rng())) / divisor));
+            realDeltas.push_back(static_cast<double>(d.getValue()));
+        }
+        for (Q& d : shares)
+        {
+            const int64_t taps = static_cast<int64_t>(KH * KW);
+            d.setValue(static_cast<Raw>(static_cast<int64_t>(static_cast<Raw>(rng())) / divisor / taps * taps));
+            realShares.push_back(static_cast<double>(d.getValue()));
+        }
+
+        for (int accumulate = 0; accumulate < 2; ++accumulate)
+        {
+            std::vector<Q> max(start), average(start);
+            std::vector<double> realMax, realAverage;
+            for (const Q& d : start) { realMax.push_back(static_cast<double>(d.getValue())); }
+            realAverage = realMax;
+            Max::inputDeltas(input.data(), output.data(), deltas.data(), max.data(), accumulate != 0);
+            RealMax::inputDeltas(input.data(), output.data(), realDeltas.data(), realMax.data(), accumulate != 0);
+            Avg::inputDeltas(shares.data(), average.data(), accumulate != 0);
+            RealAvg::inputDeltas(realShares.data(), realAverage.data(), accumulate != 0);
+            for (std::size_t k = 0; k < start.size(); ++k)
+            {
+                mismatches += (static_cast<int64_t>(max[k].getValue()) != limitedRaw<Q>(realMax[k])) ? 1u : 0u;
+                mismatches += (static_cast<int64_t>(average[k].getValue()) != limitedRaw<Q>(realAverage[k])) ? 1u : 0u;
+            }
+        }
+    }
+    BOOST_TEST(mismatches == 0u);
+}
+
+BOOST_AUTO_TEST_CASE_TEMPLATE(qtrain_pool_sums_are_exact, Q, TrainFormats)
+{
+    poolSumsAreExact<Q, 5, 6, 2, 3, 3, 1, 1, 1>(8u);
+    poolSumsAreExact<Q, 6, 7, 2, 3, 4, 2, 3, 1>(9u);
+    poolSumsAreExact<Q, 4, 6, 2, 2, 2, 2, 2, 0>(10u);
+    poolSumsAreExact<Q, 1, 3, 1, 1, 2, 1, 1, 0>(12u);
+    poolSumsAreExact<Q, 1, 5, 1, 1, 3, 1, 1, 0>(13u);
 }
 
 BOOST_AUTO_TEST_CASE_TEMPLATE(qtrain_added_deltas_stop_at_the_format, Q, TrainFormats)
