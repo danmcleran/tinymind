@@ -74,8 +74,8 @@ namespace tinymind
 
     /**
      * Diagonal recurrent state for the state-space layers: one int32 channel
-     * per recurrence, at the calibrated state scale. reset() clears it to
-     * start a fresh sequence.
+     * per recurrence, at the calibrated state scale. A new state is all
+     * zeros; reset() clears it again to start another sequence.
      */
     template<typename AccumStorage_, std::size_t NumChannels_>
     struct QSSMState
@@ -84,7 +84,7 @@ namespace tinymind
 
         static constexpr std::size_t NumChannels = NumChannels_;
 
-        AccumType s[NumChannels_];
+        AccumType s[NumChannels_] = {};
 
         void reset()
         {
@@ -139,7 +139,7 @@ namespace tinymind
 
         /**
          * Advance one timestep. x and y are NumChannels wide; state carries the
-         * recurrence across calls and must be reset() before the first token.
+         * recurrence across calls; reset() it before another sequence.
          */
         void step(const InputType* x, State& state, OutputType* y) const
         {

@@ -24,7 +24,8 @@
 // cells (cpp/qlstm.hpp, qgru.hpp, qcfc.hpp, qlstmsequence.hpp), the
 // mixture-of-experts routers (qmoe.hpp) and the neuro-fuzzy consequent
 // (qanfis.hpp), and on the width of a Q format in the integer bridge
-// (qbridge.hpp), driven by the qsum_static_regressions make target.
+// (qbridge.hpp) and the length of an axis whose largest index the output type
+// holds (QArgMax, qminmax.hpp), driven by the qsum_static_regressions make target.
 //
 // Built clean, it instantiates the largest layers an int32_t holds, and larger
 // ones with an int64_t. Each QSUM_BAD=n build asks for one product too many, or
@@ -39,6 +40,7 @@
 #include "qgru.hpp"
 #include "qlstm.hpp"
 #include "qlstmsequence.hpp"
+#include "qminmax.hpp"
 #include "qmoe.hpp"
 
 namespace
@@ -63,6 +65,9 @@ namespace
     template<unsigned Fixed, unsigned Fraction>
     using Bridge = tinymind::detail::IntegerBridgeFormat<tinymind::QValue<Fixed, Fraction, true> >;
 
+    template<typename Index, std::size_t Axis>
+    using ArgMax = tinymind::QArgMax<int8_t, Index, 1, Axis, 1>;
+
     const std::size_t N = 65793u;            // 128 * 255 * N fits int32_t
 
     // The size of a type without an object of it.
@@ -71,7 +76,8 @@ namespace
         sizeof(Top1<int32_t, N>), sizeof(TopK<int32_t, N>), sizeof(Fuzzy<int32_t, N>),
         sizeof(Top1<int16_t, 1>), sizeof(Fuzzy<int16_t, 1>),
         sizeof(Top1<int64_t, N + 1u>), sizeof(TopK<int64_t, N + 1u>), sizeof(Fuzzy<int64_t, N + 1u>),
-        sizeof(Bridge<16, 16>), sizeof(Bridge<8, 24>)};
+        sizeof(Bridge<16, 16>), sizeof(Bridge<8, 24>),
+        sizeof(ArgMax<int8_t, 128>), sizeof(ArgMax<uint8_t, 256>), sizeof(ArgMax<int16_t, 32768>), sizeof(ArgMax<std::size_t, N>)};
 
 #if defined(QSUM_BAD)
     // The bad builds, in the order of the Makefile's list of messages.
@@ -92,6 +98,8 @@ namespace
     template<> struct Bad<14> { typedef Fuzzy<int16_t, 2> type; };
     template<> struct Bad<15> { typedef Bridge<32, 32> type; };
     template<> struct Bad<16> { typedef Bridge<17, 16> type; };
+    template<> struct Bad<17> { typedef ArgMax<int8_t, 129> type; };
+    template<> struct Bad<18> { typedef ArgMax<uint8_t, 257> type; };
     const std::size_t bad = sizeof(Bad<QSUM_BAD>::type);
 #else
     const std::size_t bad = 0;

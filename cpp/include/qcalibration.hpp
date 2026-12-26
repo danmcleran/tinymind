@@ -559,6 +559,14 @@ namespace tinymind {
         // one is a left shift.
         int32_t shift = 0;
         quantizeMultiplier(realMultiplier, input_multiplier, shift);
+        if (shift > 0)
+        {
+            // Below one: no int8 difference is worth a step of the exponent's
+            // argument, and the layer has no right shift. TFLite Micro
+            // refuses such a scale; here every class gets the same share.
+            input_multiplier = 0;
+            shift = 0;
+        }
         input_left_shift = -shift;
 
         const double maxInputRescaled =

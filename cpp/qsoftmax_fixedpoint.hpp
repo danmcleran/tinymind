@@ -183,14 +183,17 @@ namespace tinymind {
         static_assert(Features_ < 512, "Features must be < 512.");
 
         int32_t input_multiplier;  // Q0.31
-        int32_t input_left_shift;  // >= 0
+        int32_t input_left_shift;  // 0 to 30; forward() limits it to that range
         int32_t diff_min;          // <= 0; x - max below this gives probability 0
 
         void forward(const InputType* input, OutputType* output) const
         {
             const int32_t multiplier = input_multiplier;
-            const int32_t leftShift = input_left_shift;
-            const int32_t diffMin = diff_min;
+            const int32_t leftShift = (input_left_shift < 0) ? 0 : ((input_left_shift > 30) ? 30 : input_left_shift);
+            // A difference that the shift would take past int32 is below any
+            // radius buildQSoftmaxFixedPointParams computes.
+            const int32_t shiftLimit = -(INT32_MAX >> leftShift);
+            const int32_t diffMin = (diff_min < shiftLimit) ? shiftLimit : diff_min;
             const int32_t accumulationIntegerBits = 12;
 
             for (std::size_t r = 0; r < Rows_; ++r)

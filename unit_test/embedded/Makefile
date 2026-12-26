@@ -314,7 +314,9 @@ QSUM_BAD     = \
                  "13|QMixtureOfExperts: AccumType cannot hold the router's sum" \
                  "14|QAnfis: AccumType cannot hold a consequent's sum" \
                  "15|The integer bridge takes Q formats of up to 32 bits" \
-                 "16|The integer bridge takes Q formats of up to 32 bits"
+                 "16|The integer bridge takes Q formats of up to 32 bits" \
+                 "17|QArgMax: OutStorage cannot hold every index" \
+                 "18|QArgMax: OutStorage cannot hold every index"
 
 .PHONY: qsum_static_regressions
 qsum_static_regressions:

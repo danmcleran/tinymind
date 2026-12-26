@@ -9597,6 +9597,7 @@ BOOST_AUTO_TEST_CASE(qstatic_gbdt_policies_match_qgbdt)
 #include "qexactsum_tests.hpp"
 #include "qbiassum_tests.hpp"
 #include "qhostvalues_tests.hpp"
+#include "qstatedlimits_tests.hpp"
 #include "qsoftmax16_tests.hpp"
 #include "qint16_micro_tests.hpp"
 #include "qgelu_tests.hpp"

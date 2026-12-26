@@ -199,6 +199,23 @@ namespace tinymind {
         };
 
         /**
+         * One input of the reference loops: difference * 2^left_shift,
+         * rescaled. The shifted value stops at the ends of int32, which only
+         * a left shift outside TFLite's range reaches (20 for int8, 15 for
+         * int16); one below 0 counts as 0 and one above 31 as 31.
+         */
+        inline int32_t qaddScaleInput(int32_t difference, int32_t left_shift, int32_t multiplier, int32_t shift)
+        {
+            const int32_t bits = (left_shift < 0) ? 0 : ((left_shift > 31) ? 31 : left_shift);
+            const int64_t shifted = static_cast<int64_t>(difference) * (static_cast<int64_t>(1) << bits);
+            const int64_t largest = static_cast<int64_t>(INT32_MAX);
+            const int64_t smallest = static_cast<int64_t>(INT32_MIN);
+            return multiplyByQuantizedMultiplier(
+                static_cast<int32_t>((shifted > largest) ? largest : ((shifted < smallest) ? smallest : shifted)),
+                multiplier, shift);
+        }
+
+        /**
          * QAdd's reference loop: the TFLite arithmetic, for any parameters.
          * Kept out of line so that QAdd::forward stays small enough to be
          * inlined into its caller (see there), and templated on the storage
@@ -217,24 +234,13 @@ namespace tinymind {
             // be reloaded once per element.
             const int32_t zpA = static_cast<int32_t>(zeroPointA);
             const int32_t zpB = static_cast<int32_t>(zeroPointB);
-            const int32_t leftScale = static_cast<int32_t>(1) << left_shift;
             const Requantizer<int32_t, Out> rq = requantizer;
 
             for (std::size_t i = 0; i < n; ++i)
             {
-                const int32_t a_minus_zp = static_cast<int32_t>(a[i]) - zpA;
-                const int32_t b_minus_zp = static_cast<int32_t>(b[i]) - zpB;
-
-                const int32_t shifted_a = a_minus_zp * leftScale;
-                const int32_t shifted_b = b_minus_zp * leftScale;
-
-                const int32_t scaled_a = multiplyByQuantizedMultiplier(
-                    shifted_a, multA, shiftA);
-                const int32_t scaled_b = multiplyByQuantizedMultiplier(
-                    shifted_b, multB, shiftB);
-
-                const int32_t sum = scaled_a + scaled_b;
-                out[i] = rq.apply(sum);
+                const int32_t scaled_a = qaddScaleInput(static_cast<int32_t>(a[i]) - zpA, left_shift, multA, shiftA);
+                const int32_t scaled_b = qaddScaleInput(static_cast<int32_t>(b[i]) - zpB, left_shift, multB, shiftB);
+                out[i] = rq.apply(limitedSum<int32_t>(scaled_a, scaled_b));
             }
         }
 
@@ -584,16 +590,16 @@ namespace tinymind {
         {
             const int32_t zpA = static_cast<int32_t>(zeroPointA);
             const int32_t zpB = static_cast<int32_t>(zeroPointB);
-            const int32_t leftScale = static_cast<int32_t>(1) << left_shift;
             const Requantizer<int32_t, Out> rq = requantizer;
 
             for (std::size_t i = 0; i < n; ++i)
             {
-                const int32_t scaled_a = multiplyByQuantizedMultiplier(
-                    (static_cast<int32_t>(a[i]) - zpA) * leftScale, multA, shiftA);
-                const int32_t scaled_b = multiplyByQuantizedMultiplier(
-                    (static_cast<int32_t>(b[i]) - zpB) * leftScale, multB, shiftB);
-                out[i] = rq.apply(reversed ? (scaled_b - scaled_a) : (scaled_a - scaled_b));
+                const int32_t scaled_a = qaddScaleInput(static_cast<int32_t>(a[i]) - zpA, left_shift, multA, shiftA);
+                const int32_t scaled_b = qaddScaleInput(static_cast<int32_t>(b[i]) - zpB, left_shift, multB, shiftB);
+                const int32_t minuend = reversed ? scaled_b : scaled_a;
+                const int32_t subtrahend = reversed ? scaled_a : scaled_b;
+                // minuend - subtrahend: -x is ~x + 1, and ~x always fits.
+                out[i] = rq.apply(limitedSum<int32_t>(minuend, ~subtrahend, 1));
             }
         }
 

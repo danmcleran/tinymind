@@ -18,7 +18,7 @@ recurrence.
 
 | Header | Layer | Role |
 |--------|-------|------|
-| `cpp/qssm.hpp` | `QSSMState` | fixed `NumChannels`-wide int32 recurrent state (freestanding POD) |
+| `cpp/qssm.hpp` | `QSSMState` | fixed `NumChannels`-wide int32 recurrent state, zero until the first token |
 | `cpp/qssm.hpp` | `QStateSpace1D` | diagonal linear time-invariant SSM |
 | `cpp/qssm.hpp` | `QSelectiveStateSpace1D` | input-gated ("selective") diagonal SSM |
 

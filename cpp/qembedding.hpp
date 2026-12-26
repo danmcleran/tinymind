@@ -61,8 +61,10 @@
  *                            and the downstream activations were calibrated
  *                            with different (scale, zero_point).
  *
- * Token ids are NOT range-checked at runtime (freestanding hot path). The
- * caller guarantees 0 <= tokens[t] < VocabSize.
+ * A token id outside [0, VocabSize) names no row of the table. Its output row
+ * is filled with the code for 0 (the requantizer's zero point, or 0 without a
+ * requantizer) and forward() returns false; the other tokens are looked up as
+ * usual.
  *
  * Pure integer at runtime; no float, no <cmath>, no stdlib. Safe to compile
  * in the freestanding (FLOAT=0, STD=0) configuration.
@@ -86,7 +88,8 @@ namespace tinymind {
         const WeightType* table;
         const Requantizer<int32_t, OutputType>* requantizer;
 
-        void forward(const int32_t* tokens, std::size_t seq_len,
+        /** Returns true if every token id was in [0, VocabSize). */
+        bool forward(const int32_t* tokens, std::size_t seq_len,
                      OutputType* output) const
         {
             // Snapshot the fields into locals. Every output store is an int8_t write,
@@ -98,11 +101,26 @@ namespace tinymind {
                 ? *rqPtr
                 : Requantizer<int32_t, OutputType>();
 
+            const OutputType zero = (rqPtr != nullptr) ? rq.zero_point : static_cast<OutputType>(0);
+            bool known = true;
+
             for (std::size_t t = 0; t < seq_len; ++t)
             {
-                const std::size_t id = static_cast<std::size_t>(tokens[t]);
-                const WeightType* row = embeddingTable + id * EmbeddingDim_;
+                // A negative id is a large unsigned one.
+                const uint32_t id = static_cast<uint32_t>(tokens[t]);
                 OutputType* out_row = output + t * EmbeddingDim_;
+
+                if (id >= VocabSize_)
+                {
+                    known = false;
+                    for (std::size_t e = 0; e < EmbeddingDim_; ++e)
+                    {
+                        out_row[e] = zero;
+                    }
+                    continue;
+                }
+
+                const WeightType* row = embeddingTable + static_cast<std::size_t>(id) * EmbeddingDim_;
 
                 if (rqPtr != nullptr)
                 {
@@ -120,7 +138,12 @@ namespace tinymind {
                     }
                 }
             }
+
+            return known;
         }
+
+        static_assert(VocabSize_ > 0 && EmbeddingDim_ > 0, "QEmbedding: the table must have rows and columns.");
+        static_assert(VocabSize_ <= 0x7FFFFFFFu, "QEmbedding: a token id is an int32_t.");
     };
 
 } // namespace tinymind

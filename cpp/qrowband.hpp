@@ -394,7 +394,8 @@ namespace tinymind
      * that produces each row of the tensor just before a reader's band needs
      * it, and reads bands in order, never needs a row the window has dropped
      * if Capacity is the reader's QRowBandRun::windowRows(). Initialize it as
-     * {buffer, 0, 0}; the buffer holds RowSize * Capacity values.
+     * {buffer}, which starts empty at row 0; the buffer holds RowSize *
+     * Capacity values.
      */
     template<typename T, std::size_t RowSize, std::size_t Capacity>
     struct QRowWindow
@@ -403,9 +404,9 @@ namespace tinymind
 
         static constexpr std::size_t Size = RowSize * Capacity;
 
-        T* data;
-        std::size_t first;
-        std::size_t held;
+        T* data = nullptr;
+        std::size_t first = 0;
+        std::size_t held = 0;
 
         /** Room for row first + held, dropping the oldest row if the window is full. */
         T* push()
