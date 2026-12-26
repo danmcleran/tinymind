@@ -25,7 +25,15 @@ APPLY_TYPES := int8_t uint8_t int16_t int32_t
 # QAdd's FastAddInput takes shifts 0..31.
 ADDIN_SHIFTS := $(shell seq 0 31)
 
-PROOFS := kernels lshift \
+# Bitwuzla does not finish these in one piece (over three hours, with four
+# different seeds), although the jobs next to them take under a minute. Each
+# runs once per case of the harness's splitCase(); the cases job proves that
+# every input falls into one of the CASES that are run.
+SPLIT := apply_uint8_t_32
+CASES := 19
+CASE_NUMBERS := $(shell seq 0 $$(($(CASES) - 1)))
+
+PROOFS := kernels lshift cases \
           $(foreach t,$(APPLY_TYPES),$(foreach s,$(SHIFTS),apply_$(t)_$(s))) \
           $(foreach s,$(SHIFTS),mbqm_$(s)) \
           $(foreach s,$(ADDIN_SHIFTS),addin_$(s))
@@ -69,16 +77,16 @@ mutants: $(addprefix $(OUT)/mutant-,$(addsuffix .killed,$(MUTANTS)))
 $(OUT):
 	@mkdir -p $@
 
-# $(1) include root, $(2) property, $(3) dst type, $(4) shift ('' for none)
+# $(1) include root, $(2) property, $(3) dst type, $(4) shift, $(5) case ('' for none)
 cbmc_cmd = $(CBMC) harness.cpp --cpp11 -I $(1) -D TM_PROP_$(2) -D TM_DST=$(3) \
-           $(if $(4),-D TM_SHIFT=$(4)) $(CHECKS)
+           $(if $(4),-D TM_SHIFT=$(4)) $(if $(5),-D TM_CASE=$(5)) $(CHECKS)
 
 # A missing function body is a silent unsoundness in CBMC: the call is skipped
 # and its outputs become unconstrained. Fail on it rather than trust the run.
 define run_proof
-	@props=$$(./select_props.sh $(call cbmc_cmd,$(ROOT),$(2),$(3),$(4))); \
+	@props=$$(./select_props.sh $(call cbmc_cmd,$(ROOT),$(2),$(3),$(4),$(5))); \
 	test -n "$$props" || { echo "FAIL   $(1) (no properties selected)"; exit 1; }; \
-	$(call cbmc_cmd,$(ROOT),$(2),$(3),$(4)) $$props $(SOLVER) > $(OUT)/$(1).log 2>&1; rc=$$?; \
+	$(call cbmc_cmd,$(ROOT),$(2),$(3),$(4),$(5)) $$props $(SOLVER) > $(OUT)/$(1).log 2>&1; rc=$$?; \
 	if grep -q "no body for function" $(OUT)/$(1).log; then \
 	    echo "FAIL   $(1) (missing function model, see $(OUT)/$(1).log)"; exit 1; fi; \
 	if [ $$rc -ne 0 ] || ! grep -q "^VERIFICATION SUCCESSFUL" $(OUT)/$(1).log; then \
@@ -86,20 +94,34 @@ define run_proof
 	echo "PROVED $(1)"; touch $(OUT)/$(1).proved
 endef
 
-# The two once-only lemmas: every check, no property selection.
-$(OUT)/kernels.proved $(OUT)/lshift.proved: $(OUT)/%.proved: $(DEPS) | $(OUT)
+# The once-only lemmas: every check, no property selection.
+$(OUT)/kernels.proved $(OUT)/lshift.proved $(OUT)/cases.proved: $(OUT)/%.proved: $(DEPS) | $(OUT)
 	@prop=$$(echo $* | tr a-z A-Z); \
-	$(CBMC) harness.cpp --cpp11 -I $(ROOT) -D TM_PROP_$$prop $(CHECKS) $(SOLVER) > $(OUT)/$*.log 2>&1; rc=$$?; \
+	$(CBMC) harness.cpp --cpp11 -I $(ROOT) -D TM_PROP_$$prop -D TM_CASES=$(CASES) $(CHECKS) $(SOLVER) > $(OUT)/$*.log 2>&1; rc=$$?; \
 	if grep -q "no body for function" $(OUT)/$*.log; then \
 	    echo "FAIL   $* (missing function model)"; exit 1; fi; \
 	if [ $$rc -ne 0 ] || ! grep -q "^VERIFICATION SUCCESSFUL" $(OUT)/$*.log; then \
 	    echo "FAIL   $* (see $(OUT)/$*.log)"; exit 1; fi; \
 	echo "PROVED $*"; touch $@
 
+# CASES is set here, so a change to this file has to prove the lemma again.
+$(OUT)/cases.proved: Makefile
+
 # apply_<type>_<shift>: the type name contains an underscore, so split on the
 # last one.
 $(OUT)/apply_%.proved: $(DEPS) | $(OUT)
 	$(call run_proof,apply_$*,APPLY,$(shell echo $* | sed 's/_[^_]*$$//'),$(shell echo $* | sed 's/.*_//'))
+
+# A split job: case_<n>_apply_<type>_<shift> for every case, and the job itself
+# once they and the cases lemma are proved.
+define split_rules
+$(OUT)/case_%_$(1).proved: $(DEPS) | $(OUT)
+	$$(call run_proof,case_$$*_$(1),APPLY,$(shell echo $(1) | sed 's/^apply_//; s/_[^_]*$$//'),$(shell echo $(1) | sed 's/.*_//'),$$*)
+
+$(OUT)/$(1).proved: $(OUT)/cases.proved $(foreach c,$(CASE_NUMBERS),$(OUT)/case_$(c)_$(1).proved)
+	@echo "PROVED $(1) ($(CASES) cases)"; touch $$@
+endef
+$(foreach j,$(SPLIT),$(eval $(call split_rules,$(j))))
 
 $(OUT)/mbqm_%.proved: $(DEPS) | $(OUT)
 	$(call run_proof,mbqm_$*,MBQM,int8_t,$*)

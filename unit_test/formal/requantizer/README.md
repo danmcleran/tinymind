@@ -13,7 +13,7 @@ PATH=$PWD/../arm_dsp_dot/tools:$PWD/../arm_dsp_dot/.venv/bin:$PATH make -j16
 ```
 
 Bitwuzla setup is described in [`../arm_dsp_dot/README.md`](../arm_dsp_dot/README.md).
-The 389 proofs take about 11 CPU-hours of solver time (50 minutes at `-j16`
+The 390 proofs take about 11 CPU-hours of solver time (50 minutes at `-j16`
 on a 16-core desktop; the int32-storage jobs are the slowest, up to 20
 minutes each; the 32 `addin` jobs add about 22 CPU-minutes). Each must print `PROVED`, then every planted defect must print
 `CAUGHT`. That cost is why it is opt-in rather than a CI gate.
@@ -32,6 +32,7 @@ past each end (up to -1000 and 1000), in its own job.
 | `addin_<shift>` | `QAdd`'s `detail::FastAddInput::apply` has no signed overflow and no undefined shift, and equals the reference rescaling of `(q - zp) << left_shift` (the saturating left shift cannot trigger inside the bound), for every `q` and zero point with `abs(q - zp) << (left_shift + 1) <= 2^30`, every `left_shift` 0..29 and every multiplier >= 0 (32 jobs, shifts 0..31). The reference writes the product `x * m` as `(2x * m) / 2`, exact for an even operand, so that it shares the library's multiply |
 | `kernels` | The two 64-bit multiplies cannot overflow for any int32 operands, and `saturatingRoundingDoublingHighMul` equals gemmlowp's definition |
 | `lshift` | The reference's left shift, written in the library's shape (see below), equals `acc * 2^left` computed in uint64 and saturated to int32, for every accumulator and every left shift 0..40 |
+| `cases` | Every accumulator and multiplier belongs to one of the 19 cases that a split job runs (see below) |
 
 The **reference** is written independently from the gemmlowp definitions and
 computed in int64, where nothing can overflow: the accumulator left-shifted
@@ -59,6 +60,17 @@ the library, one in the reference). Those are by far the most expensive
 obligations, and the `kernels` job proves them for every pair of int32
 operands, which covers every call site. `select_props.sh` makes the selection;
 every other check CBMC generates is kept.
+
+One job is run in parts. Bitwuzla did not finish `apply_uint8_t_32` in over
+three hours, with four different seeds, although the jobs next to it take
+under a minute. The Makefile's `SPLIT` list names such jobs. Each runs once
+per case of the harness's `splitCase()`, as `case_<n>_<job>`: one case for
+each pair of signs of the accumulator and the multiplier, except that the
+pair with both negative, the hard one, is split 16 ways by the two bits below
+each sign. The parts take up to a minute each. The `cases` job proves that
+every input belongs to a case that is run, so a case dropped by mistake fails
+it, and the split job counts as proved only once `cases` and all its parts
+are. Add a job to `SPLIT` if a change makes the solver stop on it.
 
 ## Found by this proof
 
