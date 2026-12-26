@@ -3267,6 +3267,7 @@ BOOST_AUTO_TEST_CASE(requantizer_apply_one_rounding_matches_apply)
     applyOneRoundingMatchesApply<uint8_t>(12u);
     applyOneRoundingMatchesApply<int16_t>(13u);
     applyOneRoundingMatchesApply<int32_t>(14u);
+    applyOneRoundingMatchesApply<uint16_t>(15u);
 }
 
 namespace
