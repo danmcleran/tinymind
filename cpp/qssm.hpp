@@ -186,6 +186,8 @@ namespace tinymind
             }
         }
 
+        // An input less its zero point has to fit int32_t.
+        static_assert(sizeof(InStorage_) <= 2, "QStateSpace1D: inputs must be 16 bits wide at most.");
         static_assert(SeqLength_   > 0, "Sequence length must be > 0.");
         static_assert(NumChannels_ > 0, "NumChannels must be > 0.");
     };
@@ -292,6 +294,8 @@ namespace tinymind
             }
         }
 
+        // An input less its zero point has to fit int32_t.
+        static_assert(sizeof(InStorage_) <= 2, "QSelectiveStateSpace1D: inputs must be 16 bits wide at most.");
         static_assert(SeqLength_   > 0, "Sequence length must be > 0.");
         static_assert(NumChannels_ > 0, "NumChannels must be > 0.");
     };
