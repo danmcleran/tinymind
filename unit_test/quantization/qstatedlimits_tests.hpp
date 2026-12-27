@@ -212,4 +212,60 @@ BOOST_AUTO_TEST_CASE(qsoftmax_fixed_point_takes_any_scale)
     BOOST_TEST(out[3] == out[0]);
 }
 
+BOOST_AUTO_TEST_CASE(qsoftmax_fixed_point_limits_the_radius_and_the_multiplier)
+{
+    const int8_t input[4] = {-128, 126, 127, 127};
+
+    // A radius of 0 counts the row's maximum only, and so does one above it.
+    const int32_t radii[4] = {0, 1, 255, INT32_MAX};
+    for (const int32_t radius : radii)
+    {
+        const tinymind::QSoftmaxFixedPoint1D<1, 4> softmax = {1 << 30, 20, radius};
+        int8_t out[4] = {1, 1, 1, 1};
+        softmax.forward(input, out);
+        BOOST_TEST(out[0] == -128);
+        BOOST_TEST(out[1] == -128);
+        BOOST_TEST(out[2] == 0);
+        BOOST_TEST(out[3] == 0);
+    }
+
+    // A multiplier of 0 gives every class the same share, and so does one below it.
+    const int32_t multipliers[5] = {0, -1, -(1 << 30), -INT32_MAX, INT32_MIN};
+    const int32_t shifts[3] = {0, 22, 30};
+    for (const int32_t multiplier : multipliers)
+    {
+        for (const int32_t shift : shifts)
+        {
+            const tinymind::QSoftmaxFixedPoint1D<1, 4> softmax = {multiplier, shift, -1};
+            int8_t out[4] = {1, 1, 1, 1};
+            const int8_t near[4] = {126, 126, 127, 127};
+            softmax.forward(near, out);
+            for (const int8_t share : out)
+            {
+                BOOST_TEST(share == -64);
+            }
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(qsoftmax_int16_limits_the_multiplier)
+{
+    const int16_t input[4] = {32767, -32768, 0, 100};
+    const int32_t multipliers[5] = {0, -1, -(1 << 30), -INT32_MAX, INT32_MIN};
+    const int32_t shifts[7] = {INT32_MIN, -31, -16, 0, 8, 31, INT32_MAX};
+    for (const int32_t multiplier : multipliers)
+    {
+        for (const int32_t shift : shifts)
+        {
+            const tinymind::QSoftmaxInt16<1, 4> softmax = {multiplier, shift};
+            int16_t out[4] = {1, 1, 1, 1};
+            softmax.forward(input, out);
+            for (const int16_t share : out)
+            {
+                BOOST_TEST(share == 8192);
+            }
+        }
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()
