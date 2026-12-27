@@ -301,8 +301,8 @@ qattention_static_regressions:
 # format in the integer bridge.
 # -----------------------------------------------------------------------------
 # Clean, qsum_static_regressions.cpp must build at C++14 and C++17. Each
-# QSUM_BAD=n build asks one sum for more than its accumulator holds, and must be
-# refused with the message that names the layer.
+# QSUM_BAD=n build asks one sum for more than its accumulator holds, or a cell
+# for a storage type it cannot run with, and must be refused with the message that names the layer.
 QSUM_REG     = qsum_static_regressions.cpp
 QSUM_REG_OUT = ./output/qsum_static_regressions
 QSUM_BAD     = \
@@ -323,7 +323,13 @@ QSUM_BAD     = \
                  "15|The integer bridge takes Q formats of up to 32 bits" \
                  "16|The integer bridge takes Q formats of up to 32 bits" \
                  "17|QArgMax: OutStorage cannot hold every index" \
-                 "18|QArgMax: OutStorage cannot hold every index"
+                 "18|QArgMax: OutStorage cannot hold every index" \
+                 "19|QLSTMCell: GateActStorage must be" \
+                 "20|QLSTMCell: CellStorage must be" \
+                 "21|QLSTMCell: CellStorage must be" \
+                 "22|QGRUCell: GateActStorage must be" \
+                 "23|QGRUCell: HiddenStorage must be" \
+                 "24|QGRUCell: HiddenStorage must be"
 
 .PHONY: qsum_static_regressions
 qsum_static_regressions:

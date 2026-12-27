@@ -48,6 +48,9 @@
  *   HiddenStorage = int8_t      hidden state (asymmetric)
  *   CellStorage   = int8_t or int16_t (Phase 12 wide-cell option)
  *
+ * No other GateActStorage or CellStorage compiles: the tables are int8, and
+ * the product of a gate and a wider cell state does not fit int32.
+ *
  * Math (one time step):
  *
  *   acc_in_g [h] = sum_j W_in[g, h, j]  * (x[j]       - x_zp)        (int32)
@@ -155,6 +158,10 @@ namespace tinymind {
         static_assert(NumInputs_ <= detail::WeightedSum<int32_t, WeightStorage_, InputStorage_>::maxCount &&
                       NumHidden_ <= detail::WeightedSum<int32_t, WeightStorage_, HiddenStorage_>::maxCount,
                       "QLSTMCell: an int32 sum cannot hold this many products.");
+        static_assert(sizeof(GateActStorage_) == 1 && static_cast<GateActStorage_>(-1) < 0,
+                      "QLSTMCell: GateActStorage must be a signed 8-bit type.");
+        static_assert(sizeof(CellStorage_) <= 2 && static_cast<CellStorage_>(-1) < 0,
+                      "QLSTMCell: CellStorage must be a signed 8-bit or 16-bit type.");
 
         // [4][NumHidden][NumInputs], gate-major.
         const WeightType* w_input;
