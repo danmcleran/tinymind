@@ -24,13 +24,15 @@
 // cells (cpp/qlstm.hpp, qgru.hpp, qcfc.hpp, qlstmsequence.hpp), the
 // mixture-of-experts routers (qmoe.hpp) and the neuro-fuzzy consequent
 // (qanfis.hpp), and on the width of a Q format in the integer bridge
-// (qbridge.hpp) and the length of an axis whose largest index the output type
-// holds (QArgMax, qminmax.hpp), driven by the qsum_static_regressions make target.
+// (qbridge.hpp), the length of an axis whose largest index the output type
+// holds (QArgMax, qminmax.hpp) and the storage types of the LSTM and GRU cells,
+// driven by the qsum_static_regressions make target.
 //
 // Built clean, it instantiates the largest layers an int32_t holds, and larger
-// ones with an int64_t. Each QSUM_BAD=n build asks for one product too many, or
-// for more than an int16_t holds (one), and must fail to compile with that
-// layer's message. The types are only declared, never run.
+// ones with an int64_t. Each QSUM_BAD=n build asks for one product too many, for
+// more than an int16_t holds (one), or for a type the cell cannot run with, and
+// must fail to compile with that layer's message. The types are only declared,
+// never run.
 
 #define TINYMIND_ENABLE_QUANTIZATION 1
 
@@ -50,6 +52,11 @@ namespace
     using Lstm = tinymind::QLSTMCell<int8_t, int8_t, int32_t, int8_t, int8_t, int8_t, I, H>;
     template<std::size_t I, std::size_t H>
     using Gru = tinymind::QGRUCell<int8_t, int8_t, int32_t, int8_t, int8_t, I, H>;
+    // The same cells by their gate and state types.
+    template<typename Gate, typename Cell>
+    using LstmTypes = tinymind::QLSTMCell<int8_t, int8_t, int32_t, Gate, int8_t, Cell, 1, 1>;
+    template<typename Gate, typename Hidden>
+    using GruTypes = tinymind::QGRUCell<int8_t, int8_t, int32_t, Gate, Hidden, 1, 1>;
     template<std::size_t I, std::size_t H, std::size_t B>
     using Cfc = tinymind::QCfCCell<int8_t, int8_t, int32_t, int8_t, I, H, B>;
     template<std::size_t I, std::size_t H>
@@ -72,6 +79,7 @@ namespace
 
     // The size of a type without an object of it.
     const std::size_t sizes[] = {
+        sizeof(LstmTypes<int8_t, int8_t>), sizeof(LstmTypes<int8_t, int16_t>), sizeof(GruTypes<int8_t, int8_t>),
         sizeof(Lstm<N, N>), sizeof(Gru<N, N>), sizeof(Cfc<N, N, N>), sizeof(Sequence<N, N>),
         sizeof(Top1<int32_t, N>), sizeof(TopK<int32_t, N>), sizeof(Fuzzy<int32_t, N>),
         sizeof(Top1<int16_t, 1>), sizeof(Fuzzy<int16_t, 1>),
@@ -100,6 +108,12 @@ namespace
     template<> struct Bad<16> { typedef Bridge<17, 16> type; };
     template<> struct Bad<17> { typedef ArgMax<int8_t, 129> type; };
     template<> struct Bad<18> { typedef ArgMax<uint8_t, 257> type; };
+    template<> struct Bad<19> { typedef LstmTypes<int16_t, int8_t> type; };
+    template<> struct Bad<20> { typedef LstmTypes<int8_t, int32_t> type; };
+    template<> struct Bad<21> { typedef LstmTypes<int8_t, uint16_t> type; };
+    template<> struct Bad<22> { typedef GruTypes<int16_t, int8_t> type; };
+    template<> struct Bad<23> { typedef GruTypes<int8_t, int16_t> type; };
+    template<> struct Bad<24> { typedef GruTypes<int8_t, uint8_t> type; };
     const std::size_t bad = sizeof(Bad<QSUM_BAD>::type);
 #else
     const std::size_t bad = 0;

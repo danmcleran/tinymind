@@ -40,7 +40,8 @@
  * Gate ordering is {r, z, n}. Reset gate (r) and update gate (z) follow
  * the same input/recurrent two-MAC pattern as QLSTM. The new gate (n)
  * uses r_t * h_{t-1} as its recurrent input; the elementwise product is
- * materialized in the int8 hidden grid before the R_n MAC consumes it.
+ * materialized in the int8 hidden grid before the R_n MAC consumes it, so
+ * HiddenStorage has to be int8_t, as has GateActStorage (the tables are int8).
  *
  * Sigmoid LUT output convention: scale 1/256, zero_point -128
  * Tanh    LUT output convention: scale 1/128, zero_point  0
@@ -92,6 +93,10 @@ namespace tinymind {
         static_assert(NumInputs_ <= detail::WeightedSum<int32_t, WeightStorage_, InputStorage_>::maxCount &&
                       NumHidden_ <= detail::WeightedSum<int32_t, WeightStorage_, HiddenStorage_>::maxCount,
                       "QGRUCell: an int32 sum cannot hold this many products.");
+        static_assert(sizeof(GateActStorage_) == 1 && static_cast<GateActStorage_>(-1) < 0,
+                      "QGRUCell: GateActStorage must be a signed 8-bit type.");
+        static_assert(sizeof(HiddenStorage_) == 1 && static_cast<HiddenStorage_>(-1) < 0,
+                      "QGRUCell: HiddenStorage must be a signed 8-bit type.");
 
         // [3][NumHidden][NumInputs], gate-major: r, z, n.
         const WeightType* w_input;
