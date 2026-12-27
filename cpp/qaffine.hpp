@@ -651,6 +651,36 @@ namespace tinymind {
             }
         };
 
+        template<typename T, bool Known = StorageRange<T>::known>
+        struct StorageLimit
+        {
+            static T apply(int32_t v)
+            {
+                return static_cast<T>(StorageRange<T>::saturate(v));
+            }
+        };
+
+        // Any other integer type; one of 32 bits or more holds what an int32 can be.
+        template<typename T>
+        struct StorageLimit<T, false>
+        {
+            static T apply(int32_t v)
+            {
+                const bool isSigned = static_cast<T>(-1) < static_cast<T>(0);
+                const unsigned bits = (sizeof(T) < 4u) ? static_cast<unsigned>(8u * sizeof(T) - (isSigned ? 1u : 0u)) : 31u;
+                const int64_t largest = (static_cast<int64_t>(1) << bits) - 1;
+                const int64_t smallest = isSigned ? (-largest - 1) : 0;
+                return static_cast<T>((v < smallest) ? smallest : ((v > largest) ? largest : v));
+            }
+        };
+
+        /** v, or the nearest value that T holds: for limits and zero points that are passed as int32. */
+        template<typename T>
+        inline T limitedToStorage(int32_t v)
+        {
+            return StorageLimit<T>::apply(v);
+        }
+
     } // namespace detail
 
     /**

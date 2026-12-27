@@ -156,7 +156,8 @@ namespace tinymind {
     /**
      * Q-format -> affine int8, pure-integer path. Multiplies the raw
      * QValue by the precomputed reciprocal-scale (multiplier, shift),
-     * adds the destination zero_point, and saturates to [qmin, qmax].
+     * adds the destination zero_point, and saturates to [qmin, qmax] and to
+     * the range of DstStorage.
      */
     template<typename QV, typename DstStorage>
     inline DstStorage qValueToAffineInt(const QV& qv, const QValueToAffineIntParams<QV>& p)
@@ -168,7 +169,7 @@ namespace tinymind {
         int32_t with_zp = detail::bridgeToInt32(static_cast<int64_t>(scaled) + p.zero_point);
         if (with_zp < p.qmin) with_zp = p.qmin;
         if (with_zp > p.qmax) with_zp = p.qmax;
-        return static_cast<DstStorage>(with_zp);
+        return detail::limitedToStorage<DstStorage>(with_zp);
     }
 
     template<typename QV, typename SrcStorage>
@@ -328,8 +329,8 @@ namespace tinymind {
     }
 
     /**
-     * Quantize a float to the destination affine storage type with
-     * saturation. Rounding follows round-half-away-from-zero (matches
+     * Quantize a float to the destination affine storage type, saturating to
+     * [qmin, qmax] and to the type's own range. Rounding follows round-half-away-from-zero (matches
      * the calibration helpers in qcalibration.hpp).
      */
     template<typename DstStorage>
@@ -352,7 +353,7 @@ namespace tinymind {
         }
         if (q < qmin) q = qmin;
         if (q > qmax) q = qmax;
-        return static_cast<DstStorage>(q);
+        return detail::limitedToStorage<DstStorage>(q);
     }
 
     /**

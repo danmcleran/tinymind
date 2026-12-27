@@ -186,7 +186,7 @@ namespace tinymind {
     /**
      * Quantize a float to the destination storage type.
      *
-     * Saturates to [qmin, qmax]. Rounding follows std::lround (ties away
+     * Saturates to [qmin, qmax] and to the range of DstStorage. Rounding follows std::lround (ties away
      * from zero), matching TFLite's reference implementation.
      */
     template<typename DstStorage>
@@ -195,7 +195,7 @@ namespace tinymind {
     {
         const double q = std::round(static_cast<double>(x) / static_cast<double>(scale)) +
                          static_cast<double>(zero_point);
-        return static_cast<DstStorage>(detail::roundToRange(q, qmin, qmax));
+        return detail::limitedToStorage<DstStorage>(detail::roundToRange(q, qmin, qmax));
     }
 
     /**
@@ -275,7 +275,9 @@ namespace tinymind {
      * effective_scale = (input_scale * weight_scale) / output_scale.
      * Decomposes that ratio with quantizeMultiplier, then attaches the
      * destination zero_point and saturation bounds. The returned object
-     * is plain data and can be embedded in a layer's constant table.
+     * is plain data and can be embedded in a layer's constant table. A zero
+     * point or bound that DstStorage cannot hold becomes the nearest one it
+     * can.
      */
     template<typename DstStorage>
     inline Requantizer<int32_t, DstStorage> buildRequantizer(
@@ -291,9 +293,9 @@ namespace tinymind {
         quantizeMultiplier(ratio, multiplier, shift);
         r.multiplier = multiplier;
         r.shift = shift;
-        r.zero_point = static_cast<DstStorage>(output_zero_point);
-        r.qmin = static_cast<DstStorage>(qmin);
-        r.qmax = static_cast<DstStorage>(qmax);
+        r.zero_point = detail::limitedToStorage<DstStorage>(output_zero_point);
+        r.qmin = detail::limitedToStorage<DstStorage>(qmin);
+        r.qmax = detail::limitedToStorage<DstStorage>(qmax);
         return r;
     }
 
@@ -372,7 +374,7 @@ namespace tinymind {
      * Mul effective scale ratio is (scale_A * scale_B) / scale_Y, with no
      * extra left_shift. Convenience wrapper around quantizeMultiplier
      * that returns a populated Requantizer with the destination zero
-     * point and saturation bounds attached.
+     * point and saturation bounds attached, limited to what DstStorage holds.
      */
     template<typename DstStorage>
     inline Requantizer<int32_t, DstStorage> buildQMulRequantizer(
@@ -388,9 +390,9 @@ namespace tinymind {
         quantizeMultiplier(ratio, multiplier, shift);
         r.multiplier = multiplier;
         r.shift = shift;
-        r.zero_point = static_cast<DstStorage>(output_zero_point);
-        r.qmin = static_cast<DstStorage>(qmin);
-        r.qmax = static_cast<DstStorage>(qmax);
+        r.zero_point = detail::limitedToStorage<DstStorage>(output_zero_point);
+        r.qmin = detail::limitedToStorage<DstStorage>(qmin);
+        r.qmax = detail::limitedToStorage<DstStorage>(qmax);
         return r;
     }
 
