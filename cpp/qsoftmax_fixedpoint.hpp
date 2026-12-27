@@ -182,18 +182,21 @@ namespace tinymind {
         // the sum is below 512.
         static_assert(Features_ < 512, "Features must be < 512.");
 
-        int32_t input_multiplier;  // Q0.31
-        int32_t input_left_shift;  // 0 to 30; forward() limits it to that range
+        // forward() limits each field to its range.
+        int32_t input_multiplier;  // Q0.31, >= 0
+        int32_t input_left_shift;  // 0 to 30
         int32_t diff_min;          // <= 0; x - max below this gives probability 0
 
         void forward(const InputType* input, OutputType* output) const
         {
-            const int32_t multiplier = input_multiplier;
+            // A negative multiplier would make the exponent's argument positive.
+            const int32_t multiplier = (input_multiplier < 0) ? 0 : input_multiplier;
             const int32_t leftShift = (input_left_shift < 0) ? 0 : ((input_left_shift > 30) ? 30 : input_left_shift);
             // A difference that the shift would take past int32 is below any
-            // radius buildQSoftmaxFixedPointParams computes.
+            // radius buildQSoftmaxFixedPointParams computes. Above 0, not even
+            // the row's maximum would count, and the sum would be 0.
             const int32_t shiftLimit = -(INT32_MAX >> leftShift);
-            const int32_t diffMin = (diff_min < shiftLimit) ? shiftLimit : diff_min;
+            const int32_t diffMin = (diff_min < shiftLimit) ? shiftLimit : ((diff_min > 0) ? 0 : diff_min);
             const int32_t accumulationIntegerBits = 12;
 
             for (std::size_t r = 0; r < Rows_; ++r)
@@ -335,12 +338,12 @@ namespace tinymind {
         // The sum of a row's exponentials (each at most 32767) is an int32.
         static_assert(Features_ < 65536, "Features must be < 65536.");
 
-        int32_t input_multiplier; // Q0.31
+        int32_t input_multiplier; // Q0.31, >= 0; forward() takes a negative one as 0
         int32_t input_shift;      // this library's sign: negative shifts left
 
         void forward(const InputType* input, OutputType* output) const
         {
-            const int32_t multiplier = input_multiplier;
+            const int32_t multiplier = (input_multiplier < 0) ? 0 : input_multiplier;
             const int32_t shift = input_shift;
             const int16_t* const expTable = Tables_::exp();
             const int16_t* const reciprocalTable = Tables_::reciprocal();
