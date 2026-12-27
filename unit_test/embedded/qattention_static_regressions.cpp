@@ -20,10 +20,10 @@
 * SOFTWARE.
 */
 
-// Compile-time accumulator checks for the int8 attention layers
+// Compile-time accumulator and score type checks for the int8 attention layers
 // (cpp/qattention1d.hpp, qattention_softmax.hpp, qcausalattention1d.hpp,
-// qcausalattention_softmax.hpp, qcrossattention.hpp), driven by the
-// qattention_static_regressions make target.
+// qcausalattention_softmax.hpp, qcrossattention.hpp) and QSoftmax1D
+// (qsoftmax.hpp), driven by the qattention_static_regressions make target.
 //
 // Built clean, it instantiates the largest layers an int32_t accumulator holds,
 // and int16_t projections with an int64_t. Each QATTENTION_BAD=n build asks
@@ -59,6 +59,16 @@ namespace
     template<typename A, typename Proj, std::size_t S, std::size_t E, std::size_t P>
     using CrossSoftmax = tinymind::QCrossAttentionSoftmax1D<int8_t, int8_t, A, Proj, int8_t, int8_t, int8_t, 1, S, E, P>;
 
+    // The softmax layers by the type of the scores their exp table is read with.
+    template<typename Score>
+    using SoftmaxScores = tinymind::QAttentionSoftmax1D<int8_t, int8_t, int32_t, int8_t, Score, int8_t, int8_t, 1, 1, 1>;
+    template<typename Score>
+    using CausalScores = tinymind::QCausalAttentionSoftmax1D<int8_t, int8_t, int32_t, int8_t, Score, int8_t, int8_t, 1, 1, 1, 1>;
+    template<typename Score>
+    using CrossScores = tinymind::QCrossAttentionSoftmax1D<int8_t, int8_t, int32_t, int8_t, Score, int8_t, int8_t, 1, 1, 1, 1>;
+    template<typename Score>
+    using Row = tinymind::QSoftmax1D<Score, int8_t, 1, 1>;
+
     const std::size_t MaxE = 65793u;         // 128 * 255 * MaxE fits int32_t
     const std::size_t MaxP = 33025u;         // 255 * 255 * MaxP
 
@@ -73,7 +83,8 @@ namespace
         sizeof(CrossSoftmax<int32_t, int8_t, MaxP, MaxE, 1>), sizeof(CrossSoftmax<int32_t, int8_t, 1, 1, MaxP>),
         sizeof(Linear<int64_t, int16_t, MaxP + 1u, MaxE + 1u, 256>), sizeof(Softmax<int64_t, int16_t, 1024, MaxE + 1u, 256>),
         sizeof(CausalLinear<int64_t, int16_t, 1024, 256, 256>), sizeof(CausalSoftmax<int64_t, int16_t, 1024, 256, 256>),
-        sizeof(CrossLinear<int64_t, int16_t, MaxP + 1u, 256, 256>), sizeof(CrossSoftmax<int64_t, int16_t, 1024, 256, 256>)};
+        sizeof(CrossLinear<int64_t, int16_t, MaxP + 1u, 256, 256>), sizeof(CrossSoftmax<int64_t, int16_t, 1024, 256, 256>),
+        sizeof(Row<int8_t>), sizeof(Row<uint8_t>)};
 
 #if defined(QATTENTION_BAD)
     // The bad builds, in the order of the Makefile's list of messages.
@@ -102,6 +113,10 @@ namespace
     template<> struct Bad<22> { typedef CrossSoftmax<int32_t, int8_t, MaxP + 1u, 1, 1> type; };
     template<> struct Bad<23> { typedef CrossSoftmax<int32_t, int16_t, 1, 1, 1> type; };
     template<> struct Bad<24> { typedef Heads<int32_t, int16_t, 1, 1, 1> type; };
+    template<> struct Bad<25> { typedef SoftmaxScores<int16_t> type; };
+    template<> struct Bad<26> { typedef CausalScores<int16_t> type; };
+    template<> struct Bad<27> { typedef CrossScores<int16_t> type; };
+    template<> struct Bad<28> { typedef Row<int16_t> type; };
     const std::size_t bad = sizeof(Bad<QATTENTION_BAD>::type);
 #else
     const std::size_t bad = 0;

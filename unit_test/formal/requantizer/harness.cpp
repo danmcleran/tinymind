@@ -25,8 +25,8 @@
  *                  the bound init() enforces, every left_shift 0..29 and
  *                  every multiplier >= 0. Shifts 0..31.
  *   TM_PROP_KERNELS the two 64-bit multiplies (saturatingRoundingDoubling-
- *                  HighMul, roundingHighMulDivideByPOT) cannot overflow for
- *                  any int32 operands, and the high multiply equals
+ *                  HighMul, roundingHighMulDivideByPOTInRange) cannot overflow
+ *                  for any int32 operands, and the high multiply equals
  *                  gemmlowp's definition. Shift-independent; run once.
  *   TM_PROP_CASES  splitCase() gives every accumulator and multiplier a case
  *                  from 0 to TM_CASES - 1. A job that the solver does not
@@ -304,7 +304,7 @@ int main()
     __CPROVER_assume((e >= 2) && (e <= 31));
     __CPROVER_assert(static_cast<int64_t>(tinymind::saturatingRoundingDoublingHighMul(a, b)) == refHighMul(a, b),
                      "saturatingRoundingDoublingHighMul equals gemmlowp's definition");
-    const int32_t r = tinymind::roundingHighMulDivideByPOT(a, b, e);
+    const int32_t r = tinymind::detail::roundingHighMulDivideByPOTInRange(a, b, e);
     (void)r;
 #elif defined(TM_PROP_LSHIFT)
     // The shaped left shift equals the independent definition (acc * 2^left

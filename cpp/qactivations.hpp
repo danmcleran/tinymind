@@ -239,13 +239,31 @@ namespace tinymind {
             65534, 65534, 65534, 65535
         };
 
-        // x * multiplier, rounded half up and shifted right by shift (0..30),
-        // as TFLite Micro rescales an int16 LOGISTIC / TANH input. The
-        // product of an int16 and a multiplier below 2^15 fits int32. The
-        // shift of a negative value is a floor, written without relying on
-        // an arithmetic right shift of a signed integer.
+        // sigmoidInt16Input() for any multiplier, in 64 bits: exact, with the
+        // shift limited to 0..31 and the result to +-INT32_MAX, both of which
+        // are far past the end of the table.
+        TINYMIND_NOINLINE inline int32_t sigmoidInt16InputWide(int16_t x, int32_t multiplier, int32_t shift)
+        {
+            const int32_t s = (shift < 0) ? 0 : ((shift > 31) ? 31 : shift);
+            const int64_t round = (s > 0) ? (static_cast<int64_t>(1) << (s - 1)) : 0;
+            const int64_t v = static_cast<int64_t>(x) * multiplier + round;
+            const int64_t scaled = (v >= 0) ? (v >> s) : -((-v - 1) >> s) - 1;
+            const int64_t limit = INT32_MAX;
+            return static_cast<int32_t>((scaled < -limit) ? -limit : ((scaled > limit) ? limit : scaled));
+        }
+
+        // x * multiplier, rounded half up and shifted right by shift, as
+        // TFLite Micro rescales an int16 LOGISTIC / TANH input. The product of
+        // an int16 and a multiplier below 2^15 fits int32, with the rounding
+        // term of a shift up to 31. The shift of a negative value is a floor,
+        // written without relying on an arithmetic right shift of a signed
+        // integer.
         inline int32_t sigmoidInt16Input(int16_t x, int32_t multiplier, int32_t shift)
         {
+            if (static_cast<uint32_t>(multiplier) > 32767u || static_cast<uint32_t>(shift) > 31u)
+            {
+                return sigmoidInt16InputWide(x, multiplier, shift);
+            }
             const int32_t round = (shift > 0) ? (static_cast<int32_t>(1) << (shift - 1)) : 0;
             const int32_t v = static_cast<int32_t>(x) * multiplier + round;
             return (v >= 0) ? (v >> shift) : -((-v - 1) >> shift) - 1;
@@ -259,9 +277,11 @@ namespace tinymind {
      * 2^-15 and zero point 0. The input is rescaled by (multiplier, shift)
      * so that 2^9 steps are 1/24 (TFLite Micro's 3 * 4096 scaling), its
      * magnitude interpolated in kQSigmoidInt16Table with the low 9 bits,
-     * and the sign folded back in. multiplier (1..32767) and shift (0..30)
-     * come from buildQSigmoidInt16Params; a power-of-two input scale takes
-     * the exact form TFLite Micro takes for it.
+     * and the sign folded back in. multiplier and shift come from
+     * buildQSigmoidInt16Params; a power-of-two input scale takes the exact
+     * form TFLite Micro takes for it. Any multiplier works, also one whose
+     * product with x overflows TFLite Micro's int32 (an input scale above
+     * about 5.3); a shift outside 0..31 counts as the nearer end.
      */
     inline int16_t qSigmoidInt16(int16_t x, int32_t multiplier, int32_t shift)
     {
@@ -283,7 +303,8 @@ namespace tinymind {
      * int16 tanh, bit-exact with TFLite Micro's int16 TANH
      * (reference_integer_ops::Tanh), from the same table as qSigmoidInt16
      * through tanh(x) = 2 sigmoid(2x) - 1: input zero point 0, output scale
-     * 2^-15 and zero point 0, (multiplier, shift) from buildQTanhInt16Params.
+     * 2^-15 and zero point 0, (multiplier, shift) from buildQTanhInt16Params,
+     * with qSigmoidInt16's range.
      */
     inline int16_t qTanhInt16(int16_t x, int32_t multiplier, int32_t shift)
     {
@@ -658,14 +679,16 @@ namespace tinymind {
         {
             const float x_log2 = std::log(x) * (1.0f / std::log(2.0f));
             const float rounded = std::round(x_log2);
-            log2_rounded = static_cast<int32_t>(rounded);
+            // The log of 0, an infinity or a negative number is no int32.
+            log2_rounded = roundToRange(static_cast<double>(rounded), -1000, 1000);
             return std::fabs(x_log2 - rounded) < 1e-3f;
         }
 
         // TFLite Micro's int16 LOGISTIC / TANH preparation: a power-of-two
         // input scale whose shift lands in [0, max_pot_shift] keeps the exact
         // multiplier 3 << shift; any other scale gets the multiplier that
-        // takes it to 1 / (3 * 4096), doubled until it exceeds 32767 / 2.
+        // takes it to 1 / (3 * 4096), doubled until it exceeds 32767 / 2 and
+        // limited to int32 (0 for a NaN).
         inline void sigmoidInt16Params(float input_scale, int32_t max_pot_shift, int32_t& multiplier,
                                        int32_t& shift)
         {
@@ -685,7 +708,7 @@ namespace tinymind {
                 ++shift;
                 m *= 2.0;
             }
-            multiplier = static_cast<int32_t>(m);
+            multiplier = roundToInt32(std::trunc(m));
         }
 
     } // namespace detail

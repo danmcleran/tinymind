@@ -307,6 +307,8 @@ namespace tinymind
         static_assert(SequenceLength_ > 0, "Sequence length must be > 0.");
         static_assert(EmbeddingDim_   > 0, "Embedding dimension must be > 0.");
         static_assert(ProjectionDim_  > 0, "Projection dimension must be > 0.");
+        static_assert(detail::SoftmaxInput<ScoreStorage_>::fits,
+                      "QCausalAttentionSoftmax1D: the exp table takes 8-bit scores only.");
         // Every sum fits AccumType with each value at its extreme. For int8_t
         // and int32_t that is 65,793 products of a weight and 33,025 of two
         // values; int16_t projections need an int64_t.
