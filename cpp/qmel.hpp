@@ -139,6 +139,16 @@ namespace tinymind {
             return (static_cast<int64_t>(msb) << 30) + static_cast<int64_t>(fraction);
         }
 
+        /**
+         * How many of the length bins from start on a spectrum of numBins
+         * has: a band table can come from a longer frame's spectrum.
+         */
+        inline std::size_t binsPresent(std::size_t start, std::size_t length, std::size_t numBins)
+        {
+            const std::size_t available = (start < numBins) ? (numBins - start) : 0u;
+            return (length < available) ? length : available;
+        }
+
         // ln(2) in Q1.31.
         static constexpr int64_t kLn2Q31 = 1488522236;
 
@@ -187,7 +197,8 @@ namespace tinymind {
      *   window       N Q1.15 values (buildQHannWindow)
      *   twiddle_cos / twiddle_sin  N / 2 Q1.15 values each (buildQFFTTwiddles(N))
      *   band_start / band_length   NumBands entries: the first FFT bin of
-     *                each band and how many bins it covers
+     *                each band and how many bins it covers; bins past the
+     *                last one, N / 2, count as 0
      *   weights      the bands' Q0.16 weights, band after band, sum of
      *                band_length entries (buildQMelFilterbank)
      *   preemphasis  Q1.15 coefficient, 0 for none (0.97 is 31785)
@@ -291,8 +302,9 @@ namespace tinymind {
             {
                 const std::size_t start = band_start[m];
                 const std::size_t length = band_length[m];
+                const std::size_t present = qmel_detail::binsPresent(start, length, NumBins);
                 uint64_t energy = 0;
-                for (std::size_t j = 0; j < length; ++j)
+                for (std::size_t j = 0; j < present; ++j)
                 {
                     const int32_t re = static_cast<int32_t>(workspace.real[start + j]);
                     const int32_t im = static_cast<int32_t>(workspace.imag[start + j]);
@@ -324,6 +336,8 @@ namespace tinymind {
     struct QMfcc
     {
         static_assert(NumCoeffs > 0 && NumCoeffs <= NumBands, "1 to NumBands coefficients.");
+        // Each product is at most 2^30, so 65,536 of them can round to 2^31.
+        static_assert(NumBands <= 65535u, "QMfcc: an int32 coefficient cannot hold the sum over this many bands.");
 
         const int16_t* dct;
 

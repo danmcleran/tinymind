@@ -13,7 +13,7 @@ model is trained on exactly the numbers it will see.
 | `fft_twiddles(n)` | `buildQFFTTwiddles` (`qcalibration.hpp`) |
 | `bands_from_edges(edges)` | `buildQBandsFromEdges` |
 | `band_edges_from_hz(n_fft, sample_rate, edges_hz)` | `buildQBandEdgesFromHz` |
-| `log_spaced_band_edges(first_bin, end_bin, num_bands)` | `buildQLogSpacedBandEdges` |
+| `log_spaced_band_edges(first_bin, end_bin, num_bands)` | `buildQLogSpacedBandEdges` (raises `ValueError` where the C++ returns `false`) |
 
 `time_stats` returns a `TimeStats` named tuple (`mean`, `rms`, `stddev`,
 `peak`, `peak_to_peak`, `crest`, `skewness`, `kurtosis`, `zero_crossings`,

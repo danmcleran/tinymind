@@ -618,3 +618,103 @@ BOOST_AUTO_TEST_CASE(qfeatures_band_table_builders)
     BOOST_TEST(hzEdges[3] == 80u);
     BOOST_TEST(hzEdges[4] == 129u); // past Nyquist: limited to N / 2 + 1
 }
+
+BOOST_AUTO_TEST_CASE(qfeatures_impossible_band_tables_are_refused)
+{
+    const std::size_t bad[6][3] = {{1, 33, 0}, {0, 33, 4}, {3, 5, 4}, {5, 3, 1}, {1, 65536, 4}, {3, 6, 4}};
+    for (const std::size_t (&b)[3] : bad)
+    {
+        std::vector<uint16_t> edges(5, 777u);
+        BOOST_TEST(!tinymind::buildQLogSpacedBandEdges(b[0], b[1], b[2], edges.data()));
+        for (const uint16_t e : edges)
+        {
+            BOOST_TEST(e == 777u);
+        }
+    }
+
+    // As many bands as bins, and the largest table: one bin each.
+    const std::size_t good[4][3] = {{3, 7, 4}, {1, 2, 1}, {1, 65535, 65534}, {60000, 65535, 5535}};
+    for (const std::size_t (&g)[3] : good)
+    {
+        std::vector<uint16_t> edges(g[2] + 1u, 0u);
+        BOOST_TEST(tinymind::buildQLogSpacedBandEdges(g[0], g[1], g[2], edges.data()));
+        std::size_t wrong = 0;
+        for (std::size_t j = 0; j <= g[2]; ++j)
+        {
+            wrong += (edges[j] == g[0] + j) ? 0u : 1u;
+        }
+        BOOST_TEST(wrong == 0u);
+    }
+    // Fewer bands, up to the last edge that fits.
+    std::vector<uint16_t> wide(40001u, 0u);
+    BOOST_TEST(tinymind::buildQLogSpacedBandEdges(20000, 65535, 40000, wide.data()));
+    std::size_t disordered = 0;
+    for (std::size_t j = 0; j < 40000u; ++j)
+    {
+        disordered += (wide[j] < wide[j + 1u]) ? 0u : 1u;
+    }
+    BOOST_TEST(disordered == 0u);
+    BOOST_TEST(wide[0] == 20000u);
+    BOOST_TEST(wide[40000] == 65535u);
+
+    // An edge that is no number, and more bins than an edge can name.
+    const double infinity = std::numeric_limits<double>::infinity();
+    const double hz[4] = {0.0, 100.0, infinity, -infinity};
+    uint16_t edges[4];
+    tinymind::buildQBandEdgesFromHz(64, 0.0, hz, 4, edges);
+    BOOST_TEST(edges[0] == 0u);
+    BOOST_TEST(edges[1] == 33u);
+    BOOST_TEST(edges[2] == 33u);
+    BOOST_TEST(edges[3] == 0u);
+    tinymind::buildQBandEdgesFromHz(262144, 1.0, hz, 4, edges);
+    BOOST_TEST(edges[1] == 65535u);
+}
+
+BOOST_AUTO_TEST_CASE(qfeatures_bands_stop_at_the_last_bin)
+{
+    const std::size_t N = 64;
+    const std::size_t NumBands = 4;
+    std::vector<int16_t> window(N, 32767);
+    std::vector<int16_t> cosTable(N / 2);
+    std::vector<int16_t> sinTable(N / 2);
+    std::vector<int16_t> frame(N);
+    tinymind::buildQFFTTwiddles(N, cosTable.data(), sinTable.data());
+    std::mt19937 rng(12);
+    for (std::size_t n = 0; n < N; ++n)
+    {
+        frame[n] = static_cast<int16_t>(static_cast<int32_t>(rng() % 65536u) - 32768);
+    }
+    const uint16_t startWide[NumBands] = {30, 33, 65535, 32};
+    const uint16_t lengthWide[NumBands] = {200, 4, 65535, 1};
+    const uint16_t startExact[NumBands] = {30, 0, 0, 32};
+    const uint16_t lengthExact[NumBands] = {3, 0, 0, 1};
+    typedef tinymind::QBandEnergies<N, NumBands> Bands;
+    std::unique_ptr<tinymind::QSpectrumWorkspace<N> > workspace(new tinymind::QSpectrumWorkspace<N>);
+    const uint16_t pastLast[3] = {33, 1000, 65535};
+    for (const uint16_t last : pastLast)
+    {
+        const Bands wide = {window.data(), cosTable.data(), sinTable.data(), startWide, lengthWide, 1, last, -30000};
+        const Bands exact = {window.data(), cosTable.data(), sinTable.data(), startExact, lengthExact, 1, 32, -30000};
+        int16_t fromWide[NumBands];
+        int16_t fromExact[NumBands];
+        tinymind::QSpectralSummary summaryWide;
+        tinymind::QSpectralSummary summaryExact;
+        wide.forward(frame.data(), fromWide, summaryWide, *workspace);
+        exact.forward(frame.data(), fromExact, summaryExact, *workspace);
+        for (std::size_t m = 0; m < NumBands; ++m)
+        {
+            BOOST_TEST(fromWide[m] == fromExact[m], "band " << m);
+        }
+        BOOST_TEST(fromWide[1] == -30000);
+        BOOST_TEST(summaryWide.broadband == summaryExact.broadband);
+        BOOST_TEST(summaryWide.centroid == summaryExact.centroid);
+        BOOST_TEST(summaryWide.peak_bin == summaryExact.peak_bin);
+
+        // A summary range past the last bin is empty.
+        const Bands none = {window.data(), cosTable.data(), sinTable.data(), startExact, lengthExact, 33, last, -30000};
+        none.forward(frame.data(), fromExact, summaryExact, *workspace);
+        BOOST_TEST(summaryExact.broadband == -30000);
+        BOOST_TEST(summaryExact.centroid == 0u);
+        BOOST_TEST(summaryExact.peak_bin == 33u);
+    }
+}

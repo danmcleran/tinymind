@@ -26,7 +26,8 @@
 // (qanfis.hpp), and on the width of a Q format in the integer bridge
 // (qbridge.hpp), the length of an axis whose largest index the output type
 // holds (QArgMax, qminmax.hpp), the storage types of the LSTM and GRU cells and
-// the input type of the state-space layers (qssm.hpp), driven by the qsum_static_regressions make target.
+// the input type of the state-space layers (qssm.hpp), and on the number of
+// bands of QMfcc (qmel.hpp), driven by the qsum_static_regressions make target.
 //
 // Built clean, it instantiates the largest layers an int32_t holds, and larger
 // ones with an int64_t. Each QSUM_BAD=n build asks for one product too many, for
@@ -42,6 +43,7 @@
 #include "qgru.hpp"
 #include "qlstm.hpp"
 #include "qlstmsequence.hpp"
+#include "qmel.hpp"
 #include "qminmax.hpp"
 #include "qmoe.hpp"
 #include "qssm.hpp"
@@ -92,7 +94,8 @@ namespace
         sizeof(Top1<int64_t, N + 1u>), sizeof(TopK<int64_t, N + 1u>), sizeof(Fuzzy<int64_t, N + 1u>),
         sizeof(Bridge<16, 16>), sizeof(Bridge<8, 24>),
         sizeof(ArgMax<int8_t, 128>), sizeof(ArgMax<uint8_t, 256>), sizeof(ArgMax<int16_t, 32768>), sizeof(ArgMax<std::size_t, N>),
-        sizeof(StateSpace<int16_t>), sizeof(StateSpace<uint16_t>), sizeof(Selective<int16_t>), sizeof(Selective<uint16_t>)};
+        sizeof(StateSpace<int16_t>), sizeof(StateSpace<uint16_t>), sizeof(Selective<int16_t>), sizeof(Selective<uint16_t>),
+        sizeof(tinymind::QMfcc<65535, 1>)};
 
 #if defined(QSUM_BAD)
     // The bad builds, in the order of the Makefile's list of messages.
@@ -123,6 +126,7 @@ namespace
     template<> struct Bad<24> { typedef GruTypes<int8_t, uint8_t> type; };
     template<> struct Bad<25> { typedef StateSpace<int32_t> type; };
     template<> struct Bad<26> { typedef Selective<int32_t> type; };
+    template<> struct Bad<27> { typedef tinymind::QMfcc<65536, 1> type; };
     const std::size_t bad = sizeof(Bad<QSUM_BAD>::type);
 #else
     const std::size_t bad = 0;

@@ -249,6 +249,14 @@ class MirrorTest(unittest.TestCase):
                 self.assertEqual(edges, tf.log_spaced_band_edges(first, end, bands).tolist())
                 self.assertEqual(hz_edges, tf.band_edges_from_hz(n, 3200.0, HZ_EDGES).tolist())
 
+    def test_impossible_band_tables_are_refused(self):
+        for first, end, bands in ((1, 33, 0), (0, 33, 4), (3, 5, 4), (5, 3, 1), (1, 65536, 4)):
+            with self.assertRaises(ValueError):
+                tf.log_spaced_band_edges(first, end, bands)
+        self.assertEqual(tf.log_spaced_band_edges(3, 7, 4).tolist(), [3, 4, 5, 6, 7])
+        with self.assertRaises((ValueError, ZeroDivisionError)):
+            tf.band_edges_from_hz(64, 0.0, [0.0, 100.0])
+
     def test_time_stats_match_scipy_definitions(self):
         # The fields' float definitions (scipy.stats.skew and kurtosis with
         # their defaults), within the output's rounding.

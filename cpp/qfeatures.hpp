@@ -765,8 +765,8 @@ namespace tinymind {
      *   twiddle_cos / twiddle_sin  N / 2 Q1.15 values each (buildQFFTTwiddles(N))
      *   band_start / band_length   NumBands entries: each band's first FFT
      *                bin and how many bins it covers
-     *   first_bin / last_bin       the summary range, inclusive, within
-     *                0 .. N / 2
+     *   first_bin / last_bin       the summary range, inclusive
+     *                Bins past the last one, N / 2, count as 0 in both.
      *   log_floor    the smallest log output, in Q(LogFracBits)
      */
     template<std::size_t N, std::size_t NumBands, int LogFracBits = 8>
@@ -843,7 +843,7 @@ namespace tinymind {
             for (std::size_t m = 0; m < NumBands; ++m)
             {
                 const std::size_t start = band_start[m];
-                const std::size_t length = band_length[m];
+                const std::size_t length = qmel_detail::binsPresent(start, band_length[m], NumBins);
                 uint64_t energy = 0;
                 for (std::size_t j = 0; j < length; ++j)
                 {
@@ -856,7 +856,8 @@ namespace tinymind {
             uint64_t moment = 0;
             uint32_t peakPower = 0;
             uint16_t peakBin = first_bin;
-            for (std::size_t k = first_bin; k <= last_bin; ++k)
+            const std::size_t last = (last_bin < NumBins) ? last_bin : (NumBins - 1u);
+            for (std::size_t k = first_bin; k <= last; ++k)
             {
                 const uint32_t power = binPower(workspace, k);
                 total += power;
@@ -924,17 +925,19 @@ namespace tinymind {
      * count - 1], for an n_fft-point FFT at sample_rate: a band from f_lo
      * to f_hi covers the bins whose frequency k * sample_rate / n_fft lies
      * in [f_lo, f_hi), so edge e becomes ceil(e * n_fft / sample_rate),
-     * limited to n_fft / 2 + 1. Pass count = num_bands + 1 and give the
+     * limited to n_fft / 2 + 1; an edge that is no number, as at a
+     * sample_rate of 0, becomes 0. Pass count = num_bands + 1 and give the
      * result to buildQBandsFromEdges.
      */
     inline void buildQBandEdgesFromHz(std::size_t n_fft, double sample_rate, const double* edges_hz,
                                       std::size_t count, uint16_t* edges)
     {
-        const double limit = static_cast<double>(n_fft / 2 + 1);
+        const std::size_t bins = n_fft / 2 + 1;
+        const double limit = (bins < 65535u) ? static_cast<double>(bins) : 65535.0;
         for (std::size_t i = 0; i < count; ++i)
         {
             double bin = std::ceil(edges_hz[i] * static_cast<double>(n_fft) / sample_rate);
-            bin = (bin < 0.0) ? 0.0 : bin;
+            bin = (bin > 0.0) ? bin : 0.0; // a NaN too
             bin = (bin > limit) ? limit : bin;
             edges[i] = static_cast<uint16_t>(bin);
         }
@@ -945,11 +948,18 @@ namespace tinymind {
      * 1) to end_bin (one past the last bin), each band at least one bin
      * wide: edge j is round(first_bin * (end_bin / first_bin)^(j / num_bands)),
      * pushed up past the edge before it, and then, from the top down,
-     * pulled below the edge after it. Needs end_bin - first_bin >= num_bands.
+     * pulled below the edge after it. Returns false, and writes nothing, if
+     * there is no such table: for 0 bands, a first_bin of 0, more bands than
+     * bins, or an end_bin above 65,535.
      */
-    inline void buildQLogSpacedBandEdges(std::size_t first_bin, std::size_t end_bin, std::size_t num_bands,
+    inline bool buildQLogSpacedBandEdges(std::size_t first_bin, std::size_t end_bin, std::size_t num_bands,
                                          uint16_t* edges)
     {
+        if ((num_bands == 0u) || (first_bin == 0u) || (end_bin > 65535u) || (end_bin < first_bin) ||
+            (end_bin - first_bin < num_bands))
+        {
+            return false;
+        }
         const double low = static_cast<double>(first_bin);
         const double ratio = static_cast<double>(end_bin) / low;
         edges[0] = static_cast<uint16_t>(first_bin);
@@ -958,7 +968,9 @@ namespace tinymind {
             const double e = std::floor(low * std::pow(ratio, static_cast<double>(j) / static_cast<double>(num_bands)) + 0.5);
             const std::size_t edge = static_cast<std::size_t>(e);
             const std::size_t minimum = static_cast<std::size_t>(edges[j - 1]) + 1u;
-            edges[j] = static_cast<uint16_t>((edge < minimum) ? minimum : edge);
+            const std::size_t pushed = (edge < minimum) ? minimum : edge;
+            // The second loop lowers an edge past end_bin; it only has to fit.
+            edges[j] = static_cast<uint16_t>((pushed > end_bin) ? end_bin : pushed);
         }
         edges[num_bands] = static_cast<uint16_t>(end_bin);
         for (std::size_t j = num_bands - 1; j > 0; --j)
@@ -966,6 +978,7 @@ namespace tinymind {
             const uint16_t maximum = static_cast<uint16_t>(edges[j + 1] - 1u);
             edges[j] = (edges[j] > maximum) ? maximum : edges[j];
         }
+        return true;
     }
 
 } // namespace tinymind
