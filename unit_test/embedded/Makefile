@@ -253,7 +253,8 @@ qpool_static_regressions:
 #
 # Clean, qattention_static_regressions.cpp must build at C++14 and C++17. Each
 # QATTENTION_BAD=n build asks one sum of one layer for more than its accumulator
-# holds, and must be refused with the message that names the layer and the sum.
+# holds, or a softmax for wider scores than its exp table covers, and must be
+# refused with the message that names the layer and the limit.
 QATT_REG     = qattention_static_regressions.cpp
 QATT_REG_OUT = ./output/qattention_static_regressions
 QATT_BAD     = \
@@ -280,7 +281,11 @@ QATT_BAD     = \
                  "21|QCrossAttentionSoftmax1D: AccumType cannot hold the Q K^T sum" \
                  "22|QCrossAttentionSoftmax1D: AccumType cannot hold the A V sum" \
                  "23|QCrossAttentionSoftmax1D: AccumType cannot hold the Q K^T sum" \
-                 "24|QAttention1D: AccumType cannot hold the K^T V sum"
+                 "24|QAttention1D: AccumType cannot hold the K^T V sum" \
+                 "25|QAttentionSoftmax1D: the exp table takes 8-bit scores only" \
+                 "26|QCausalAttentionSoftmax1D: the exp table takes 8-bit scores only" \
+                 "27|QCrossAttentionSoftmax1D: the exp table takes 8-bit scores only" \
+                 "28|QSoftmax1D: the exp table takes 8-bit inputs only"
 
 .PHONY: qattention_static_regressions
 qattention_static_regressions:

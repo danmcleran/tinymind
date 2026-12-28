@@ -268,4 +268,95 @@ BOOST_AUTO_TEST_CASE(qsoftmax_int16_limits_the_multiplier)
     }
 }
 
+BOOST_AUTO_TEST_CASE(rounding_divide_takes_any_exponent)
+{
+    const int32_t half = 1 << 30;
+    const int32_t values[13] = {INT32_MIN, INT32_MIN + 1, -half - 1, -half, -half + 1, -1, 0,
+                                1, half - 1, half, half + 1, INT32_MAX - 1, INT32_MAX};
+    for (const int32_t x : values)
+    {
+        BOOST_TEST(tinymind::roundingDivideByPOT(x, INT32_MIN) == x);
+        BOOST_TEST(tinymind::roundingDivideByPOT(x, 31) == tinymind::detail::roundingDivideByPOTInRange(x, 31));
+        BOOST_TEST(tinymind::roundingDivideByPOT(x, 32) == tinymind::roundingDivideByPOT(x, 31));
+        BOOST_TEST(tinymind::roundingDivideByPOT(x, INT32_MAX) == tinymind::roundingDivideByPOT(x, 31));
+
+        // The fused form, inside its range and outside it.
+        const int32_t multipliers[5] = {INT32_MIN, -1, 0, 1 << 30, INT32_MAX};
+        const int32_t exponents[9] = {INT32_MIN, -1, 0, 1, 2, 31, 32, 33, INT32_MAX};
+        for (const int32_t multiplier : multipliers)
+        {
+            for (const int32_t exponent : exponents)
+            {
+                BOOST_TEST(tinymind::roundingHighMulDivideByPOT(x, multiplier, exponent) ==
+                           tinymind::roundingDivideByPOT(tinymind::saturatingRoundingDoublingHighMul(x, multiplier), exponent));
+            }
+        }
+    }
+    BOOST_TEST(tinymind::roundingDivideByPOT(INT32_MIN, 31) == -1);
+    BOOST_TEST(tinymind::roundingDivideByPOT(INT32_MAX, 31) == 1);
+}
+
+BOOST_AUTO_TEST_CASE(sigmoid_tanh_int16_take_any_multiplier_and_shift)
+{
+    // sigmoid and tanh of what the parameters scale x to, 2^9 * 24 steps
+    // (2^8 * 48 for tanh, which is sigmoid of the double) being 1.
+    const int16_t inputs[9] = {-32768, -32767, -100, -1, 0, 1, 100, 32766, 32767};
+    const int32_t multipliers[12] = {INT32_MIN, -INT32_MAX, -32768, -1, 0, 1, 32767, 32768, 65535, 65536, 1 << 30, INT32_MAX};
+    const int32_t shifts[8] = {INT32_MIN, -1, 0, 1, 30, 31, 32, INT32_MAX};
+    for (const int32_t multiplier : multipliers)
+    {
+        for (const int32_t shift : shifts)
+        {
+            const int32_t limited = (shift < 0) ? 0 : ((shift > 31) ? 31 : shift);
+            for (const int16_t x : inputs)
+            {
+                const double real = std::ldexp(static_cast<double>(x) * multiplier, -limited) / 12288.0;
+                const double sigmoid = 32768.0 / (1.0 + std::exp(-real));
+                const double tanh = 32768.0 * std::tanh(real);
+                const double steps = 6.0; // of 2^-15: the table's error and the input's rounding
+                BOOST_TEST(std::fabs(tinymind::qSigmoidInt16(x, multiplier, shift) - sigmoid) <= steps);
+                BOOST_TEST(std::fabs(tinymind::qTanhInt16(x, multiplier, shift) - tanh) <= steps);
+            }
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(sigmoid_tanh_int16_params_take_any_scale)
+{
+    // A scale of 5.4 is the smallest whose multiplier TFLite Micro's int32
+    // product overflows with, for the most negative input.
+    const float infinity = std::numeric_limits<float>::infinity();
+    const float scales[10] = {1e-45f, 1e-30f, 1.0f / 4096.0f, 2.5f, 2.7f, 4.0f, 5.4f, 174763.0f, 3e38f, infinity};
+    const int16_t inputs[7] = {-32768, -100, -1, 0, 1, 100, 32767};
+    for (const float scale : scales)
+    {
+        int32_t multiplier = -1;
+        int32_t shift = -1;
+        tinymind::buildQSigmoidInt16Params(scale, multiplier, shift);
+        BOOST_TEST(shift >= 0);
+        BOOST_TEST(shift <= 31);
+        int32_t tanhMultiplier = -1;
+        int32_t tanhShift = -1;
+        tinymind::buildQTanhInt16Params(scale, tanhMultiplier, tanhShift);
+        for (const int16_t x : inputs)
+        {
+            const double real = (x == 0) ? 0.0 : static_cast<double>(x) * static_cast<double>(scale);
+            BOOST_TEST(std::fabs(tinymind::qSigmoidInt16(x, multiplier, shift) - 32768.0 / (1.0 + std::exp(-real))) <= 6.0);
+            BOOST_TEST(std::fabs(tinymind::qTanhInt16(x, tanhMultiplier, tanhShift) - 32768.0 * std::tanh(real)) <= 6.0);
+        }
+    }
+
+    // No scale at all.
+    const float none[4] = {0.0f, -1.0f, -infinity, std::numeric_limits<float>::quiet_NaN()};
+    for (const float scale : none)
+    {
+        int32_t multiplier = -1;
+        int32_t shift = -1;
+        tinymind::buildQSigmoidInt16Params(scale, multiplier, shift);
+        BOOST_TEST(shift >= 0);
+        BOOST_TEST(shift <= 31);
+        BOOST_TEST(tinymind::qSigmoidInt16(0, multiplier, shift) == 16384);
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()

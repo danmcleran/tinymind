@@ -204,7 +204,10 @@ BOOST_AUTO_TEST_CASE(qsigmoid_qtanh_int16_match_reference_every_input)
         int32_t multiplier;
         int32_t shift;
     };
-    const Case cases[] = {{0, 0}, {0, 1}, {16384, 1}, {24576, 12}, {32767, 15}, {20000, 3}, {17000, 30}};
+    // The last three are past the multipliers of an input scale below 2.67,
+    // up to the largest whose product with every int16 TFLM's int32 holds.
+    const Case cases[] = {{0, 0}, {0, 1}, {16384, 1}, {24576, 12}, {32767, 15}, {20000, 3}, {17000, 30},
+                          {32768, 0}, {49152, 0}, {65535, 0}};
     std::size_t mismatches = 0;
     for (const Case& c : cases)
     {

@@ -70,8 +70,9 @@ namespace tinymind {
     /**
      * Convert (q_in, q_max) into the LUT index used by QSoftmax1D.
      *
-     * q_in - q_max is in [-255, 0] for any int8 pair; adding 255 lands
-     * the index in [0, 255]. Centralized so the layer and the host LUT
+     * q_in - q_max is in [-255, 0] for any pair of 8-bit values, which is why
+     * the layers take no wider ones (SoftmaxInput); adding 255 lands the
+     * index in [0, 255]. Centralized so the layer and the host LUT
      * builder agree on the convention bit-for-bit.
      */
     inline std::size_t qSoftmaxLUTIndex(int32_t q_in, int32_t q_max)
@@ -81,6 +82,17 @@ namespace tinymind {
         if (diff < -255) diff = -255; // defensive
         return static_cast<std::size_t>(diff + 255);
     }
+
+    namespace detail {
+
+        /** Whether the 256-entry exp table covers every difference of two Storage values. */
+        template<typename Storage>
+        struct SoftmaxInput
+        {
+            static constexpr bool fits = (sizeof(Storage) == 1);
+        };
+
+    } // namespace detail
 
     template<
         typename InStorage_,
@@ -98,6 +110,8 @@ namespace tinymind {
 
         static_assert(Rows_ > 0, "Rows must be > 0.");
         static_assert(Features_ > 0, "Features must be > 0.");
+        static_assert(detail::SoftmaxInput<InStorage_>::fits,
+                      "QSoftmax1D: the exp table takes 8-bit inputs only.");
 
         const int32_t* exp_lut;     // [256]
         OutputType     output_zero_point; // typically -128 for int8 output

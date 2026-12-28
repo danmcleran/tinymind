@@ -100,8 +100,8 @@ namespace tinymind {
             const int32_t x2 = saturatingRoundingDoublingHighMul(x, x);
             const int32_t x3 = saturatingRoundingDoublingHighMul(x2, x);
             const int32_t x4 = saturatingRoundingDoublingHighMul(x2, x2);
-            const int32_t x4Over4 = roundingDivideByPOT(x4, 2);
-            const int32_t series = roundingDivideByPOT(
+            const int32_t x4Over4 = detail::roundingDivideByPOTInRange(x4, 2);
+            const int32_t series = detail::roundingDivideByPOTInRange(
                 saturatingRoundingDoublingHighMul(x4Over4 + x3, 715827883) + x2, 1);
             const int32_t expOfMinusOneEighth = 1895147668;
             int32_t result = expOfMinusOneEighth +
@@ -221,7 +221,7 @@ namespace tinymind {
                     {
                         const int32_t scaledDiff = saturatingRoundingDoublingHighMul(
                             diff * (static_cast<int32_t>(1) << leftShift), multiplier);
-                        sumOfExps += roundingDivideByPOT(
+                        sumOfExps += detail::roundingDivideByPOTInRange(
                             detail::fixedPointExpOnNegativeValues(scaledDiff), accumulationIntegerBits);
                     }
                 }
@@ -244,7 +244,7 @@ namespace tinymind {
                         const int32_t scaledDiff = saturatingRoundingDoublingHighMul(
                             diff * (static_cast<int32_t>(1) << leftShift), multiplier);
                         const int32_t expValue = detail::fixedPointExpOnNegativeValues(scaledDiff);
-                        q = roundingDivideByPOT(
+                        q = detail::roundingDivideByPOTInRange(
                                 saturatingRoundingDoublingHighMul(shiftedScale, expValue), exponent) - 128;
                         if (q > 127)
                         {

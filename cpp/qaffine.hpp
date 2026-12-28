@@ -85,36 +85,68 @@ namespace tinymind {
         return overflow ? static_cast<int32_t>(0x7FFFFFFF) : high;
     }
 
+    namespace detail
+    {
+        // roundingDivideByPOT() for an exponent of at most 31.
+        inline int32_t roundingDivideByPOTInRange(int32_t x, int32_t exponent)
+        {
+            if (exponent <= 0)
+            {
+                return x;
+            }
+
+            // Build the mask through unsigned so exponent == 31 is
+            // well-defined: the signed `(1 << 31) - 1` overflowed (1 << 31 is
+            // INT32_MIN, then - 1 wraps).
+            const int32_t mask = static_cast<int32_t>(
+                (static_cast<uint32_t>(1) << exponent) - 1u);
+            const int32_t remainder = x & mask;
+            const int32_t threshold = (mask >> 1) + ((x < 0) ? 1 : 0);
+            return (x >> exponent) + ((remainder > threshold) ? 1 : 0);
+        }
+
+        // roundingHighMulDivideByPOT() for multiplier >= 0 and
+        // 2 <= exponent <= 31, which the requantizers test themselves.
+        inline int32_t roundingHighMulDivideByPOTInRange(int32_t x, int32_t multiplier, int32_t exponent)
+        {
+            // nudge = 2^(30+e) + 2^30 - [x < 0] * 2^31, assembled from 32-bit
+            // halves (high 2^(e-2) - neg, low 2^30 | neg << 31) so the low word
+            // is a constant and the sign costs a shift and a subtract. The sum
+            // is formed modulo 2^64; its true value fits int64.
+            const uint32_t negative = static_cast<uint32_t>(x) >> 31;
+            const uint32_t nudgeHigh = (static_cast<uint32_t>(1) << (exponent - 2)) - negative;
+            const uint32_t nudgeLow = (negative << 31) | static_cast<uint32_t>(0x40000000u);
+            const uint64_t nudge = (static_cast<uint64_t>(nudgeHigh) << 32) | nudgeLow;
+            const uint64_t v = nudge + static_cast<uint64_t>(
+                static_cast<int64_t>(x) * static_cast<int64_t>(multiplier));
+            return static_cast<int32_t>(static_cast<uint32_t>(v >> 32)) >> (exponent - 1);
+        }
+    }
+
     /**
      * Rounding divide by power of two.
      *
      * Equivalent to `round(x / 2^exponent)` with banker's-rounding semantics
      * matching gemmlowp: ties round away from zero except where the bias
-     * adjustment for negative numbers offsets the threshold by one. exponent
-     * must be non-negative and <= 31.
+     * adjustment for negative numbers offsets the threshold by one. An
+     * exponent below 0 counts as 0, and one above 31 as 31.
      */
     inline int32_t roundingDivideByPOT(int32_t x, int32_t exponent)
     {
-        if (exponent <= 0)
+        if (exponent >= 31)
         {
-            return x;
+            // x / 2^31 is in [-1, 1), so it rounds to -1, 0 or 1.
+            const int32_t half = static_cast<int32_t>(1) << 30;
+            return (x >= half) ? 1 : ((x <= -half) ? -1 : 0);
         }
-
-        // Build the mask through unsigned so exponent == 31 is well-defined:
-        // the signed `(1 << 31) - 1` overflowed (1 << 31 is INT32_MIN, then
-        // - 1 wraps), yet the doc contract explicitly allows exponent <= 31.
-        const int32_t mask = static_cast<int32_t>(
-            (static_cast<uint32_t>(1) << exponent) - 1u);
-        const int32_t remainder = x & mask;
-        const int32_t threshold = (mask >> 1) + ((x < 0) ? 1 : 0);
-        return (x >> exponent) + ((remainder > threshold) ? 1 : 0);
+        return detail::roundingDivideByPOTInRange(x, exponent);
     }
 
     /**
      * roundingDivideByPOT(saturatingRoundingDoublingHighMul(x, multiplier),
-     * exponent) in one 64-bit rounding, for multiplier >= 0 and
+     * exponent), in one 64-bit rounding for multiplier >= 0 and
      * 2 <= exponent <= 31 (every requantizer TFLite emits for a scale
-     * ratio below 0.25).
+     * ratio below 0.25) and in those two steps otherwise.
      *
      * The two-step form rounds twice: h = floor((x*m + 2^30) / 2^31), then
      * r = floor((h + 2^(e-1) - [h < 0]) / 2^e), which is gemmlowp's
@@ -133,17 +165,9 @@ namespace tinymind {
      */
     inline int32_t roundingHighMulDivideByPOT(int32_t x, int32_t multiplier, int32_t exponent)
     {
-        // nudge = 2^(30+e) + 2^30 - [x < 0] * 2^31, assembled from 32-bit
-        // halves (high 2^(e-2) - neg, low 2^30 | neg << 31) so the low word
-        // is a constant and the sign costs a shift and a subtract. The sum
-        // is formed modulo 2^64; its true value fits int64.
-        const uint32_t negative = static_cast<uint32_t>(x) >> 31;
-        const uint32_t nudgeHigh = (static_cast<uint32_t>(1) << (exponent - 2)) - negative;
-        const uint32_t nudgeLow = (negative << 31) | static_cast<uint32_t>(0x40000000u);
-        const uint64_t nudge = (static_cast<uint64_t>(nudgeHigh) << 32) | nudgeLow;
-        const uint64_t v = nudge + static_cast<uint64_t>(
-            static_cast<int64_t>(x) * static_cast<int64_t>(multiplier));
-        return static_cast<int32_t>(static_cast<uint32_t>(v >> 32)) >> (exponent - 1);
+        return (multiplier >= 0 && exponent >= 2 && exponent <= 31)
+            ? detail::roundingHighMulDivideByPOTInRange(x, multiplier, exponent)
+            : roundingDivideByPOT(saturatingRoundingDoublingHighMul(x, multiplier), exponent);
     }
 
     namespace detail
@@ -191,7 +215,7 @@ namespace tinymind {
             }
 
             const int32_t mul = saturatingRoundingDoublingHighMul(shifted, multiplier);
-            return roundingDivideByPOT(mul, right_shift);
+            return roundingDivideByPOTInRange(mul, right_shift);
         }
     }
 
@@ -331,7 +355,7 @@ namespace tinymind {
         DstStorageType applyOneRounding(SrcAccumType acc) const
         {
             return addZeroPointAndClamp(
-                roundingHighMulDivideByPOT(static_cast<int32_t>(acc), multiplier, shift));
+                detail::roundingHighMulDivideByPOTInRange(static_cast<int32_t>(acc), multiplier, shift));
         }
 
         // apply() for a shift in [-32, 31].
@@ -344,7 +368,7 @@ namespace tinymind {
             {
                 // The common case (scale ratio below 0.25): one rounding
                 // that matches the two-step form below bit for bit.
-                scaled = roundingHighMulDivideByPOT(static_cast<int32_t>(acc), multiplier, shift);
+                scaled = detail::roundingHighMulDivideByPOTInRange(static_cast<int32_t>(acc), multiplier, shift);
             }
             else
             {
