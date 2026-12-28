@@ -31,6 +31,65 @@
 #endif
 
 namespace tinymind {
+#if TINYMIND_ENABLE_HOSTED_RAND
+    namespace detail {
+        /**
+         * remainder = (remainder + addend) mod whole, with no intermediate overflow.
+         * Both are below whole. Returns 1 if whole was taken out, else 0.
+         */
+        template<typename CountType>
+        unsigned addModulo(CountType& remainder, const CountType addend, const CountType whole)
+        {
+            const CountType room = static_cast<CountType>(whole - addend);
+            if (remainder >= room)
+            {
+                remainder = static_cast<CountType>(remainder - room);
+                return 1U;
+            }
+            remainder = static_cast<CountType>(remainder + addend);
+            return 0U;
+        }
+
+        /**
+         * part / whole in thousandths, rounded down, for any two counts.
+         * A part of whole or more gives 1000.
+         *
+         * part * 1000 does not fit CountType once part is above a thousandth
+         * of its range (4,294,967 for a 32-bit size_t). From there on, the
+         * quotient is built one bit of 1000 at a time, from a remainder that
+         * stays below whole. That is exact, and needs no wider type.
+         */
+        template<typename CountType>
+        unsigned ratioInThousandths(const CountType part, const CountType whole)
+        {
+            if (part >= whole)
+            {
+                return 1000U;
+            }
+
+            const CountType largestCount = static_cast<CountType>(~static_cast<CountType>(0));
+            if (part <= largestCount / 1000U)
+            {
+                return static_cast<unsigned>((part * 1000U) / whole);
+            }
+
+            unsigned quotient = 0U;
+            CountType remainder = 0;
+            for (unsigned bit = 512U; bit != 0U; bit >>= 1)
+            {
+                // Double the quotient and the remainder.
+                quotient <<= 1;
+                quotient += addModulo(remainder, remainder, whole);
+                if ((1000U & bit) != 0U)
+                {
+                    quotient += addModulo(remainder, part, whole);
+                }
+            }
+            return quotient;
+        }
+    }
+#endif
+
     /**
      * Scheduled sampling for recurrent network training.
      *
@@ -91,8 +150,8 @@ namespace tinymind {
 
 #if TINYMIND_ENABLE_HOSTED_RAND
             // Use integer random for embedded compatibility (no <random> needed)
-            const unsigned threshold = static_cast<unsigned>(
-                ((mTotalDecaySteps - mCurrentStep) * 1000U) / mTotalDecaySteps);
+            const unsigned threshold = detail::ratioInThousandths<size_t>(
+                mTotalDecaySteps - mCurrentStep, mTotalDecaySteps);
             const unsigned roll = static_cast<unsigned>(rand() % 1000U);
 
             if (roll < threshold)

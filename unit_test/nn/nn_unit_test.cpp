@@ -31,6 +31,7 @@ TINYMIND_DISABLE_WARNING_GCC_ONLY("-Wdangling-reference")
 TINYMIND_DISABLE_WARNING_POP
 
 #include <cstdint>
+#include <limits>
 #include <string.h>
 
 #include "portable_test_random.hpp"
@@ -4800,6 +4801,56 @@ BOOST_AUTO_TEST_CASE(test_case_teacher_forcing_rand_branch)
     }
     BOOST_TEST(saw_ground_truth);
     BOOST_TEST(saw_prediction);
+}
+
+BOOST_AUTO_TEST_CASE(test_case_teacher_forcing_long_schedule)
+{
+    // At step 0 the ratio is 1, so the ground truth is always chosen, however
+    // long the schedule. remaining * 1000 used to wrap from the second one on.
+    const size_t largest = std::numeric_limits<size_t>::max();
+    const size_t schedules[] = { largest / 1000, largest / 1000 + 1, largest / 2, largest };
+    for (const size_t steps : schedules)
+    {
+        tinymind::ScheduledSampling<double> sampler(steps);
+        unsigned groundTruths = 0;
+        for (int i = 0; i < 1000; ++i)
+        {
+            if (sampler.selectInput(1.0, 0.5) == 1.0) ++groundTruths;
+        }
+        BOOST_TEST(groundTruths == 1000u);
+
+        // One step in, the threshold is 999 of 1000.
+        sampler.step();
+        groundTruths = 0;
+        for (int i = 0; i < 1000; ++i)
+        {
+            if (sampler.selectInput(1.0, 0.5) == 1.0) ++groundTruths;
+        }
+        BOOST_TEST(groundTruths >= 980u);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(test_case_teacher_forcing_ratio_in_thousandths)
+{
+    // Every pair of counts, checked against a 64-bit product: this is what a
+    // target with a 32-bit size_t computes. Shifting both counts up by 32 bits
+    // leaves the ratio alone and takes the 64-bit version past its own limit.
+    const uint32_t limit = std::numeric_limits<uint32_t>::max() / 1000;
+    const uint32_t counts[] = { 0u, 1u, 2u, 3u, 7u, 999u, 1000u, 1001u, 65535u, 65536u,
+                                limit - 1, limit, limit + 1, limit + 2, 5000000u, 123456789u,
+                                0x7FFFFFFFu, 0x80000000u, 0x80000001u, 3000000019u,
+                                0xFFFFFFFEu, 0xFFFFFFFFu };
+    for (const uint32_t whole : counts)
+    {
+        for (const uint32_t part : counts)
+        {
+            const unsigned expected = (part >= whole) ? 1000u
+                : static_cast<unsigned>((static_cast<uint64_t>(part) * 1000u) / whole);
+            BOOST_TEST(tinymind::detail::ratioInThousandths<uint32_t>(part, whole) == expected);
+            BOOST_TEST(tinymind::detail::ratioInThousandths<uint64_t>(
+                static_cast<uint64_t>(part) << 32, static_cast<uint64_t>(whole) << 32) == expected);
+        }
+    }
 }
 
 BOOST_AUTO_TEST_CASE(test_case_qformat_minmax_saturate_policy)
