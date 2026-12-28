@@ -359,4 +359,51 @@ BOOST_AUTO_TEST_CASE(sigmoid_tanh_int16_params_take_any_scale)
     }
 }
 
+// Limits of 32 bits, with T holding only smallest to largest.
+template<typename T>
+static void checkOutputLimits(int32_t smallest, int32_t largest)
+{
+    typedef tinymind::QValue<16, 16, true> Q;
+    const int32_t values[11] = {INT32_MIN, -32769, -32768, -129, -1, 0, 127, 128, 255, 65536, INT32_MAX};
+    for (const int32_t v : values)
+    {
+        const int32_t held = (v < smallest) ? smallest : ((v > largest) ? largest : v);
+        BOOST_TEST(static_cast<int64_t>(tinymind::detail::limitedToStorage<T>(v)) == held);
+
+        const tinymind::Requantizer<int32_t, T> r = tinymind::buildRequantizer<T>(1.0f, 1.0f, 1.0f, v, v, v);
+        BOOST_TEST(static_cast<int64_t>(r.zero_point) == held);
+        BOOST_TEST(static_cast<int64_t>(r.qmin) == held);
+        BOOST_TEST(static_cast<int64_t>(r.qmax) == held);
+        const tinymind::Requantizer<int32_t, T> m = tinymind::buildQMulRequantizer<T>(1.0f, 1.0f, 1.0f, v, v, v);
+        BOOST_TEST(static_cast<int64_t>(m.zero_point) == held);
+        BOOST_TEST(static_cast<int64_t>(m.qmin) == held);
+        BOOST_TEST(static_cast<int64_t>(m.qmax) == held);
+
+        // Every result is v.
+        BOOST_TEST(static_cast<int64_t>(tinymind::quantize<T>(1.0f, 1.0f, 0, v, v)) == held);
+        BOOST_TEST(static_cast<int64_t>(tinymind::affineQuantize<T>(1.0f, 1.0f, 0, v, v)) == held);
+        BOOST_TEST(static_cast<int64_t>(tinymind::qValueToAffine<Q, T>(Q(1, 0), 1.0f, 0, v, v)) == held);
+        const tinymind::QValueToAffineIntParams<Q> p = tinymind::buildQValueToAffineIntParams<Q>(1.0f, 0, v, v);
+        BOOST_TEST(static_cast<int64_t>(tinymind::qValueToAffineInt<Q, T>(Q(1, 0), p)) == held);
+    }
+
+    // Limits past the type's own do not limit any further.
+    const float inputs[5] = {-1e6f, -3.0f, 0.0f, 100.0f, 1e6f};
+    for (const float x : inputs)
+    {
+        BOOST_TEST(tinymind::quantize<T>(x, 1.0f, 0, INT32_MIN, INT32_MAX) == tinymind::quantize<T>(x, 1.0f, 0, smallest, largest));
+        BOOST_TEST(tinymind::affineQuantize<T>(x, 1.0f, 0, INT32_MIN, INT32_MAX) == tinymind::affineQuantize<T>(x, 1.0f, 0, smallest, largest));
+    }
+}
+
+BOOST_AUTO_TEST_CASE(output_limits_stop_at_the_output_type)
+{
+    checkOutputLimits<int8_t>(-128, 127);
+    checkOutputLimits<uint8_t>(0, 255);
+    checkOutputLimits<int16_t>(-32768, 32767);
+    checkOutputLimits<uint16_t>(0, 65535);
+    checkOutputLimits<int32_t>(INT32_MIN, INT32_MAX);
+    checkOutputLimits<uint32_t>(0, INT32_MAX);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
