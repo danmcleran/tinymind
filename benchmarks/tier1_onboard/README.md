@@ -288,11 +288,14 @@ The L031's flash holds `forwardAdapted()` alone, so its image takes the host's t
 
 | | F411 -O3 scalar | F411 -O3 DSP | F411 -O2 scalar | F411 -O2 DSP | L031 -O2 |
 |---|---:|---:|---:|---:|---:|
-| `forward()` | 232,269 | 161,524 | 273,992 | 188,024 | 782,672 |
-| `forwardAdapted()`, observing the frame | 354,570 | 282,668 | 466,035 | 380,326 | 1,157,707 |
-| `forwardAdapted()`, not observing | 232,912 | 160,073 | 273,209 | 187,259 | 784,522 |
-| `calibrate()` | 332,358 | 262,541 | 433,064 | 347,262 | |
-| observing / `forward()` | 1.51 | 1.74 | 1.67 | 2.01 | 1.48 |
+| `forward()` | 235,234 | 162,412 | 275,513 | 189,078 | 782,672 |
+| `forwardAdapted()`, observing the frame | 366,294 | 292,963 | 474,457 | 387,373 | 1,185,569 |
+| `forwardAdapted()`, not observing | 234,249 | 161,498 | 274,636 | 188,210 | 784,853 |
+| `calibrate()` | 333,218 | 259,282 | 441,377 | 354,936 | |
+| observing / `forward()` | 1.56 | 1.80 | 1.72 | 2.05 | 1.51 |
+
+Measured again after #451, which made the variance right for any accumulators. That adds 1 to 2% to an
+observed frame: just before it, the same images took 361,165, 287,383, 465,266, 378,584 and 1,169,136 cycles.
 
 Observing a frame costs a fixed amount of work, with or without the DSP backend: a scalar pass that
 recomputes the four layers' accumulators at the sampled pixels, then the per-channel update. The pixel step
@@ -302,15 +305,15 @@ sets its size (F411 -O3, observing minus not observing):
 |---:|---:|---:|
 | 1 | 386,081 | 387,008 |
 | 2 | 214,433 | 214,535 |
-| 4 | 123,151 | 123,471 |
+| 4 | 132,045 | 131,465 |
 
-Steps 1 and 2 were measured once, before #386; step 4's scalar figure is the current one (123,319 before
-#388 and 121,582 before #386). The `DSP=1` images did not change.
+Steps 1 and 2 were measured once, before #386; step 4's figures are the current ones (121,582 and 123,471
+at that time).
 
 A frame that is not observed runs on the adapted parameters at `forward()`'s cost, so a device that
 observes one frame in N pays 1/N of that pass per frame. The adaptation holds 1,344 bytes of RAM (per
 adapted channel a requantizer, a bias and two 64-bit statistics, over 40 channels) and its targets 640
-bytes; the calibration's 672 bytes are needed only while calibrating. The L031 -O2 image is 29,420 bytes
+bytes; the calibration's 672 bytes are needed only while calibrating. The L031 -O2 image is 32,156 bytes
 of flash.
 
 ### NUCLEO-H753ZI (Cortex-M7, 400 MHz)
@@ -412,7 +415,7 @@ The deepest stack each workload adds, above what the harness itself uses at the 
 | digits int4 | 1,340 B | 2,092 B | 1,372 B |
 | digits palettized | 1,164 B | 1,964 B | 1,164 B |
 | digits 16x8 | 936 B | 1,492 B | 936 B |
-| digits, `forwardAdapted()` | 740 B | 1,444 B (-O2) | 728 B |
+| digits, `forwardAdapted()` | 628 B | 1,508 B (-O2) | 728 B |
 | log-mel frame | 88 B | 120 B | 96 B |
 | micro_speech front end frame | 332 B | | 328 B |
 | micro_speech keyword model | 756 B | | 760 B |
@@ -482,10 +485,10 @@ The deepest stack each workload adds, above what the harness itself uses at the 
   example's stream does, at about 30% of the CPU with the front end included.
 
 * **Test-time adaptation costs a fixed pass per observed frame, so the DSP backend makes it relatively
-  dearer.** At pixel step 4 observing a frame adds 123k cycles on the F411 (-O3), 51% of the scalar model
-  and 74% of the DSP one, because the observing pass recomputes accumulators in scalar code whichever
+  dearer.** At pixel step 4 observing a frame adds 132k cycles on the F411 (-O3), 56% of the scalar model
+  and 81% of the DSP one, because the observing pass recomputes accumulators in scalar code whichever
   backend the layers use; a frame that is not observed costs what `forward()` does. Observing every
-  fourth frame brings it to 13% and 19%.
+  fourth frame brings it to 14% and 20%.
 
 ## Reproduce it
 

@@ -27,7 +27,8 @@
 // (qbridge.hpp), the length of an axis whose largest index the output type
 // holds (QArgMax, qminmax.hpp), the storage types of the LSTM and GRU cells and
 // the input type of the state-space layers (qssm.hpp), and on the number of
-// bands of QMfcc (qmel.hpp), driven by the qsum_static_regressions make target.
+// bands of QMfcc (qmel.hpp) and of output pixels test-time adaptation samples
+// (qtta.hpp), driven by the qsum_static_regressions make target.
 //
 // Built clean, it instantiates the largest layers an int32_t holds, and larger
 // ones with an int64_t. Each QSUM_BAD=n build asks for one product too many, for
@@ -47,6 +48,7 @@
 #include "qminmax.hpp"
 #include "qmoe.hpp"
 #include "qssm.hpp"
+#include "qtta.hpp"
 
 namespace
 {
@@ -83,6 +85,10 @@ namespace
     template<typename Index, std::size_t Axis>
     using ArgMax = tinymind::QArgMax<int8_t, Index, 1, Axis, 1>;
 
+    // A layer of H x W output pixels.
+    template<std::size_t H, std::size_t W>
+    using Pixels = tinymind::QPointwiseConv2DPerChannel<int8_t, int8_t, int32_t, int8_t, H, W, 1, 1>;
+
     const std::size_t N = 65793u;            // 128 * 255 * N fits int32_t
 
     // The size of a type without an object of it.
@@ -95,7 +101,9 @@ namespace
         sizeof(Bridge<16, 16>), sizeof(Bridge<8, 24>),
         sizeof(ArgMax<int8_t, 128>), sizeof(ArgMax<uint8_t, 256>), sizeof(ArgMax<int16_t, 32768>), sizeof(ArgMax<std::size_t, N>),
         sizeof(StateSpace<int16_t>), sizeof(StateSpace<uint16_t>), sizeof(Selective<int16_t>), sizeof(Selective<uint16_t>),
-        sizeof(tinymind::QMfcc<65535, 1>)};
+        sizeof(tinymind::QMfcc<65535, 1>),
+        sizeof(tinymind::QTTACalibrator<Pixels<65536, 32768>, 1>), sizeof(tinymind::QTTAAdapter<Pixels<65536, 32768>, 1>),
+        sizeof(tinymind::QTTACalibrator<Pixels<65536, 32769>, 2>)};
 
 #if defined(QSUM_BAD)
     // The bad builds, in the order of the Makefile's list of messages.
@@ -127,6 +135,8 @@ namespace
     template<> struct Bad<25> { typedef StateSpace<int32_t> type; };
     template<> struct Bad<26> { typedef Selective<int32_t> type; };
     template<> struct Bad<27> { typedef tinymind::QMfcc<65536, 1> type; };
+    template<> struct Bad<28> { typedef tinymind::QTTACalibrator<Pixels<65536, 32769>, 1> type; };
+    template<> struct Bad<29> { typedef tinymind::QTTAAdapter<Pixels<65536, 32769>, 1> type; };
     const std::size_t bad = sizeof(Bad<QSUM_BAD>::type);
 #else
     const std::size_t bad = 0;

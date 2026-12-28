@@ -119,13 +119,12 @@
  * with two adapters' outputs or by comparing confidence before and after
  * attach().
  *
- * Numeric range: the accumulators may take any int32 value, but statistics
- * stay exact only while a sampled accumulator lies within 2^31 of the
- * channel's running mean (the squared deviations are summed in uint64 and
- * saturate). The adapted scale a is clamped to [1/16, 8]: a channel whose
- * running variance collapses to zero would otherwise get an unbounded gain.
- * A channel whose target variance is zero (a dead channel) keeps its
- * source parameters.
+ * Numeric range: the accumulators may take any int32 value, whatever the
+ * channel's running mean. A variance of 2^55 or more, a standard deviation of
+ * about 1.9 * 10^8, does not fit var_q8 and is held at INT64_MAX. The adapted
+ * scale a is clamped to [1/16, 8]: a channel whose running variance collapses
+ * to zero would otherwise get an unbounded gain. A channel whose target
+ * variance is zero (a dead channel) keeps its source parameters.
  *
  * Memory: the adapter holds, per channel, a Requantizer, an int32 bias, and
  * two int64 statistics; the targets hold two int64 values per channel.
@@ -329,47 +328,131 @@ namespace tinymind {
                  : ((x < static_cast<int64_t>(INT32_MIN)) ? INT32_MIN : static_cast<int32_t>(x));
         }
 
+        /** A Q16 mean limited to those int32 accumulators can have; out of line to keep reset() small. */
+        TINYMIND_NOINLINE inline int64_t ttaLimitMean(int64_t mean_q16)
+        {
+            const int64_t lowest = static_cast<int64_t>(INT32_MIN) * 65536;
+            const int64_t highest = static_cast<int64_t>(INT32_MAX) * 65536;
+            return (mean_q16 > highest) ? highest : ((mean_q16 < lowest) ? lowest : mean_q16);
+        }
+
+        /**
+         * The quotient of carries * 2^64 + squares - whole * factor by count,
+         * less its lower 32 bits; the rest of the dividend is left in around.
+         * The difference is not negative and the quotient fits 64 bits. Only a
+         * sum of squares of 2^64 or more gets here, so this is out of line.
+         */
+        TINYMIND_NOINLINE inline uint64_t ttaWideQuotient(uint64_t squares, uint32_t carries, uint32_t whole,
+                                                          uint64_t factor, uint32_t count, uint64_t& around)
+        {
+            const uint64_t lowProduct = static_cast<uint64_t>(whole) * static_cast<uint32_t>(factor);
+            const uint64_t highProduct = static_cast<uint64_t>(whole) * static_cast<uint32_t>(factor >> 32)
+                                       + (lowProduct >> 32);
+            const uint64_t product = whole * factor;
+            const uint64_t difference = squares - product;
+            const uint64_t over = carries - (highProduct >> 32) - ((squares < product) ? 1u : 0u);
+            const uint64_t high = (over << 32) + (difference >> 32);
+            around = ((high % count) << 32) + static_cast<uint32_t>(difference);
+            return (high / count) << 32;
+        }
+
+        /**
+         * The mean (Q16) and variance (Q8) of count deviations, each below
+         * 2^32 in magnitude, from their sum and the sum of their squares,
+         * which is carries * 2^64 + squares. count is 1 to 2^31. The variance
+         * is right to a unit of Q8 however far the mean is from 0, and
+         * INT64_MAX when it does not fit.
+         */
+        inline void ttaMeanAndVariance(int64_t sum, uint64_t squares, uint32_t carries, uint32_t count,
+                                       int64_t& mean_q16, int64_t& var_q8)
+        {
+            const uint64_t half = count / 2u;
+            // The mean's magnitude: whole + part / count, or in Q16
+            // whole * 2^16 + part_q16.
+            const uint64_t sumMag = ttaMagnitude(sum);
+            const uint32_t whole = static_cast<uint32_t>(sumMag / count);
+            const uint32_t part = static_cast<uint32_t>(sumMag % count);
+            const uint64_t part_q16 = (static_cast<uint64_t>(part) * 65536u + half) / count;
+            const uint64_t meanMag = static_cast<uint64_t>(whole) * 65536u + part_q16;
+            mean_q16 = (sum < 0) ? -static_cast<int64_t>(meanMag) : static_cast<int64_t>(meanMag);
+
+            // Squares around whole instead of 0: their sum is smaller by
+            // whole * factor, exactly.
+            const uint64_t factor = sumMag + part;
+            uint64_t around = squares - whole * factor;
+            uint64_t square = (carries == 0u) ? 0u : ttaWideQuotient(squares, carries, whole, factor, count, around);
+            square += around / count;
+            const uint64_t rest = around % count;
+
+            // From a mean square of 2^55 on, the variance does not fit in Q8.
+            if (square >= (static_cast<uint64_t>(1) << 55))
+            {
+                var_q8 = INT64_MAX;
+                return;
+            }
+
+            // The variance is that mean square less (part / count)^2.
+            const uint64_t square_q8 = square * 256u + (rest * 256u + half) / count;
+            const uint64_t part_q8 = (part_q16 * part_q16 + 8388608u) >> 24;
+            const uint64_t variance = (square_q8 > part_q8) ? (square_q8 - part_q8) : 0u;
+            var_q8 = (variance > static_cast<uint64_t>(INT64_MAX)) ? INT64_MAX : static_cast<int64_t>(variance);
+        }
+
+        /**
+         * ttaMeanAndVariance() for a constant count, which turns the divisions
+         * by a power of two into shifts: on Cortex-M0+ a 64-bit division takes
+         * several hundred cycles. Out of line, so layers that sample equally
+         * many pixels share one copy.
+         */
+        template<uint32_t Count>
+        TINYMIND_NOINLINE void ttaMeanAndVarianceOf(int64_t sum, uint64_t squares, uint32_t carries,
+                                                    int64_t& mean_q16, int64_t& var_q8)
+        {
+            ttaMeanAndVariance(sum, squares, carries, Count, mean_q16, var_q8);
+        }
+
+        /** The output pixels every PixelStep-th of which is sampled. */
+        template<typename Layer, std::size_t PixelStep>
+        struct TTASampledPixels
+        {
+            static_assert(PixelStep > 0, "PixelStep must be > 0.");
+            static constexpr std::size_t value = (TTALayer<Layer>::OutputPixels - 1) / PixelStep + 1;
+            static_assert(value >= 2, "Adaptation needs at least two sampled output pixels: one has no variance.");
+            static_assert(static_cast<uint64_t>(value) <= (static_cast<uint64_t>(1) << 31),
+                          "Adaptation takes at most 2^31 sampled output pixels: raise PixelStep.");
+        };
+
         /**
          * One channel's statistics over one frame: the mean of the sampled
          * accumulators (Q16) and their variance (Q8). center is any value
-         * near the mean; deviations from it are what get squared.
+         * near the mean; deviations from it are what get squared. It is
+         * limited to int32, as the accumulators are, so a deviation is below
+         * 2^32 in magnitude.
          */
         template<typename Layer, std::size_t PixelStep>
-        inline void ttaFrameStatistics(const Layer& layer, const typename TTALayer<Layer>::InputType* input,
+        TINYMIND_NOINLINE void ttaFrameStatistics(const Layer& layer, const typename TTALayer<Layer>::InputType* input,
                                        std::size_t channel, int32_t bias, int64_t center,
                                        int64_t& mean_q16, int64_t& var_q8)
         {
             typedef TTALayer<Layer> Traits;
+            center = static_cast<int64_t>(ttaSaturate32(center));
             int64_t sum = 0;
-            uint64_t sumSquares = 0;
-            uint64_t count = 0;
+            uint64_t squares = 0;
+            uint32_t carries = 0; // of 2^64 out of squares
             for (std::size_t p = 0; p < Traits::OutputPixels; p += PixelStep)
             {
                 const int64_t d = static_cast<int64_t>(Traits::accumulate(layer, input, p, channel, bias)) - center;
                 sum += d;
-                const uint64_t m = ttaMagnitude(d);
-                const uint64_t sq = (m >= (static_cast<uint64_t>(1) << 32)) ? UINT64_MAX : m * m;
-                sumSquares = (sumSquares > UINT64_MAX - sq) ? UINT64_MAX : sumSquares + sq;
-                ++count;
+                const uint32_t m = static_cast<uint32_t>(ttaMagnitude(d));
+                const uint64_t sq = static_cast<uint64_t>(m) * m;
+                squares += sq;
+                carries += (squares < sq) ? 1u : 0u;
             }
 
-            // Mean of the deviations, Q16: the quotient and the remainder
-            // separately, so sum * 2^16 cannot overflow.
-            const uint64_t sumMag = ttaMagnitude(sum);
-            const uint64_t meanMag = (sumMag / count) * 65536u + ((sumMag % count) * 65536u + count / 2u) / count;
-            const int64_t meanDev_q16 = (sum < 0) ? -static_cast<int64_t>(meanMag) : static_cast<int64_t>(meanMag);
+            int64_t meanDev_q16 = 0;
+            ttaMeanAndVarianceOf<static_cast<uint32_t>(TTASampledPixels<Layer, PixelStep>::value)>(
+                sum, squares, carries, meanDev_q16, var_q8);
             mean_q16 = center * 65536 + meanDev_q16;
-
-            // E[d^2] in Q8, minus the squared mean deviation in Q8.
-            const uint64_t q = sumSquares / count;
-            const uint64_t meanSquare_q8 = (q >= (static_cast<uint64_t>(1) << 55))
-                ? (static_cast<uint64_t>(1) << 63)
-                : q * 256u + ((sumSquares % count) * 256u + count / 2u) / count;
-            const uint64_t meanDev_q12 = (meanMag + 8u) >> 4;
-            const uint64_t squaredMean_q8 = (meanDev_q12 >= (static_cast<uint64_t>(1) << 32))
-                ? UINT64_MAX
-                : (meanDev_q12 * meanDev_q12 + 32768u) >> 16;
-            var_q8 = (meanSquare_q8 > squaredMean_q8) ? static_cast<int64_t>(meanSquare_q8 - squaredMean_q8) : 0;
         }
 
         /**
@@ -455,6 +538,7 @@ namespace tinymind {
             }
 
             // bias' = bias + target_mean / a - running_mean, all Q16 until the end.
+            targetMean_q16 = ttaLimitMean(targetMean_q16);
             const uint64_t tm = ttaMagnitude(targetMean_q16);
             const uint64_t scaledMag = (tm / a) * 65536u + ((tm % a) * 65536u + a / 2u) / a;
             const int64_t scaled_q16 = (targetMean_q16 < 0) ? -static_cast<int64_t>(scaledMag)
@@ -478,8 +562,7 @@ namespace tinymind {
         typedef typename Traits::InputType InputType;
         static constexpr std::size_t Channels = Traits::Channels;
 
-        static_assert(PixelStep > 0, "PixelStep must be > 0.");
-        static_assert((Traits::OutputPixels + PixelStep - 1) / PixelStep >= 2,
+        static_assert(detail::TTASampledPixels<Layer, PixelStep>::value >= 2,
                       "Adaptation needs at least two sampled output pixels: one has no variance.");
 
         QTTATargets<Channels> targets;
@@ -531,8 +614,7 @@ namespace tinymind {
         static constexpr uint64_t MinScaleQ16 = static_cast<uint64_t>(1) << 12;
         static constexpr uint64_t MaxScaleQ16 = static_cast<uint64_t>(8) << 16;
 
-        static_assert(PixelStep > 0, "PixelStep must be > 0.");
-        static_assert((Traits::OutputPixels + PixelStep - 1) / PixelStep >= 2,
+        static_assert(detail::TTASampledPixels<Layer, PixelStep>::value >= 2,
                       "Adaptation needs at least two sampled output pixels: one has no variance.");
 
         RequantizerType requantizers[Channels]; // what the attached layer uses
@@ -568,15 +650,19 @@ namespace tinymind {
             layer.biases = biases;
         }
 
-        /** Source parameters back in place; running statistics back to the targets. */
+        /**
+         * Source parameters back in place; running statistics back to the
+         * targets, a mean outside int32 or a negative variance as the nearest
+         * a channel can have.
+         */
         void reset()
         {
             for (std::size_t c = 0; c < Channels; ++c)
             {
                 requantizers[c] = source_requantizers[c];
                 biases[c] = sourceBias(c);
-                mean_q16[c] = targets->mean_q16[c];
-                var_q8[c] = targets->var_q8[c];
+                mean_q16[c] = detail::ttaLimitMean(targets->mean_q16[c]);
+                var_q8[c] = (targets->var_q8[c] < 0) ? 0 : targets->var_q8[c];
             }
         }
 
