@@ -40,6 +40,7 @@
 #include <utility>
 #include <cmath>
 #include <tuple>
+#include <memory>
 #include <vector>
 #include <algorithm>
 #include <random>

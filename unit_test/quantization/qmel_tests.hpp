@@ -459,3 +459,69 @@ BOOST_AUTO_TEST_CASE(qmel_mfcc_is_exact_for_every_coefficient_count)
     qmel_test::checkMfccExact<40, 40>(4);
     qmel_test::checkMfccExact<5, 3>(5);
 }
+
+BOOST_AUTO_TEST_CASE(qmel_bands_stop_at_the_last_bin)
+{
+    // Each table next to the one that names only bins 0 to 32. The spare
+    // bins are on the heap, where the address sanitizer sees a read past them.
+    const std::size_t N = 64;
+    const std::size_t NumBands = 5;
+    std::vector<int16_t> window(N);
+    std::vector<int16_t> cosTable(N / 2);
+    std::vector<int16_t> sinTable(N / 2);
+    std::vector<int16_t> frame(N);
+    tinymind::buildQHannWindow(N, window.data());
+    tinymind::buildQFFTTwiddles(N, cosTable.data(), sinTable.data());
+    std::mt19937 rng(11);
+    for (std::size_t n = 0; n < N; ++n)
+    {
+        frame[n] = static_cast<int16_t>(static_cast<int32_t>(rng() % 65536u) - 32768);
+    }
+    const uint16_t startWide[NumBands] = {30, 33, 65535, 32, 2};
+    const uint16_t lengthWide[NumBands] = {200, 4, 65535, 1, 3};
+    const uint16_t startExact[NumBands] = {30, 0, 0, 32, 2};
+    const uint16_t lengthExact[NumBands] = {3, 0, 0, 1, 3};
+    // A band's weights take up its whole length, present or not.
+    std::vector<uint16_t> weightsWide(200u + 4u + 65535u + 1u + 3u, 9u);
+    const std::size_t offsets[3] = {0, 200u + 4u + 65535u, 200u + 4u + 65535u + 1u};
+    const std::size_t lengths[3] = {3, 1, 3};
+    std::vector<uint16_t> weightsExact;
+    for (std::size_t b = 0; b < 3u; ++b)
+    {
+        for (std::size_t j = 0; j < lengths[b]; ++j)
+        {
+            const uint16_t w = static_cast<uint16_t>(1000u * (b + 1u) + 7u * j);
+            weightsWide[offsets[b] + j] = w;
+            weightsExact.push_back(w);
+        }
+    }
+
+    typedef tinymind::QLogMelSpectrogram<N, NumBands> Mel;
+    const Mel wide = {window.data(), cosTable.data(), sinTable.data(), startWide, lengthWide, weightsWide.data(), 0, -30000};
+    const Mel exact = {window.data(), cosTable.data(), sinTable.data(), startExact, lengthExact, weightsExact.data(), 0, -30000};
+    std::unique_ptr<tinymind::QMelWorkspace<N> > workspace(new tinymind::QMelWorkspace<N>);
+    int16_t fromWide[NumBands];
+    int16_t fromExact[NumBands];
+    wide.forward(frame.data(), 0, fromWide, *workspace);
+    exact.forward(frame.data(), 0, fromExact, *workspace);
+    for (std::size_t m = 0; m < NumBands; ++m)
+    {
+        BOOST_TEST(fromWide[m] == fromExact[m], "band " << m);
+    }
+    BOOST_TEST(fromWide[0] > -30000);
+    BOOST_TEST(fromWide[1] == -30000);
+    BOOST_TEST(fromWide[2] == -30000);
+}
+
+BOOST_AUTO_TEST_CASE(qmel_mfcc_largest_sum_fits)
+{
+    static int16_t lowest[65535];
+    for (std::size_t m = 0; m < 65535u; ++m)
+    {
+        lowest[m] = -32768;
+    }
+    const tinymind::QMfcc<65535, 1> mfcc = {lowest};
+    int32_t out = 0;
+    mfcc.forward(lowest, &out);
+    BOOST_TEST(out == 2147450880);
+}

@@ -221,7 +221,12 @@ def band_edges_from_hz(n_fft: int, sample_rate: float, edges_hz) -> np.ndarray:
 
 def log_spaced_band_edges(first_bin: int, end_bin: int, num_bands: int) -> np.ndarray:
     """buildQLogSpacedBandEdges: num_bands + 1 geometrically spaced bin
-    edges from first_bin to end_bin, each band at least one bin wide."""
+    edges from first_bin to end_bin, each band at least one bin wide.
+    Raises ValueError where the C++ returns false."""
+    if num_bands < 1 or first_bin < 1 or end_bin > 65535 or end_bin - first_bin < num_bands:
+        raise ValueError(
+            "needs at least one band, a first bin of at least 1, an end bin of at most 65,535 "
+            "and a bin for every band")
     low = float(first_bin)
     ratio = float(end_bin) / low
     edges = [first_bin]
