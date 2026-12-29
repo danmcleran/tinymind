@@ -214,6 +214,12 @@ namespace tinymind {
         static_assert(MaxDetections_ > 0, "at least one detection");
         static_assert(DetectionsPerClass_ > 0, "at least one detection per class");
         static_assert(BoxStride_ >= 4, "a box encoding holds y, x, h and w");
+        // QDetections::classes is int32_t.
+        static_assert(NumClasses_ <= 0x80000000u, "QDetectionPostProcess: class indices are 32-bit");
+        // Scratch::keptIndex holds up to NumBoxes * NumClassesWithBackground - 1.
+        // Divided, because the product itself could wrap.
+        static_assert(!RegularNms_ || NumClassesWithBackground_ <= 0x100000000ull / NumBoxes_,
+                      "QDetectionPostProcess: the regular form takes at most 2^32 class scores");
 
         typedef QDetections<MaxDetections_> OutputType;
 
