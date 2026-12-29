@@ -651,6 +651,8 @@ namespace tinymind {
     struct QTemporalUncertainty
     {
         static_assert(Classes >= 2, "QTemporalUncertainty needs at least two classes");
+        // predicted holds each frame's class index in 16 bits.
+        static_assert(Classes <= 65536u, "QTemporalUncertainty: at most 65536 classes");
 
         static const size_t Depth = 4;
         static const size_t FeatureCount = 4;

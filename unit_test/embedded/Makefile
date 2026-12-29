@@ -340,7 +340,10 @@ QSUM_BAD     = \
                  "26|QSelectiveStateSpace1D: inputs must be 16 bits wide at most" \
                  "27|QMfcc: an int32 coefficient cannot hold the sum" \
                  "28|Adaptation takes at most 2^31 sampled output pixels" \
-                 "29|Adaptation takes at most 2^31 sampled output pixels"
+                 "29|Adaptation takes at most 2^31 sampled output pixels" \
+                 "30|QDetectionPostProcess: the regular form takes at most 2^32 class scores" \
+                 "31|QDetectionPostProcess: class indices are 32-bit" \
+                 "32|QTemporalUncertainty: at most 65536 classes"
 
 .PHONY: qsum_static_regressions
 qsum_static_regressions:
