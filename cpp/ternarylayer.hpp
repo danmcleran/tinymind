@@ -24,6 +24,7 @@
 
 #include "include/tinymind_mean.hpp"
 #include "include/tinymind_traits.hpp"
+#include "constants.hpp"
 #include "include/tinymind_rounding.hpp"
 
 #include <cstddef>
@@ -362,6 +363,8 @@ namespace tinymind {
 
         static ValueType one()
         {
+            static_assert(HoldsWholeNumber<ValueType, 1u>::result, "This Q format cannot represent 1: it needs an integer bit besides the sign.");
+
             static const ValueType o = fromInteger(1);
             return o;
         }

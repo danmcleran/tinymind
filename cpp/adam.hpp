@@ -24,6 +24,7 @@
 
 #include "include/tinymind_platform.hpp"
 #include "include/tinymind_traits.hpp"
+#include "constants.hpp"
 
 #include <cstddef>
 
@@ -287,7 +288,7 @@ namespace tinymind {
     private:
         static ValueType one()
         {
-            return ValueType(static_cast<typename ValueType::FixedPartFieldType>(1), static_cast<typename ValueType::FractionalPartFieldType>(0));
+            return Constants<ValueType>::one();
         }
 
         // Updates the moments in place and returns lr * mHat / (sqrt(vHat) + epsilon).

@@ -1339,6 +1339,7 @@ namespace tinymind {
             this->mOutputLayer.initializeNeurons();
 
             // Initialize knot vectors for all layers
+            static_assert(HoldsWholeNumber<ValueType, 2u>::result, "KAN: this Q format cannot represent 2, the width of the grid [-1, 1].");
             const ValueType gridMin = Constants<ValueType>::negativeOne();
             const ValueType gridMax = Constants<ValueType>::one();
             this->mInputLayer.initializeKnots(gridMin, gridMax);

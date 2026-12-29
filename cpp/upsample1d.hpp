@@ -23,6 +23,7 @@
 #pragma once
 
 #include "include/tinymind_traits.hpp"
+#include "constants.hpp"
 
 #include <cstddef>
 
@@ -250,7 +251,7 @@ namespace tinymind {
         static typename tinymind::enable_if<!tinymind::is_floating_point<T>::value, T>::type
         one()
         {
-            return T(static_cast<typename T::FixedPartFieldType>(1), 0u);
+            return Constants<T>::one();
         }
 
         static_assert(InputLength > 0, "Input length must be > 0.");

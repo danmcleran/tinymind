@@ -385,6 +385,52 @@ head_static_regressions:
 	@echo "[head] the class limit behaved as expected"
 
 # -----------------------------------------------------------------------------
+# Q formats that cannot represent 1, or a larger whole number that a layer needs
+# (cpp/constants.hpp).
+# -----------------------------------------------------------------------------
+# Clean, one_static_regressions.cpp must build at C++14 and C++17 and run. Each
+# ONE_BAD=n build needs a number in a format that cannot hold it (a bias, a
+# learning rate, an activation's derivative, a KAN's grid) and must be refused
+# with its message.
+ONE_REG     = one_static_regressions.cpp
+ONE_REG_OUT = ./output/one_static_regressions
+ONE_BAD     = \
+           "1|This Q format cannot represent 1" \
+           "2|This Q format cannot represent 1" \
+           "3|This Q format cannot represent 1" \
+           "4|This Q format cannot represent 1" \
+           "5|This Q format cannot represent 1" \
+           "6|This Q format cannot represent 1" \
+           "7|This Q format cannot represent 1" \
+           "8|This Q format cannot represent 1" \
+           "9|This Q format cannot represent 1" \
+           "10|This Q format cannot represent 1" \
+           "11|This Q format cannot represent 1" \
+           "12|This Q format cannot represent 1" \
+           "13|This Q format cannot represent 1" \
+           "14|This Q format cannot represent 1" \
+           "15|This Q format cannot represent 1" \
+           "16|This Q format cannot represent 1" \
+           "17|Capped Relu: this Q format cannot represent the cap" \
+           "18|Generalized bell: this Q format cannot represent 64" \
+           "19|B-spline grid: this Q format cannot represent GridSize" \
+           "20|KAN: this Q format cannot represent 2" \
+           "21|Dual math: this Q format cannot represent 2"
+
+.PHONY: one_static_regressions
+one_static_regressions:
+	$(MKDIR)
+	@for std in c++14 c++17; do \
+		echo "[one] clean build at -std=$$std"; \
+		$(CC) -std=$$std $(WARN) -o $(ONE_REG_OUT) $(ONE_REG) $(INCLUDES) && $(ONE_REG_OUT) || exit 1; \
+	done
+	@for bad in $(ONE_BAD); do \
+		echo "[one] must fail: $${bad%%|*} $${bad#*|}"; \
+		$(CC) $(WARN) $(EXPECT_FAIL) -DONE_BAD=$${bad%%|*} -c $(ONE_REG) -o /dev/null $(INCLUDES) 2>&1 | grep -qF "$${bad#*|}" || { echo "[one] FAIL: bad build $${bad%%|*} was not refused as expected"; exit 1; }; \
+	done
+	@echo "[one] every format behaved as expected"
+
+# -----------------------------------------------------------------------------
 # ARM cross-compilation (build-only). HARD gate.
 #
 # The matrix above builds every gate corner with the host g++ and freestanding

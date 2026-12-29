@@ -124,6 +124,18 @@ namespace tinymind {
             }
         };
 
+        // 1.0, refused for a Q format that cannot hold it.
+        template<typename ValueType>
+        struct ActivationOne
+        {
+            static ValueType value()
+            {
+                static_assert(HoldsWholeNumber<ValueType, 1u>::result, "This Q format cannot represent 1: it needs an integer bit besides the sign.");
+
+                return ActivationWholeNumber<ValueType>::make(1);
+            }
+        };
+
         // exp(x) and sigmoid(x): lookup tables for QValue types, <cmath> for
         // floating-point types (which needs TINYMIND_ENABLE_FLOAT and _STD).
         template<typename ValueType, bool IsFloat = tinymind::is_floating_point<ValueType>::value>
@@ -286,13 +298,14 @@ namespace tinymind {
             const ValueType zeroValue = detail::ActivationWholeNumber<ValueType>::make(0);
             if((zeroValue < value) && (value < cap()))
             {
-                return detail::ActivationWholeNumber<ValueType>::make(1);
+                return detail::ActivationOne<ValueType>::value();
             }
 
             return zeroValue;
         }
     private:
         static_assert(MaxValue > 0, "Capped Relu needs a positive cap.");
+        static_assert(HoldsWholeNumber<ValueType, static_cast<unsigned>(MaxValue)>::result, "Capped Relu: this Q format cannot represent the cap.");
     };
 
     template<typename ValueType>
@@ -549,13 +562,13 @@ namespace tinymind {
                 return value;
             }
 
-            return detail::ActivationExp<ValueType>::exp(value) - detail::ActivationWholeNumber<ValueType>::make(1);
+            return detail::ActivationExp<ValueType>::exp(value) - detail::ActivationOne<ValueType>::value();
         }
 
         // value is the output f(x).
         static ValueType activationFunctionDerivative(const ValueType& value)
         {
-            const ValueType oneValue = detail::ActivationWholeNumber<ValueType>::make(1);
+            const ValueType oneValue = detail::ActivationOne<ValueType>::value();
 
             if (value > detail::ActivationWholeNumber<ValueType>::make(0))
             {
@@ -579,6 +592,8 @@ namespace tinymind {
             {
                 const unsigned frac = static_cast<unsigned>(
                     (702ULL * (1ULL << ValueType::NumberOfFractionalBits)) / 1000ULL);
+                static_assert(HoldsWholeNumber<ValueType, 1u>::result, "This Q format cannot represent 1: it needs an integer bit besides the sign.");
+
                 return ValueType(1, frac);
             }
         };
@@ -625,7 +640,7 @@ namespace tinymind {
         {
             const ValueType scaled = detail::GeluScale<ValueType>::value() * value;
             const ValueType sig = detail::ActivationSigmoid<ValueType>::sigmoid(scaled);
-            const ValueType oneValue = detail::ActivationWholeNumber<ValueType>::make(1);
+            const ValueType oneValue = detail::ActivationOne<ValueType>::value();
 
             // f'(x) = sig(s*x) + s*x * sig(s*x) * (1 - sig(s*x))
             return sig + scaled * sig * (oneValue - sig);

@@ -27,6 +27,7 @@
 #include <cstddef>
 
 #include "adam.hpp"
+#include "constants.hpp"
 
 #if TINYMIND_ENABLE_FLOAT && TINYMIND_ENABLE_STD
 #include <cmath>
@@ -130,7 +131,7 @@ namespace tinymind {
         // Updates v in place and returns lr * gradient / (sqrt(v) + epsilon).
         static ValueType computeUpdate(ValueType& v, const ValueType& gradient, const ValueType& learningRate)
         {
-            const ValueType one(static_cast<typename ValueType::FixedPartFieldType>(1), static_cast<typename ValueType::FractionalPartFieldType>(0));
+            const ValueType one = Constants<ValueType>::one();
 
             v = decay() * v + (one - decay()) * gradient * gradient;
 
