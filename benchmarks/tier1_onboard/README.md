@@ -294,7 +294,7 @@ The L031's flash holds `forwardAdapted()` alone, so its image takes the host's t
 | `calibrate()` | 333,218 | 259,282 | 441,377 | 354,936 | |
 | observing / `forward()` | 1.56 | 1.80 | 1.72 | 2.05 | 1.51 |
 
-Measured again after #451, which made the variance right for any accumulators. That adds 1 to 2% to an
+Measured again after #452, which made the variance right for any accumulators. That adds 1 to 2% to an
 observed frame: just before it, the same images took 361,165, 287,383, 465,266, 378,584 and 1,169,136 cycles.
 
 Observing a frame costs a fixed amount of work, with or without the DSP backend: a scalar pass that
@@ -375,11 +375,14 @@ Test-time adaptation (`IMG=tta`, `adapt_pixel_step=4`):
 
 | | -O3 scalar | -O3 DSP | -O2 scalar | -O2 DSP |
 |---|---:|---:|---:|---:|
-| `forward()` | 128,503 | 98,163 | 149,023 | 116,201 |
-| `forwardAdapted()`, observing the frame | 202,076 | 169,682 | 261,825 | 227,944 |
-| `forwardAdapted()`, not observing | 131,204 | 98,834 | 149,235 | 116,317 |
-| `calibrate()` | 191,371 | 162,684 | 239,825 | 206,619 |
-| observing / `forward()` | 1.54 | 1.73 | 1.72 | 1.95 |
+| `forward()` | 130,547 | 98,611 | 149,332 | 116,618 |
+| `forwardAdapted()`, observing the frame | 208,257 | 176,398 | 270,308 | 237,324 |
+| `forwardAdapted()`, not observing | 131,460 | 99,422 | 149,393 | 116,592 |
+| `calibrate()` | 185,958 | 154,579 | 246,950 | 214,079 |
+| observing / `forward()` | 1.60 | 1.79 | 1.81 | 2.04 |
+
+This table was measured again after #452. Just before it, an observed frame took 204,598, 172,658, 263,546
+and 231,270 cycles, so the change costs 2 to 3% here.
 
 What the Cortex-M7 changes:
 
@@ -396,7 +399,7 @@ What the Cortex-M7 changes:
   7.5% faster than the int8 model it is built from, and `forwardAdapted()` without observing was 8% faster
   than `forward()` in the same image, although each does the same arithmetic as the other or more. With the
   blocked scalar kernels the order is as expected: the blob model is 4.8% slower than int8, and
-  `forwardAdapted()` without observing 1.5% slower than `forward()`. Compare H753 images that hold the same
+  `forwardAdapted()` without observing 0.7% slower than `forward()`. Compare H753 images that hold the same
   code, or read the per-layer files.
 * **Float training gains nothing from the M7.** Float `backward()` takes 0.86 to 1.15 times its F411 cycles
   while the forward pass takes 0.54 times, so a step costs 1.45 to 2.61 inferences (1.28 to 1.83 on the
@@ -415,7 +418,7 @@ The deepest stack each workload adds, above what the harness itself uses at the 
 | digits int4 | 1,340 B | 2,092 B | 1,372 B |
 | digits palettized | 1,164 B | 1,964 B | 1,164 B |
 | digits 16x8 | 936 B | 1,492 B | 936 B |
-| digits, `forwardAdapted()` | 628 B | 1,508 B (-O2) | 728 B |
+| digits, `forwardAdapted()` | 628 B | 1,508 B (-O2) | 628 B |
 | log-mel frame | 88 B | 120 B | 96 B |
 | micro_speech front end frame | 332 B | | 328 B |
 | micro_speech keyword model | 756 B | | 760 B |

@@ -770,6 +770,32 @@ BOOST_AUTO_TEST_CASE(qtta_adapter_statistics_over_the_whole_int32_range)
     BOOST_TEST(tta.biases[0] == fx.bias);
 }
 
+BOOST_AUTO_TEST_CASE(qtta_squares_of_a_frame_beyond_64_bits)
+{
+    using namespace qtta_test;
+    // Every other one of 1024 pixels has inputs of 127, the rest of -128. The
+    // accumulators lie s from their mean, and s^2, the variance, just fits in
+    // Q8. Their squares add up to almost 2^65, around the mean as well. A sum
+    // that loses its carry gives another variance here, while in a frame of a
+    // small variance the carry cancels.
+    const std::size_t pixels = 1024;
+    const std::size_t inputs = 11700;
+    const int64_t s = 11700 * 255 * 127 / 2;
+    typedef ::tinymind::QPointwiseConv2DPerChannel<int8_t, int8_t, int32_t, int8_t, 1, pixels, inputs, 1> Layer;
+    const std::vector<int8_t> weights(inputs, 127);
+    std::vector<int8_t> frame(pixels * inputs, 127);
+    for (std::size_t p = 1; p < pixels; p += 2)
+    {
+        std::fill_n(frame.data() + p * inputs, inputs, static_cast<int8_t>(-128));
+    }
+    Layer layer = Layer();
+    layer.weights = weights.data();
+    ::tinymind::QTTACalibrator<Layer, 1> calib;
+    calib.reset();
+    calib.observe(layer, frame.data());
+    BOOST_TEST(calib.targets.var_q8[0] == s * s * 256);
+}
+
 BOOST_AUTO_TEST_CASE(qtta_mean_and_variance_match_reference)
 {
     using namespace qtta_test;
