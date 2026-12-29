@@ -485,16 +485,24 @@ check-clang-avx2 :
 #                           exhaustive suite also calls neon and neon_fp16
 #                           directly.
 #   check-simd-arm-clang    the dot-product configuration built with clang++.
-#   check-simd-arm-sve      SIMD_SUITES with SVE on as well, on the host's
-#                           own SVE (check-simd-arm-sve-native; layers
-#                           dispatch to sve), then under qemu-aarch64 at every
+#   check-simd-arm-sve-native
+#                           SIMD_SUITES with SVE on as well, on the host's own
+#                           SVE: layers dispatch to sve. Fails on a host
+#                           without SVE.
+#   check-simd-arm-sve-qemu the SVE configuration under qemu-aarch64 at every
 #                           vector length in SVE_VECTOR_BYTES: the exhaustive
 #                           suite's dispatched and direct SVE cases and the
 #                           quantization suite. SVE code is vector-length
 #                           agnostic, so one hardware length is not enough;
 #                           the direct case prints the length it ran at and
-#                           the target checks it. Fails on a host without
-#                           SVE unless SVE_NATIVE=0.
+#                           the target checks it.
+#   check-simd-arm-sve      both SVE targets, or only the emulated one with
+#                           SVE_NATIVE=0, for a host without SVE.
+#
+# CI runs these targets as separate jobs, side by side ("Arm SIMD: ..." in
+# analysis.yml). A new target has to be added to a leg there as well as to
+# check-simd-arm. They build in the same directories, so they cannot run at the
+# same time in one working tree (make -j).
 #
 # Each target checks the exhaustive suite's log for every backend it meant to
 # run, so a build that silently falls back to scalar fails instead of passing.
@@ -509,6 +517,12 @@ SVE_VECTOR_BYTES    ?= 16 32 64 256
 SVE_NATIVE          ?= 1
 SIMD_ARM_SVE_FILTER  = test_suite_exhaustive/int8_dot_backend_every_lane:test_suite_exhaustive/int8_dot_sve_direct
 QEMU_AARCH64        ?= qemu-aarch64
+# The quantization suite's Makefile sets no optimization level, and emulating
+# the -O0 build took about 7 minutes per vector length under qemu-aarch64. The
+# emulated builds, here and in check-simd-rvv, use -O1: the same cases, run
+# about six times faster (235 s against 39 s under qemu-riscv64). GCC does not
+# vectorize at -O1, so the scalar reference stays scalar.
+QEMU_QUANT_OPT      ?= -O1
 # $(1) target name, $(2) CC for the int8 suites and the exhaustive suite's
 # dot-product cases, $(3) its WARN, $(4) environment for those runs, $(5) CC for
 # the full exhaustive run, $(6) the backend labels (as the exhaustive suite
@@ -585,42 +599,44 @@ check-simd-arm-clang :
 	$(call simd_arm_suites,check-simd-arm-clang,$(CLANG_CXX) $(SIMD_ARM_DOT_FLAGS),-Wall -Wextra -Werror -Wpedantic,,$(CLANG_CXX) $(SIMD_ARM_DOT_FLAGS),neon_dotprod neon_dotprod-direct neon-direct,$(SIMD_ARM_FP16_CHECK))
 
 check-simd-arm-sve :
-	@test "$$(uname -m)" = aarch64 || { echo "check-simd-arm-sve: needs an aarch64 host"; exit 1; }
-	@command -v $(QEMU_AARCH64) >/dev/null 2>&1 || \
-	  { echo "ERROR: $(QEMU_AARCH64) not found. sudo apt install qemu-user"; exit 1; }
-	@grep -qw sve /proc/cpuinfo || \
-	  { echo "check-simd-arm-sve: host has no SVE (the arm64 CI runner does); set SVE_NATIVE=0 for qemu runs only"; \
-	    test "$(SVE_NATIVE)" = 0 || exit 1; }
 	@if [ "$(SVE_NATIVE)" != 0 ]; then \
 	  $(MAKE) --no-print-directory check-simd-arm-sve-native; fi
+	@$(MAKE) --no-print-directory check-simd-arm-sve-qemu
+
+check-simd-arm-sve-qemu :
+	@test "$$(uname -m)" = aarch64 || { echo "check-simd-arm-sve-qemu: needs an aarch64 host"; exit 1; }
+	@command -v $(QEMU_AARCH64) >/dev/null 2>&1 || \
+	  { echo "ERROR: $(QEMU_AARCH64) not found. sudo apt install qemu-user"; exit 1; }
 	@cd unit_test/exhaustive && $(MAKE) clean >/dev/null 2>&1 && \
 	  $(MAKE) CC="g++ $(SIMD_ARM_SVE_FLAGS)" >/dev/null
 	@cd unit_test/quantization && $(MAKE) clean >/dev/null 2>&1 && \
-	  $(MAKE) CC="g++ $(SIMD_ARM_SVE_FLAGS)" >/dev/null
+	  $(MAKE) CC="g++ $(QEMU_QUANT_OPT) $(SIMD_ARM_SVE_FLAGS)" >/dev/null
 	@for vl in $(SVE_VECTOR_BYTES); do \
 		bits=$$((vl * 8)); \
 		qemu="$(QEMU_AARCH64) -cpu max,sve-default-vector-length=$$vl"; \
-		echo "=== check-simd-arm-sve: qemu-aarch64, $$bits-bit vectors ==="; \
+		echo "=== check-simd-arm-sve-qemu: qemu-aarch64, $$bits-bit vectors ==="; \
 		log=unit_test/exhaustive/output/sve-$$bits.log; \
 		( cd unit_test/exhaustive/output && $$qemu ./exhaustive_unit_test \
 		  --run_test='$(SIMD_ARM_SVE_FILTER)' ) > $$log 2>&1; \
 		status=$$?; cat $$log; test $$status -eq 0 || exit 1; \
 		grep -q "sve vector length: $$bits bits" $$log || \
-		  { echo "check-simd-arm-sve FAIL: expected $$bits-bit SVE vectors"; exit 1; }; \
+		  { echo "check-simd-arm-sve-qemu FAIL: expected $$bits-bit SVE vectors"; exit 1; }; \
 		for b in sve sve-direct; do \
 			grep -q "int8 dot, $$b:" $$log || \
-			  { echo "check-simd-arm-sve FAIL: backend $$b did not run at $$bits bits"; exit 1; }; \
+			  { echo "check-simd-arm-sve-qemu FAIL: backend $$b did not run at $$bits bits"; exit 1; }; \
 		done; \
-		echo "=== check-simd-arm-sve: unit_test/quantization, qemu-aarch64, $$bits-bit vectors ==="; \
+		echo "=== check-simd-arm-sve-qemu: unit_test/quantization, qemu-aarch64, $$bits-bit vectors ==="; \
 		( cd unit_test/quantization/output && $$qemu ./quantization_unit_test \
 		  --run_test='$(SIMD_ARM_SKIP_SCALAR_16X8)' ) || \
-		  { echo "check-simd-arm-sve FAIL: unit_test/quantization at $$bits bits"; exit 1; }; \
+		  { echo "check-simd-arm-sve-qemu FAIL: unit_test/quantization at $$bits bits"; exit 1; }; \
 	done
-	@echo "check-simd-arm-sve: SVE dispatched and checked at vector bytes $(SVE_VECTOR_BYTES)"
+	@echo "check-simd-arm-sve-qemu: SVE dispatched and checked at vector bytes $(SVE_VECTOR_BYTES)"
 
 # The SVE configuration through simd_arm_suites on the host's own SVE
 # implementation: every int8 layer dispatches to sve, under ASan+UBSan.
 check-simd-arm-sve-native :
+	@grep -qw sve /proc/cpuinfo || \
+	  { echo "check-simd-arm-sve-native: host has no SVE (the arm64 CI runner does); run check-simd-arm-sve-qemu, or check-simd-arm with SVE_NATIVE=0"; exit 1; }
 	$(call simd_arm_suites,check-simd-arm-sve-native,g++ $(SIMD_ARM_SAN) $(SIMD_ARM_SVE_FLAGS),$(SAN_WARN),$(SAN_ENV),g++ $(SIMD_ARM_SVE_FLAGS),sve sve-direct neon_dotprod-direct neon-direct,,$(SIMD_ARM_SKIP_SCALAR_16X8))
 
 check-simd-arm : check-simd-arm-neon check-simd-arm-dotprod check-simd-arm-clang check-simd-arm-sve
@@ -675,7 +691,7 @@ define rvv_suites
 	  $(MAKE) CC="$(2) $(RVV_DEFS)" BOOST_HOME=$(RVV_BOOST_DIR) >/dev/null 2>&1 || \
 	  { echo "check-simd-rvv FAIL ($(1)): unit_test/exhaustive does not build"; exit 1; }
 	@cd unit_test/quantization && $(MAKE) clean >/dev/null 2>&1 && \
-	  $(MAKE) CC="$(2) $(RVV_DEFS)" BOOST_HOME=$(RVV_BOOST_DIR) >/dev/null 2>&1 || \
+	  $(MAKE) CC="$(2) $(QEMU_QUANT_OPT) $(RVV_DEFS)" BOOST_HOME=$(RVV_BOOST_DIR) >/dev/null 2>&1 || \
 	  { echo "check-simd-rvv FAIL ($(1)): unit_test/quantization does not build"; exit 1; }
 	@for vl in $(4); do \
 		echo "=== check-simd-rvv: $(1): exhaustive, VLEN $$vl ==="; \
@@ -1003,7 +1019,8 @@ check-ci-image :
 .PHONY : sanitize cppcheck misra tidy analyze coverage-check header-selfcheck warnings-strict check-cxx14 check-gcc-opt \
          check-clang check-clang-avx2 check-clang-integration check-clang-examples \
          check-msan check-msan-libcxx oracle-soak \
-         check-simd-arm check-simd-arm-neon check-simd-arm-dotprod check-simd-arm-clang check-simd-arm-sve check-simd-arm-sve-native
+         check-simd-arm check-simd-arm-neon check-simd-arm-dotprod check-simd-arm-clang check-simd-arm-sve check-simd-arm-sve-native \
+         check-simd-arm-sve-qemu
 
 # Recursively clean every unit test, example, and app (each subdir Makefile has
 # its own clean target), plus the coverage artifacts.

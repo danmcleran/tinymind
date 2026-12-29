@@ -21,6 +21,12 @@ on:
 permissions:
   contents: read
 
+# A push to a pull request cancels the run of the commit it replaces: only the
+# newest commit can be merged. Runs for other events are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   metadata:
     name: "Packaging: metadata"
