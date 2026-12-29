@@ -24,6 +24,8 @@
 
 #include "tinymind_platform.hpp"
 
+#include <cstdint>
+
 /**
  * Rounding of the products an SGD step is built from, whatever a fixed-point
  * format's own rounding policy.
@@ -61,5 +63,50 @@ namespace tinymind {
     ValueType multiplyRoundTowardZero(const ValueType& left, const ValueType& right)
     {
         return left * right;
+    }
+
+    namespace detail {
+        // A value below 2^30 in size, rounded to the nearest whole number, ties
+        // away from zero, as std::lround does but without a library. Adding
+        // 0.5 and dropping the fraction is not enough, since the sum is itself
+        // rounded: it takes the largest value below 0.5 to 1 and, in float,
+        // moves every odd number from 2^23 to 2^24 by one. Taking the fraction
+        // off is exact.
+        template<typename FloatType>
+        inline int32_t roundBelowTwoToThe30(const FloatType value)
+        {
+            const FloatType half = static_cast<FloatType>(0.5f);
+            const int32_t whole = static_cast<int32_t>(value);
+            const FloatType fraction = value - static_cast<FloatType>(whole);
+
+            if (fraction >= half)
+            {
+                return whole + 1;
+            }
+            return (fraction <= -half) ? (whole - 1) : whole;
+        }
+
+#if defined(__FLT_EVAL_METHOD__) && (__FLT_EVAL_METHOD__ == 0)
+        // The same with fewer instructions, for a compiler that rounds each
+        // sum to its type. With the largest value below 0.5 in place of 0.5, a
+        // half still rounds up to the next whole number, and nothing below a
+        // half reaches it. In more precision (x87) a half would not either.
+        template<typename FloatType>
+        inline int32_t roundWithLargestBelowHalf(const FloatType value, const FloatType belowHalf)
+        {
+            return (value >= static_cast<FloatType>(0)) ? static_cast<int32_t>(value + belowHalf)
+                                                        : -static_cast<int32_t>(belowHalf - value);
+        }
+
+        inline int32_t roundBelowTwoToThe30(const float value)
+        {
+            return roundWithLargestBelowHalf(value, 0.5f - 1.0f / 33554432.0f); // 2^-25
+        }
+
+        inline int32_t roundBelowTwoToThe30(const double value)
+        {
+            return roundWithLargestBelowHalf(value, 0.5 - 1.0 / 18014398509481984.0); // 2^-54
+        }
+#endif
     }
 }

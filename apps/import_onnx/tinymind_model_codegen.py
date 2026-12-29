@@ -609,10 +609,7 @@ def activation_lut(kind: str, in_scale: float, in_zp: int, out_scale: float, out
 
 def round_half_away(x: float) -> int:
     """std::round semantics on a double (ties away from zero), exactly."""
-    if x < 0.0:
-        return -round_half_away(-x)
-    r = math.floor(x)
-    return int(r) + 1 if x - r >= 0.5 else int(r)
+    return ti.lround(x)
 
 
 def activation_lut16(kind: str, in_scale: float, in_zp: int, out_scale: float) -> list:

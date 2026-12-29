@@ -67,9 +67,10 @@ import numpy as np
 
 def lround(x: float) -> int:
     """C++ std::lround semantics: ties round away from zero."""
-    if x >= 0.0:
-        return int(math.floor(x + 0.5))
-    return int(math.ceil(x - 0.5))
+    if x < 0.0:
+        return -lround(-x)
+    whole = math.floor(x)
+    return int(whole) + (1 if x - whole >= 0.5 else 0)  # x + 0.5 would itself round
 
 
 def affine_asymmetric(fmin: float, fmax: float,

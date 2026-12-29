@@ -671,7 +671,10 @@ def _leaf_scale(plan: _Plan, base: np.ndarray) -> int:
 
 
 def _round_half_away(v: float) -> int:
-    return int(math.floor(abs(v) + 0.5)) * (1 if v >= 0 else -1)
+    if v < 0.0:
+        return -_round_half_away(-v)
+    whole = math.floor(v)
+    return int(whole) + (1 if v - whole >= 0.5 else 0)  # v + 0.5 would itself round
 
 
 def export_trees(model, X_calib, output_path: str, namespace: str,

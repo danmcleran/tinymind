@@ -58,7 +58,9 @@ def int4_per_channel(w: torch.Tensor) -> tuple:
     largest = flat.abs().amax(dim=1)
     scales = torch.where(largest > 0, largest / 7.0, torch.ones_like(largest))
     x = flat / scales[:, None]
-    codes = torch.clamp(torch.sign(x) * torch.floor(x.abs() + 0.5), -7, 7)
+    size = x.abs()
+    whole = torch.floor(size)
+    codes = torch.clamp(torch.sign(x) * (whole + (size - whole >= 0.5).to(x.dtype)), -7, 7)
     return codes.reshape(w.shape), scales
 
 

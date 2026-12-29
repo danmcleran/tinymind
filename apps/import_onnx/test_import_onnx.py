@@ -2491,6 +2491,9 @@ class Lut16Mirror(unittest.TestCase):
         self.assertEqual(cg.round_half_away(2.5), 3)
         self.assertEqual(cg.round_half_away(-2.5), -3)
         self.assertEqual(cg.round_half_away(0.49999999999999994), 0)
+        self.assertEqual(ti.lround(-0.49999999999999994), 0)
+        self.assertEqual(ti.lround(-0.5), -1)
+        self.assertEqual(ti.lround(4503599627370497.0), 4503599627370497)  # 2^52 + 1
 
 
 MODEL_DRIVER = r"""
