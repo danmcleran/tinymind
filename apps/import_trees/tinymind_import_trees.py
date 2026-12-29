@@ -194,10 +194,11 @@ class FeatureQuant:
                 raise ValueError("FeatureQuant.integer: features outside the %s range" % self.dtype)
             return Xi.astype(np.int64)
         v = X.astype(np.float32) / self.scale
-        half = np.float32(0.5)
-        r = np.where(v >= 0, v + half, v - half).astype(np.float32)
-        r = np.clip(r, np.float32(-1.0e9), np.float32(1.0e9))
-        q = np.trunc(r).astype(np.int64) + self.zero_point
+        v = np.clip(np.where(np.isnan(v), np.float32(0.0), v), np.float32(-1.0e9), np.float32(1.0e9))
+        # The fraction, which is exact, against one half: v + 0.5 would itself round.
+        whole = np.trunc(v)
+        rest = v - whole
+        q = whole.astype(np.int64) + (rest >= 0.5) - (rest <= -0.5) + self.zero_point
         return np.clip(q, self.qmin, self.qmax)
 
     def threshold(self, feature: int, t: float, strict: bool, calib=None):
@@ -802,16 +803,20 @@ def _render(m: ExportedModel, model_name: str, classes) -> str:
     out.append("#if TINYMIND_ENABLE_FLOAT\n")
     out.append("    static constexpr float kFeatureScale[NumFeatures] =\n    {\n%s\n    };\n\n"
                % "\n".join("        %sf," % repr(float(np.float32(s))) for s in q.scale))
-    out.append("""    // Quantize one float sample. Needs IEEE float without -ffast-math to match
+    out.append("""    // Quantize one float sample; a NaN counts as 0. Needs IEEE float without -ffast-math to match
     // the importer's reference bit for bit.
     inline void quantizeFeatures(const float* x, InputType* q)
     {
         for (std::size_t f = 0; f < NumFeatures; ++f)
         {
-            const float v = x[f] / kFeatureScale[f];
-            float r = (v >= 0.0f) ? (v + 0.5f) : (v - 0.5f);
-            r = (r > 1.0e9f) ? 1.0e9f : ((r < -1.0e9f) ? -1.0e9f : r);
-            int32_t i = static_cast<int32_t>(r) + kFeatureZeroPoint[f];
+            float v = x[f] / kFeatureScale[f];
+            v = (v == v) ? v : 0.0f;
+            v = (v > 1.0e9f) ? 1.0e9f : ((v < -1.0e9f) ? -1.0e9f : v);
+            // The fraction, which is exact, against one half: v + 0.5f would itself round.
+            const int32_t whole = static_cast<int32_t>(v);
+            const float rest = v - static_cast<float>(whole);
+            const int32_t rounded = (rest >= 0.5f) ? (whole + 1) : ((rest <= -0.5f) ? (whole - 1) : whole);
+            int32_t i = rounded + kFeatureZeroPoint[f];
             i = (i < %d) ? %d : ((i > %d) ? %d : i);
             q[f] = static_cast<InputType>(i);
         }

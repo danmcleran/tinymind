@@ -107,6 +107,16 @@ class ThresholdRules(unittest.TestCase):
         # x / 0.5 = -2.5, -0.5, 0.5, 1.5 -> ties away from zero -> -3, -1, 1, 2; then + 3, clamped.
         np.testing.assert_array_equal(q.quantize(x)[:, 0], [0, 2, 4, 5, 127, -128])
 
+    def test_quantize_rounds_to_nearest_exactly(self):
+        # Adding 0.5 rounds the sum: it gave 1 for the largest float below a
+        # half, and moved an odd number from 2^23 to 2^24 by one.
+        below = float(np.nextafter(np.float32(0.5), np.float32(0.0)))
+        q = T.FeatureQuant(np.array([1.0], np.float32), np.array([0]), "int16")
+        x = np.array([[below], [-below], [0.5], [-0.5], [np.nan], [np.inf], [-np.inf]])
+        np.testing.assert_array_equal(q.quantize(x)[:, 0], [0, 0, 1, -1, 0, 32767, -32768])
+        q = T.FeatureQuant(np.array([1.0], np.float32), np.array([-8388609]), "int16")
+        np.testing.assert_array_equal(q.quantize(np.array([[8388609.0], [8388611.0]]))[:, 0], [0, 2])
+
     def test_integer_quant_rejects_non_integers(self):
         with self.assertRaises(ValueError):
             T.FeatureQuant.integer(1).quantize(np.array([[1.5]]))
@@ -317,6 +327,36 @@ class Toolchains(Base):
             e = self.export(m, X, quant=T.FeatureQuant.from_data(X, dtype))
             self.assertIn("typedef %s InputType" % T._DTYPES[dtype][2], open(e.path).read())
             self.check_compiled(e, X[:30])
+
+    def test_quantize_features_rounds_to_nearest_exactly(self):
+        # The header against the importer's reference where adding 0.5 is
+        # wrong, on both sides of each value, and against the expected values.
+        if GXX is None:
+            self.skipTest("no g++")
+        X = np.arange(40.0).reshape(-1, 1)
+        m = DecisionTreeRegressor(max_depth=2, random_state=0).fit(X, X[:, 0])
+        below = float(np.nextafter(np.float32(0.5), np.float32(0.0)))
+        for zp, x, want in (
+                (0, [below, -below, 0.5, -0.5, 1.5, 1e30, -1e30, np.nan, np.inf, -np.inf],
+                 [0, 0, 1, -1, 2, 32767, -32768, 0, 32767, -32768]),
+                (-8388609, [8388609.0, 8388611.0, 8388610.0], [0, 2, 1]),
+                (8388609, [-8388609.0, -8388611.0, -8388610.0], [0, -2, -1])):
+            e = self.export(m, X, quant=T.FeatureQuant(np.array([1.0], np.float32), np.array([zp]), "int16"))
+            np.testing.assert_array_equal(e.quant.quantize(np.array(x).reshape(-1, 1))[:, 0], want)
+            src = os.path.join(self.tmp, "round.cpp")
+            exe = os.path.join(self.tmp, "round")
+            with open(src, "w") as fh:
+                fh.write('#include <cstdio>\n#include <cstdlib>\n#include "%s"\n' % e.path)
+                fh.write("int main(int argc, char** argv)\n{\n"
+                         "    for (int a = 1; a < argc; ++a)\n    {\n"
+                         "        const float x = std::strtof(argv[a], nullptr);\n"
+                         "        m::InputType q;\n        m::quantizeFeatures(&x, &q);\n"
+                         '        std::printf("%d\\n", static_cast<int>(q));\n    }\n    return 0;\n}\n')
+            subprocess.run([GXX, "-std=c++14", "-O2", "-Wall", "-Wextra", "-Werror", "-fsanitize=undefined,float-cast-overflow",
+                            "-fno-sanitize-recover=all", "-DTINYMIND_ENABLE_QUANTIZATION=1", "-DTINYMIND_ENABLE_FLOAT=1",
+                            *("-I" + d for d in T._repo_include_dirs()), src, "-o", exe], check=True)
+            got = subprocess.run([exe] + [repr(float(v)) for v in x], check=True, capture_output=True, text=True).stdout
+            self.assertEqual([int(v) for v in got.split()], want)
 
     @unittest.skipIf(ARM is None, "no arm-none-eabi-g++")
     def test_freestanding_cortex_m0plus(self):
