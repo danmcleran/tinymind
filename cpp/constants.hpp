@@ -23,11 +23,39 @@
 #pragma once
 
 namespace tinymind {
+    template<unsigned NumFixedBits, unsigned NumFractionalBits, bool QValueIsSigned,
+             template<typename, unsigned> class QValueRoundingPolicy,
+             template<typename> class QValueSaturatePolicy>
+    struct QValue;
+
+    // Whether a type holds a whole number. A QValue holds those below 2 to the
+    // number of its integer bits besides the sign: not even 1 in Q1.15, where
+    // the bit pattern of 1.0 is -1.0.
+    template<typename ValueType, unsigned WholeNumber>
+    struct HoldsWholeNumber
+    {
+        static const bool result = true;
+    };
+
+    template<unsigned NumFixedBits, unsigned NumFractionalBits, bool QValueIsSigned,
+             template<typename, unsigned> class QValueRoundingPolicy,
+             template<typename> class QValueSaturatePolicy, unsigned WholeNumber>
+    struct HoldsWholeNumber<QValue<NumFixedBits, NumFractionalBits, QValueIsSigned, QValueRoundingPolicy, QValueSaturatePolicy>, WholeNumber>
+    {
+        static const unsigned MagnitudeBits = NumFixedBits - ((QValueIsSigned && (NumFixedBits > 0u)) ? 1u : 0u);
+        static const bool result = (MagnitudeBits >= 32u) || (WholeNumber < (1ULL << (MagnitudeBits & 31u)));
+    };
+
     template<typename ValueType>
     struct Constants
     {
+        // Refused when compiled for a type that cannot hold 1. The output of a
+        // bias neuron, the limit of a learning rate and the derivatives of the
+        // activation functions all need it.
         static ValueType one()
         {
+            static_assert(HoldsWholeNumber<ValueType, 1u>::result, "This Q format cannot represent 1: it needs an integer bit besides the sign.");
+
             const ValueType result(1,0);
 
             return result;

@@ -81,7 +81,12 @@ namespace tinymind {
             return SquareRootApproximation<ValueType>::sqrt(x);
         }
         static ValueType one() { return Constants<ValueType>::one(); }
-        static ValueType two() { return Constants<ValueType>::one() + Constants<ValueType>::one(); }
+        static ValueType two()
+        {
+            static_assert(HoldsWholeNumber<ValueType, 2u>::result, "Dual math: this Q format cannot represent 2.");
+
+            return Constants<ValueType>::one() + Constants<ValueType>::one();
+        }
     };
 
 #if TINYMIND_ENABLE_FLOAT && TINYMIND_ENABLE_STD
@@ -130,7 +135,12 @@ namespace tinymind {
         static V cosVal(const V& x) { return TrigLookup<V>::cos(x); }
         static V sqrtVal(const V& x) { return SquareRootApproximation<V>::sqrt(x); }
         static V one() { return Constants<V>::one(); }
-        static V two() { return Constants<V>::one() + Constants<V>::one(); }
+        static V two()
+        {
+            static_assert(HoldsWholeNumber<V, 2u>::result, "Dual math: this Q format cannot represent 2.");
+
+            return Constants<V>::one() + Constants<V>::one();
+        }
     };
 
     // Nested dual: the "scalar" math of a Dual is the same op on that Dual,

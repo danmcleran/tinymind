@@ -47,6 +47,8 @@ struct QValue
 
 **QValueIsSigned** - true - 1 bit reserved in the integer portion for the sign bit, false - no sign bit
 
+A signed format with `NumFixedBits` of 1, such as Q1.15, holds values from -1 up to but not including 1. It can store samples and coefficients, but networks, optimizers and Q-learning need the number 1 (a bias neuron's output, a learning rate's limit, an activation's derivative) and refuse such a format at compile time. Q2.14 is the 16-bit signed format with the most fractional bits that they accept.
+
 **QValueRoundingPolicy** - A [template template parameter](https://riptutorial.com/cplusplus/example/10838/template-template-parameters) which specifies a policy class to handle rounding. tinymind provides 2 options but you can define your own as well. One option which tinymind provides is TruncatePolicy. This rounds the Q format value by dropping the lower bits (e.g. integer division does this). The other option which tinymind provides is RoundUpPolicy. RoundUpPolicy rounds up to the nearest fractional value.
 
 # Example Use

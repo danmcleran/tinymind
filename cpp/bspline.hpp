@@ -65,6 +65,8 @@ namespace tinymind {
          */
         void initialize(const ValueType& gridMin, const ValueType& gridMax)
         {
+            // The spacing is the range divided by GridSize.
+            static_assert(HoldsWholeNumber<ValueType, static_cast<unsigned>(GridSize)>::result, "B-spline grid: this Q format cannot represent GridSize.");
             const ValueType range = gridMax - gridMin;
 
             // Compute spacing by repeated subtraction to avoid needing
