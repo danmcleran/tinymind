@@ -198,6 +198,68 @@ BOOST_AUTO_TEST_CASE(qmel_log2_matches_std_log2)
     BOOST_TEST(worst < 2e-4);
 }
 
+// A window of one sample is 1.0, as torch.hann_window gives for both forms;
+// the symmetric formula would divide 0 by 0.
+BOOST_AUTO_TEST_CASE(qmel_hann_window_of_one_sample)
+{
+    int16_t w[2] = {-5, -5};
+    tinymind::buildQHannWindow(1, w, true);
+    BOOST_TEST(w[0] == 32767);
+    w[0] = -5;
+    tinymind::buildQHannWindow(1, w, false);
+    BOOST_TEST(w[0] == 32767);
+    BOOST_TEST(w[1] == -5);
+
+    tinymind::buildQHannWindow(2, w, true);
+    BOOST_TEST(w[0] == 0);
+    BOOST_TEST(w[1] == 32767);
+    tinymind::buildQHannWindow(2, w, false);
+    BOOST_TEST(w[0] == 0);
+    BOOST_TEST(w[1] == 0);
+}
+
+// The band tables are uint16: 65535 bins are the most they can describe
+// (issue #463: larger spectra wrapped, and the builder reported success).
+BOOST_AUTO_TEST_CASE(qmel_filterbank_refuses_more_bins_than_its_tables_hold)
+{
+    const std::size_t largest = 131069; // 65535 bins
+    std::vector<uint16_t> weights(2 * 131073);
+    uint16_t start[8];
+    uint16_t length[8];
+
+    // At the limit, one band up to the full sample rate reaches every bin
+    // but the first.
+    BOOST_TEST(tinymind::buildQMelFilterbank(largest, 16000.0, 1, 0.0, 16000.0,
+                                             start, length, weights.data(), weights.size()) == 65534u);
+    BOOST_TEST(start[0] == 1u);
+    BOOST_TEST(length[0] == 65534u);
+
+    const std::size_t used = tinymind::buildQMelFilterbank(largest, 16000.0, 8, 20.0, 8000.0,
+                                                           start, length, weights.data(), weights.size());
+    std::size_t total = 0;
+    for (std::size_t m = 0; m < 8; ++m)
+    {
+        total += length[m];
+    }
+    BOOST_TEST(used > 0u);
+    BOOST_TEST(used == total);
+    BOOST_TEST(start[7] + length[7] <= 65535);
+
+    // One bin more, the next power of two, and the size from the issue.
+    const std::size_t refused[] = {131070, 131072, 262144};
+    for (std::size_t i = 0; i < 3; ++i)
+    {
+        start[0] = 7;
+        length[0] = 9;
+        weights[0] = 11;
+        BOOST_TEST(tinymind::buildQMelFilterbank(refused[i], 16000.0, 1, 0.0, 16000.0,
+                                                 start, length, weights.data(), weights.size()) == 0u);
+        BOOST_TEST(start[0] == 7u);
+        BOOST_TEST(length[0] == 9u);
+        BOOST_TEST(weights[0] == 11u);
+    }
+}
+
 BOOST_AUTO_TEST_CASE(qmel_window_filterbank_and_dct_builders)
 {
     int16_t w[16];

@@ -183,6 +183,8 @@ def _lround(x: float) -> int:
 
 def hann_window(n: int, periodic: bool = True) -> np.ndarray:
     """buildQHannWindow: a Hann window in Q1.15, 1.0 stored as 32767."""
+    if n == 1:
+        return np.array([32767], dtype=np.int16)
     denominator = float(n if periodic else n - 1)
     out = []
     for i in range(n):
