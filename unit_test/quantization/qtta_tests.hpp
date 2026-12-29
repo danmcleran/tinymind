@@ -611,3 +611,199 @@ BOOST_AUTO_TEST_CASE(qtta_clamps_dead_channels_and_reset)
         BOOST_TEST(std::abs(ttaNoBias.biases[c]) <= 1);
     }
 }
+
+namespace qtta_test
+{
+    // One channel, two output pixels, Inputs products each: frames of this
+    // layer reach any accumulator an int8 layer can.
+    template<std::size_t Inputs>
+    struct TwoPixels
+    {
+        typedef ::tinymind::QPointwiseConv2DPerChannel<int8_t, int8_t, int32_t, int8_t, 1, 2, Inputs, 1> Layer;
+        std::vector<int8_t> weights;
+        std::vector<int8_t> frame;
+        int32_t bias;
+        RQ requantizer;
+        Layer layer;
+
+        TwoPixels(int8_t first, int8_t second, int8_t zeroPoint)
+            : weights(Inputs, 127), frame(2 * Inputs, first), bias(0), requantizer(), layer()
+        {
+            std::fill(frame.begin() + Inputs, frame.end(), second);
+            requantizer.multiplier = 1 << 30;
+            requantizer.shift = 10;
+            requantizer.qmin = -128;
+            requantizer.qmax = 127;
+            layer.weights = weights.data();
+            layer.biases = &bias;
+            layer.input_zero_point = zeroPoint;
+            layer.requantizers = &requantizer;
+        }
+
+        // Calibrates on frames copies of the frame.
+        int64_t variance(int frames) const
+        {
+            ::tinymind::QTTACalibrator<Layer, 1> calib;
+            calib.reset();
+            for (int f = 0; f < frames; ++f)
+            {
+                calib.observe(layer, frame.data());
+            }
+            return calib.targets.var_q8[0];
+        }
+    };
+
+    // The variance in Q8 of two values: a quarter of their squared distance.
+    inline int64_t varianceOfTwo(int64_t a, int64_t b)
+    {
+        return (a - b) * (a - b) * 64;
+    }
+
+    // ttaMeanAndVariance of the deviations against the same in long double,
+    // taken around their own mean.
+    inline void checkMeanAndVariance(const std::vector<int64_t>& deviations)
+    {
+        int64_t sum = 0;
+        uint64_t squares = 0;
+        uint32_t carries = 0;
+        for (const int64_t d : deviations)
+        {
+            const uint64_t m = static_cast<uint64_t>(d < 0 ? -d : d);
+            sum += d;
+            squares += m * m;
+            carries += (squares < m * m) ? 1u : 0u;
+        }
+        const long double n = static_cast<long double>(deviations.size());
+        const long double mean = static_cast<long double>(sum) / n;
+        long double wantedSquares = 0.0L;
+        for (const int64_t d : deviations)
+        {
+            const long double e = static_cast<long double>(d) - mean;
+            wantedSquares += e * e;
+        }
+        const long double want = wantedSquares / n * 256.0L;
+
+        int64_t mean_q16 = 0;
+        int64_t var_q8 = -1;
+        ::tinymind::detail::ttaMeanAndVariance(sum, squares, carries, static_cast<uint32_t>(deviations.size()),
+                                                 mean_q16, var_q8);
+        BOOST_TEST(std::fabs(static_cast<double>(static_cast<long double>(mean_q16) - mean * 65536.0L)) <= 0.51);
+        if (want >= 9223372036854775807.0L)
+        {
+            BOOST_TEST(var_q8 == INT64_MAX);
+        }
+        else
+        {
+            const long double error = static_cast<long double>(var_q8) - want;
+            BOOST_TEST(std::fabs(static_cast<double>(error)) <= 1.1 + 1e-15 * static_cast<double>(want));
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(qtta_variance_of_a_mean_far_from_the_center)
+{
+    using namespace qtta_test;
+    // The first frame's center is the bias, here far from the mean. The
+    // variance was 0 from a distance of 2^20 on.
+    const TwoPixels<40> small(127, 60, -128);
+    BOOST_TEST(small.variance(1) == 7414075494400);
+    BOOST_TEST(small.variance(1) == varianceOfTwo(1295400, 955040));
+    BOOST_TEST(small.variance(10) == 7414075494400);
+
+    // Here the mean square is above 2^55 as well, and the variance is not.
+    const TwoPixels<6200> large(127, 117, -128);
+    BOOST_TEST(large.variance(1) == 3967992064000000);
+    BOOST_TEST(large.variance(1) == varianceOfTwo(200787000, 192913000));
+
+    // Equal pixels have none.
+    const TwoPixels<6200> flat(127, 127, -128);
+    BOOST_TEST(flat.variance(1) == 0);
+}
+
+BOOST_AUTO_TEST_CASE(qtta_variance_that_does_not_fit_is_the_largest)
+{
+    using namespace qtta_test;
+    // Accumulators of +-209677000. This was INT64_MIN.
+    const TwoPixels<13000> fx(127, -127, 0);
+    BOOST_TEST(fx.variance(1) == INT64_MAX);
+    BOOST_TEST(fx.variance(3) == INT64_MAX);
+}
+
+BOOST_AUTO_TEST_CASE(qtta_adapter_statistics_over_the_whole_int32_range)
+{
+    using namespace qtta_test;
+    typedef TwoPixels<40>::Layer Layer;
+    TwoPixels<40> fx(127, 60, -128);
+
+    // The target and the accumulators at opposite ends of int32, so that the
+    // deviations are the largest there are. A target outside int32 counts as
+    // its nearer end, in the statistics and in the update.
+    const int64_t targetMeans[] = { INT32_MAX, INT64_MAX / 65536 };
+    fx.bias = INT32_MIN;
+    for (const int64_t targetMean : targetMeans)
+    {
+        ::tinymind::QTTATargets<1> targets;
+        targets.mean_q16[0] = targetMean * 65536;
+        targets.var_q8[0] = 1000;
+        ::tinymind::QTTAAdapter<Layer, 1> tta;
+        tta.init(fx.layer, targets, 0);
+        tta.observe(fx.layer, fx.frame.data());
+        BOOST_TEST(tta.var_q8[0] == 7414075494400);
+        BOOST_TEST(tta.mean_q16[0] == (static_cast<int64_t>(INT32_MIN) + 1125220) * 65536);
+        tta.update();
+        BOOST_TEST(tta.biases[0] == INT32_MAX);
+        tta.reset();
+        BOOST_TEST(tta.mean_q16[0] == static_cast<int64_t>(INT32_MAX) * 65536);
+    }
+
+    // No channel has a negative variance: such a target is a dead channel's.
+    ::tinymind::QTTATargets<1> negative;
+    negative.mean_q16[0] = INT64_MIN;
+    negative.var_q8[0] = INT64_MIN;
+    ::tinymind::QTTAAdapter<Layer, 1> tta;
+    tta.init(fx.layer, negative, 0);
+    BOOST_TEST(tta.mean_q16[0] == static_cast<int64_t>(INT32_MIN) * 65536);
+    BOOST_TEST(tta.var_q8[0] == 0);
+    tta.observe(fx.layer, fx.frame.data());
+    tta.update();
+    BOOST_TEST(tta.var_q8[0] == 7414075494400);
+    BOOST_TEST(tta.biases[0] == fx.bias);
+}
+
+BOOST_AUTO_TEST_CASE(qtta_mean_and_variance_match_reference)
+{
+    using namespace qtta_test;
+    const int64_t most = 4294967295LL;
+    checkMeanAndVariance(std::vector<int64_t>(1, most));
+    checkMeanAndVariance(std::vector<int64_t>(2, -most));
+    // Half of the values at each end: the largest variance.
+    std::vector<int64_t> ends(1000, most);
+    std::fill(ends.begin() + 500, ends.end(), static_cast<int64_t>(0));
+    checkMeanAndVariance(ends);
+
+    // Either side of the largest variance that fits: +-s, s^2 = 2^55.
+    checkMeanAndVariance(std::vector<int64_t>{ 189812531, -189812531 });
+    checkMeanAndVariance(std::vector<int64_t>{ 189812532, -189812532 });
+
+    // Spreads and distances of every size.
+    std::mt19937_64 rng(451);
+    for (int distanceBits = 0; distanceBits <= 32; distanceBits += 2)
+    {
+        for (int spreadBits = 0; spreadBits <= 32; spreadBits += 2)
+        {
+            for (std::size_t n = 2; n <= 700; n = n * 3 + 1)
+            {
+                const int64_t distance = (static_cast<int64_t>(1) << distanceBits) - 1;
+                const uint64_t spread = static_cast<uint64_t>(1) << spreadBits;
+                const bool negative = (rng() & 1u) != 0u;
+                std::vector<int64_t> d(n);
+                for (std::size_t i = 0; i < n; ++i)
+                {
+                    const int64_t v = distance - static_cast<int64_t>(rng() % spread);
+                    d[i] = negative ? -v : v;
+                }
+                checkMeanAndVariance(d);
+            }
+        }
+    }
+}

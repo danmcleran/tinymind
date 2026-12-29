@@ -338,7 +338,9 @@ QSUM_BAD     = \
                  "24|QGRUCell: HiddenStorage must be" \
                  "25|QStateSpace1D: inputs must be 16 bits wide at most" \
                  "26|QSelectiveStateSpace1D: inputs must be 16 bits wide at most" \
-                 "27|QMfcc: an int32 coefficient cannot hold the sum"
+                 "27|QMfcc: an int32 coefficient cannot hold the sum" \
+                 "28|Adaptation takes at most 2^31 sampled output pixels" \
+                 "29|Adaptation takes at most 2^31 sampled output pixels"
 
 .PHONY: qsum_static_regressions
 qsum_static_regressions:
