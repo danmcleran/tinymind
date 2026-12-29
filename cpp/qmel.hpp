@@ -397,10 +397,16 @@ namespace tinymind {
 
     /**
      * Hann window in Q1.15, 1.0 stored as 32767. periodic (the default, as
-     * torch.hann_window) divides by n; symmetric by n - 1.
+     * torch.hann_window) divides by n; symmetric by n - 1. A window of one
+     * sample is 1.0 either way, as in torch.
      */
     inline void buildQHannWindow(std::size_t n, int16_t* out, bool periodic = true)
     {
+        if (n == 1)
+        {
+            out[0] = 32767;
+            return;
+        }
         const double pi = 3.14159265358979323846;
         const double denominator = static_cast<double>(periodic ? n : n - 1);
         for (std::size_t i = 0; i < n; ++i)
@@ -451,8 +457,11 @@ namespace tinymind {
      * an n_fft-point FFT at sample_rate. Each band covers the bins whose
      * rounded weight is nonzero. Returns the number of weights written, or
      * 0 if they would exceed weights_capacity (2 * (n_fft / 2 + 1) always
-     * suffices: each bin lies in at most two bands). A band too narrow to
-     * reach any bin gets band_length 0 and always reads log_floor.
+     * suffices: each bin lies in at most two bands). Also returns 0, and
+     * writes nothing, for an FFT of more than 65535 bins (n_fft / 2 + 1),
+     * whose numbers do not fit the uint16 tables; QLogMelSpectrogram refuses
+     * those sizes too. A band too narrow to reach any bin gets band_length 0
+     * and always reads log_floor.
      */
     inline std::size_t buildQMelFilterbank(std::size_t n_fft, double sample_rate, std::size_t num_bands,
                                            double f_min, double f_max,
@@ -460,6 +469,10 @@ namespace tinymind {
                                            uint16_t* weights, std::size_t weights_capacity)
     {
         const std::size_t numBins = n_fft / 2 + 1;
+        if (numBins > 65535u)
+        {
+            return 0;
+        }
         std::size_t used = 0;
         for (std::size_t m = 0; m < num_bands; ++m)
         {

@@ -143,6 +143,29 @@ int main()
 HZ_EDGES = [0.0, 12.5, 30.0, 333.3, 1000.0, 1e6]
 
 
+HANN_DRIVER = r"""
+#include <cstdio>
+#include <vector>
+#include "qmel.hpp"
+int main()
+{
+    for (std::size_t n = 1; n <= 9; ++n)
+    {
+        for (int periodic = 0; periodic < 2; ++periodic)
+        {
+            std::vector<int16_t> window(n);
+            tinymind::buildQHannWindow(n, window.data(), periodic != 0);
+            for (std::size_t i = 0; i < n; ++i)
+            {
+                std::printf("%d ", window[i]);
+            }
+            std::printf("\n");
+        }
+    }
+}
+"""
+
+
 def build(source: str, defines: dict, directory: str, name: str) -> str:
     path = os.path.join(directory, name + ".cpp")
     with open(path, "w", encoding="ascii") as f:
@@ -236,6 +259,12 @@ class MirrorTest(unittest.TestCase):
                 log_energy, broadband, peak_bin, centroid = be(frames)
                 want = np.column_stack([log_energy, broadband, peak_bin, centroid]).tolist()
                 self.assertEqual(got, want)
+
+    def test_short_hann_windows_bit_exact(self):
+        exe = build(HANN_DRIVER, {}, self.tmp, "hann")
+        want = [tf.hann_window(n, periodic).tolist() for n in range(1, 10) for periodic in (False, True)]
+        self.assertEqual(run(exe, ""), want)
+        self.assertEqual(want[:2], [[32767], [32767]])  # as torch.hann_window(1)
 
     def test_tables_bit_exact(self):
         for n, bands, first, end in ((256, 16, 1, 128), (1024, 24, 2, 400), (64, 3, 1, 33)):
