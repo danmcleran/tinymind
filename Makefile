@@ -519,9 +519,11 @@ SIMD_ARM_SVE_FILTER  = test_suite_exhaustive/int8_dot_backend_every_lane:test_su
 QEMU_AARCH64        ?= qemu-aarch64
 # The quantization suite's Makefile sets no optimization level, and emulating
 # the -O0 build took about 7 minutes per vector length under qemu-aarch64. The
-# emulated builds, here and in check-simd-rvv, use -O1: the same cases, run
+# emulated g++ builds, here and in check-simd-rvv, use -O1: the same cases, run
 # about six times faster (235 s against 39 s under qemu-riscv64). GCC does not
-# vectorize at -O1, so the scalar reference stays scalar.
+# vectorize at -O1, so the scalar reference stays scalar. The Clang build in
+# check-simd-rvv stays at -O0: Clang needs over twice as long to compile the
+# suite at -O1, more than its single run saves.
 QEMU_QUANT_OPT      ?= -O1
 # $(1) target name, $(2) CC for the int8 suites and the exhaustive suite's
 # dot-product cases, $(3) its WARN, $(4) environment for those runs, $(5) CC for
@@ -684,14 +686,14 @@ RVV_BOOST_DIR  ?= $(or $(TMPDIR),/tmp)/tinymind-rvv-boost
 
 # $(1) label, $(2) compiler and flags, $(3) QEMU -cpu prefix (vlen= is
 # appended), $(4) VLENs for the exhaustive cases, $(5) VLENs for the
-# quantization suite.
+# quantization suite, $(6) optimization level of the quantization suite.
 define rvv_suites
 	@echo "=== check-simd-rvv: $(1): build ==="
 	@cd unit_test/exhaustive && $(MAKE) clean >/dev/null 2>&1 && \
 	  $(MAKE) CC="$(2) $(RVV_DEFS)" BOOST_HOME=$(RVV_BOOST_DIR) >/dev/null 2>&1 || \
 	  { echo "check-simd-rvv FAIL ($(1)): unit_test/exhaustive does not build"; exit 1; }
 	@cd unit_test/quantization && $(MAKE) clean >/dev/null 2>&1 && \
-	  $(MAKE) CC="$(2) $(QEMU_QUANT_OPT) $(RVV_DEFS)" BOOST_HOME=$(RVV_BOOST_DIR) >/dev/null 2>&1 || \
+	  $(MAKE) CC="$(2) $(6) $(RVV_DEFS)" BOOST_HOME=$(RVV_BOOST_DIR) >/dev/null 2>&1 || \
 	  { echo "check-simd-rvv FAIL ($(1)): unit_test/quantization does not build"; exit 1; }
 	@for vl in $(4); do \
 		echo "=== check-simd-rvv: $(1): exhaustive, VLEN $$vl ==="; \
@@ -722,9 +724,9 @@ check-simd-rvv :
 	  if [ -d $$d ]; then boost=$$d; break; fi; done; \
 	  test -n "$$boost" || { echo "ERROR: Boost headers not found (set BOOST_HOME)"; exit 1; }; \
 	  mkdir -p $(RVV_BOOST_DIR) && ln -sfn $$boost $(RVV_BOOST_DIR)/boost
-	$(call rvv_suites,gcc V,$(RVV_GCC) -march=rv64gcv,rv64$(comma)v=true,$(RVV_V_VLENS),$(firstword $(RVV_V_VLENS)) $(lastword $(RVV_V_VLENS)))
-	$(call rvv_suites,gcc Zve32x,$(RVV_GCC) -march=rv64gc_zve32x,rv64$(comma)v=false$(comma)zve32f=true,$(RVV_ZVE_VLENS),$(firstword $(RVV_ZVE_VLENS)))
-	$(call rvv_suites,clang Zve32x,$(RVV_CLANG) -fno-vectorize -fno-slp-vectorize -DTINYMIND_RVV_FOLD_REDUCTION=1 -march=rv64gc_zve32x,rv64$(comma)v=false$(comma)zve32f=true,$(RVV_CLANG_VLEN),$(RVV_CLANG_VLEN))
+	$(call rvv_suites,gcc V,$(RVV_GCC) -march=rv64gcv,rv64$(comma)v=true,$(RVV_V_VLENS),$(firstword $(RVV_V_VLENS)) $(lastword $(RVV_V_VLENS)),$(QEMU_QUANT_OPT))
+	$(call rvv_suites,gcc Zve32x,$(RVV_GCC) -march=rv64gc_zve32x,rv64$(comma)v=false$(comma)zve32f=true,$(RVV_ZVE_VLENS),$(firstword $(RVV_ZVE_VLENS)),$(QEMU_QUANT_OPT))
+	$(call rvv_suites,clang Zve32x,$(RVV_CLANG) -fno-vectorize -fno-slp-vectorize -DTINYMIND_RVV_FOLD_REDUCTION=1 -march=rv64gc_zve32x,rv64$(comma)v=false$(comma)zve32f=true,$(RVV_CLANG_VLEN),$(RVV_CLANG_VLEN),-O0)
 	@echo "check-simd-rvv: rvv dispatched and bit-exact (gcc V at VLEN $(RVV_V_VLENS); gcc Zve32x at $(RVV_ZVE_VLENS); clang Zve32x, slide-down reduction, at $(RVV_CLANG_VLEN))"
 
 # The examples unit_test/integration shells out to. That suite compiles nothing
