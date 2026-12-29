@@ -1496,7 +1496,7 @@ namespace tinymind {
             if (mu > 1.0f)    { mu = 1.0f; }
 
             uint32_t g = static_cast<uint32_t>(
-                mu * static_cast<float>(1u << QAnfisGradeBits) + 0.5f);
+                std::round(mu * static_cast<float>(1u << QAnfisGradeBits)));
             if (g > QAnfisGradeOne) { g = QAnfisGradeOne; }
 
             lut_out[static_cast<std::size_t>(q + 128)] =
@@ -1557,7 +1557,7 @@ namespace tinymind {
             for (std::size_t i = 0; i < num_inputs; ++i)
             {
                 float q = coefficients[(r * num_inputs) + i] / weight_scale;
-                q = (q >= 0.0f) ? std::floor(q + 0.5f) : std::ceil(q - 0.5f);
+                q = std::round(q);
                 if (q >  127.0f) { q =  127.0f; }
                 if (q < -127.0f) { q = -127.0f; }
                 weights_out[(r * num_inputs) + i] = static_cast<WeightStorage>(q);
@@ -1566,8 +1566,7 @@ namespace tinymind {
             // The rule's accumulator scale, which its bias must share.
             const float rule_scale = input_scale * weight_scale;
             const float b = constants[r] / rule_scale;
-            biases_out[r] = detail::roundToInt32(
-                static_cast<double>((b >= 0.0f) ? std::floor(b + 0.5f) : std::ceil(b - 0.5f)));
+            biases_out[r] = detail::roundToInt32(static_cast<double>(b));
 
             int32_t multiplier = 0;
             int32_t shift = 0;

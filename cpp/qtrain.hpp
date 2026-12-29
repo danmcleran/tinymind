@@ -185,14 +185,13 @@ namespace tinymind {
                 {
                     return static_cast<int64_t>(1073741824);
                 }
-                if (value <= -limit)
+                if (!(value > -limit))
                 {
-                    return -static_cast<int64_t>(1073741824);
+                    // A NaN ends up here too, and changes nothing.
+                    return (value == value) ? -static_cast<int64_t>(1073741824) : static_cast<int64_t>(0);
                 }
 
-                const ValueType half = static_cast<ValueType>(0.5);
-                return (value >= zero()) ? static_cast<int64_t>(static_cast<int32_t>(value + half))
-                                         : -static_cast<int64_t>(static_cast<int32_t>(half - value));
+                return static_cast<int64_t>(roundBelowTwoToThe30(value));
             }
 
             static int64_t roundProduct(const ValueType& a, const ValueType& b)

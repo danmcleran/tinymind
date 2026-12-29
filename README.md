@@ -1186,7 +1186,7 @@ tinymind/
       threading.hpp             # TINYMIND_PARALLEL_FOR_OUTER OpenMP macro
       tinymind_isqrt.hpp        # integer square root shared by the feature and anomaly headers
       tinymind_mean.hpp         # fixed-point mean summed in a wider integer (average pools, ternary threshold, batch statistics)
-      tinymind_rounding.hpp     # SGD step rounding: learning rate x gradient to nearest, momentum toward zero (QValue overloads in qformat.hpp)
+      tinymind_rounding.hpp     # SGD step rounding: learning rate x gradient to nearest, momentum toward zero (QValue overloads in qformat.hpp), and float to nearest integer without a library
       nnproperties.hpp          # Weight file manager (MLP, LSTM, GRU, KAN)
       qcalibration.hpp          # Host-only int8 calibration (RangeObserver, PercentileObserver, KLDivergenceObserver, CLE, fold, ...)
       constants.hpp, limits.hpp, random.hpp, ...

@@ -251,6 +251,7 @@ namespace tinymind {
 
 #if TINYMIND_ENABLE_FLOAT
 
+#include "include/tinymind_rounding.hpp"
 #include "qaffine.hpp"
 
 #if TINYMIND_ENABLE_FP16
@@ -275,7 +276,7 @@ namespace tinymind {
             // decides; a NaN fails it.
             if (((x < 0.0f) ? -x : x) < 1073741824.0f)
             {
-                const int32_t rounded = static_cast<int32_t>((x >= 0.0f) ? (x + 0.5f) : (x - 0.5f));
+                const int32_t rounded = roundBelowTwoToThe30(x);
                 if (static_cast<int64_t>(rounded) > static_cast<int64_t>(highest))
                 {
                     return highest;
@@ -298,7 +299,8 @@ namespace tinymind {
             {
                 return static_cast<Integer>(0);
             }
-            return static_cast<Integer>((x >= 0.0f) ? (x + 0.5f) : (x - 0.5f));
+            // From 2^30 up every float is a whole number.
+            return static_cast<Integer>(x);
         }
 
         template<typename FloatType>
@@ -344,7 +346,7 @@ namespace tinymind {
         if ((((scaled < 0.0f) ? -scaled : scaled) < 1073741824.0f) && (zero_point > -limit) && (zero_point < limit))
         {
             // Both terms are below 2^30, so their sum fits.
-            q = static_cast<int32_t>((scaled >= 0.0f) ? (scaled + 0.5f) : (scaled - 0.5f)) + zero_point;
+            q = detail::roundBelowTwoToThe30(scaled) + zero_point;
         }
         else
         {

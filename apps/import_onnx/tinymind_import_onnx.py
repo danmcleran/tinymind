@@ -153,9 +153,10 @@ from typing import Optional
 
 def lround(x: float) -> int:
     """std::lround semantics: ties round away from zero."""
-    if x >= 0.0:
-        return int(math.floor(x + 0.5))
-    return int(math.ceil(x - 0.5))
+    if x < 0.0:
+        return -lround(-x)
+    whole = math.floor(x)
+    return int(whole) + (1 if x - whole >= 0.5 else 0)  # x + 0.5 would itself round
 
 
 def quantize_multiplier(ratio: float) -> tuple[int, int]:
@@ -2039,9 +2040,9 @@ def ort_nearest_indices(in_size: int, out_size: int, scale: float, transform: st
             raise ValueError(f"coordinate_transformation_mode={transform} is not supported for a nearest Resize")
         fl = math.floor(float(v))
         if nearest_mode == "round_prefer_floor":
-            index = fl if float(v) == fl + 0.5 else int(math.copysign(math.floor(abs(float(v)) + 0.5), float(v)))
+            index = fl if float(v) == fl + 0.5 else lround(float(v))
         elif nearest_mode == "round_prefer_ceil":
-            index = int(math.copysign(math.floor(abs(float(v)) + 0.5), float(v)))
+            index = lround(float(v))
         elif nearest_mode == "floor":
             index = fl
         elif nearest_mode == "ceil":
@@ -2177,7 +2178,7 @@ def elu_lut_tflite(in_scale: float, in_zp: int, out_scale: float, out_zp: int, a
         x = f(s_in * f(idx - 128 - in_zp))
         y = f(a * f(math.expm1(float(x)))) if x < 0 else x
         r = float(f(y / s_out))
-        q = float(math.floor(abs(r) + 0.5)) * (1.0 if r >= 0.0 else -1.0) + int(out_zp)
+        q = float(lround(r)) + int(out_zp)
         lut.append(int(max(-128.0, min(127.0, q))))
     return lut
 
@@ -2203,7 +2204,7 @@ def gelu_lut(in_scale: float, in_zp: int, out_scale: float, out_zp: int, approxi
             g = f(math.erf(float(f(x * h))))
         y = f(f(f(0.5) * x) * f(f(1.0) + g))
         r = float(f(y * inv))
-        q = float(math.floor(abs(r) + 0.5)) * (1.0 if r >= 0.0 else -1.0) + int(out_zp)
+        q = float(lround(r)) + int(out_zp)
         lut.append(int(max(-128.0, min(127.0, q))))
     return lut
 

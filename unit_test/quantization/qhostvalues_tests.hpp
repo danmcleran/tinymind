@@ -182,3 +182,91 @@ BOOST_AUTO_TEST_CASE(qhostvalues_affine_bridges)
     const tinymind::AffineToQValueIntParams<Q8> in = tinymind::buildAffineToQValueIntParams<Q8>(1.0f, INT32_MIN);
     BOOST_TEST(tinymind::qValueToFloat(tinymind::affineToQValueInt<Q8, int8_t>(5, in)) == 127.99609375f);
 }
+
+// Rounding to nearest by adding 0.5 and dropping the fraction rounds the sum as
+// well: the largest value below 0.5 gave 1, and every odd float from 2^23 to
+// 2^24 moved by one (#459).
+template<typename FloatType>
+static std::size_t qhostvaluesRoundedWrongly(const FloatType value)
+{
+    const int32_t expected = static_cast<int32_t>(std::lround(value));
+    const bool right = (tinymind::detail::roundBelowTwoToThe30(value) == expected) &&
+                       (tinymind::detail::roundBelowTwoToThe30(-value) == -expected) &&
+                       (tinymind::detail::roundBelowTwoToThe30<FloatType>(value) == expected) && // the general form
+                       (tinymind::detail::roundBelowTwoToThe30<FloatType>(-value) == -expected) &&
+                       (tinymind::detail::QTrainValue<FloatType>::round(value) == expected) &&
+                       (tinymind::detail::QTrainValue<FloatType>::round(-value) == -expected);
+
+    return right ? 0u : 1u;
+}
+
+BOOST_AUTO_TEST_CASE(qhostvalues_rounding_without_a_library)
+{
+    std::size_t wrong = 0;
+    for (uint32_t bits = 0; bits < 0x4E800000u; bits += 1009u) // up to 2^30
+    {
+        float value;
+        std::memcpy(&value, &bits, sizeof(value));
+        wrong += qhostvaluesRoundedWrongly(value);
+    }
+    for (int32_t whole = 0; whole < (1 << 24); whole += 7)
+    {
+        const float half = static_cast<float>(whole) + 0.5f;
+        const double exactHalf = static_cast<double>(whole) + 0.5;
+        wrong += qhostvaluesRoundedWrongly(static_cast<float>(whole));
+        wrong += qhostvaluesRoundedWrongly(half);
+        wrong += qhostvaluesRoundedWrongly(std::nextafter(half, 0.0f));
+        wrong += qhostvaluesRoundedWrongly(std::nextafter(half, 1e9f));
+        wrong += qhostvaluesRoundedWrongly(exactHalf);
+        wrong += qhostvaluesRoundedWrongly(std::nextafter(exactHalf, 0.0));
+        wrong += qhostvaluesRoundedWrongly(std::nextafter(exactHalf, 1e9));
+        wrong += qhostvaluesRoundedWrongly(static_cast<long double>(exactHalf));
+        wrong += qhostvaluesRoundedWrongly(std::nextafter(static_cast<long double>(exactHalf), 0.0L));
+    }
+    BOOST_TEST(wrong == 0u);
+
+    // Past the limit a training step stops there, and a NaN is no step.
+    typedef tinymind::detail::QTrainValue<float> TrainValue;
+    BOOST_TEST(TrainValue::round(1e20f) == 1073741824);
+    BOOST_TEST(TrainValue::round(-1e20f) == -1073741824);
+    BOOST_TEST(TrainValue::round(-std::numeric_limits<float>::infinity()) == -1073741824);
+    BOOST_TEST(TrainValue::round(std::numeric_limits<float>::quiet_NaN()) == 0);
+}
+
+BOOST_AUTO_TEST_CASE(qhostvalues_bridges_round_to_nearest)
+{
+    typedef tinymind::QValue<16, 16, true> Q;
+    const float belowHalf = std::nextafter(0.5f, 0.0f);
+    const int32_t raws[4] = {8388609, -8388609, 16777215, -16777215};
+    for (std::size_t i = 0; i < 4; ++i)
+    {
+        Q value;
+        value.setValue(raws[i]);
+        BOOST_TEST(tinymind::floatToQValue<Q>(tinymind::qValueToFloat(value)).getValue() == raws[i]);
+        BOOST_TEST(tinymind::affineQuantize<int32_t>(static_cast<float>(raws[i]), 1.0f, 0, INT32_MIN, INT32_MAX) == raws[i]);
+    }
+    BOOST_TEST(static_cast<int>(tinymind::affineQuantize<int8_t>(belowHalf, 1.0f, 0, -128, 127)) == 0);
+    BOOST_TEST(static_cast<int>(tinymind::affineQuantize<int8_t>(-belowHalf, 1.0f, 0, -128, 127)) == 0);
+    BOOST_TEST(static_cast<int>(tinymind::affineQuantize<int8_t>(0.5f, 1.0f, 0, -128, 127)) == 1);
+    BOOST_TEST(static_cast<int>(tinymind::affineQuantize<int8_t>(-0.5f, 1.0f, 0, -128, 127)) == -1);
+}
+
+BOOST_AUTO_TEST_CASE(qhostvalues_anfis_rounds_to_nearest)
+{
+    // The weight's scale is 127 / 127 = 1, so the bias is the constant itself.
+    const float belowHalf = std::nextafter(0.5f, 0.0f);
+    const float coefficients[2] = {127.0f, belowHalf};
+    const float constant = 8388609.0f;
+    int8_t weights[2];
+    int32_t bias = 0;
+    tinymind::QAnfisRuleScale scale;
+    tinymind::buildQAnfisConsequents(coefficients, &constant, 1, 2, 1.0f, 1.0f, weights, &bias, &scale);
+    BOOST_TEST(static_cast<int>(weights[0]) == 127);
+    BOOST_TEST(static_cast<int>(weights[1]) == 0);
+    BOOST_TEST(bias == 8388609);
+
+    int32_t grades[256];
+    const float justUnderHalfAStep = belowHalf / static_cast<float>(1u << tinymind::QAnfisGradeBits);
+    tinymind::buildQAnfisGradeLUT(1.0f, 0, [=](float) { return justUnderHalfAStep; }, grades);
+    BOOST_TEST(grades[0] == 0);
+}

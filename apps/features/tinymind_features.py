@@ -175,7 +175,10 @@ def time_stats_batch(windows, frac_bits: int = 8) -> np.ndarray:
 
 def _lround(x: float) -> int:
     """C's lround: halves away from zero."""
-    return int(math.copysign(math.floor(abs(x) + 0.5), x))
+    if x < 0.0:
+        return -_lround(-x)
+    whole = math.floor(x)
+    return int(whole) + (1 if x - whole >= 0.5 else 0)  # x + 0.5 would itself round
 
 
 def hann_window(n: int, periodic: bool = True) -> np.ndarray:
