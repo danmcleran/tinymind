@@ -185,8 +185,20 @@ coverage-clean :
 # The sub-Makefiles all build on a single `$(CC) ... $(WARN) ...` line, so the
 # sanitizer is injected purely by overriding CC/WARN -- no per-suite edits.
 # =============================================================================
+#
+# The targets that take longest run their independent parts side by side:
+# PAR_JOBS at a time, one per core of a GitHub runner. sanitize runs SAN_JOBS,
+# since g++ needs 4 to 5 GB to compile each of its two largest suites with the
+# sanitizers on and a runner has 16. $(1) is the number of jobs and $(2) the
+# parts, each a phony target that uses an output of its own. Every part runs even
+# if another fails (-k), each part's output is printed in one piece when it ends
+# (-O), and one failed part fails the whole.
+PAR_JOBS ?= 4
+run_parts = $(MAKE) --no-print-directory -k -j$(1) -Orecurse $(2)
+
 SAN_CC   ?= g++ -fsanitize=address,undefined -fno-sanitize-recover=all -O1
 SAN_WARN ?= -Wall -Wextra -Wpedantic -g
+SAN_JOBS ?= 3
 SAN_ENV  ?= UBSAN_OPTIONS=print_stacktrace=1 ASAN_OPTIONS=detect_leaks=0
 
 # A representative hosted+quant corner for the standalone analyzers. Templates
@@ -222,14 +234,21 @@ SAN_EXTRA_SUITES = unit_test/qformat unit_test/qformat_oracle unit_test/exhausti
                    examples/tflite_fomo_digits_int8 examples/tflite_autoencoder_digits_int8 \
                    examples/tflite_eegnet_int8
 
+# The largest suites start first, so that none of them is left to run alone.
+SAN_FIRST = unit_test/quantization unit_test/nn unit_test/exhaustive
+SAN_DIRS  = $(SAN_FIRST) $(filter-out $(SAN_FIRST),$(COV_SUITES) $(COV_EXAMPLES) $(SAN_EXTRA_SUITES))
+SAN_PARTS = $(addprefix sanitize/,$(SAN_DIRS))
+
+.PHONY : $(SAN_PARTS)
+$(SAN_PARTS) : sanitize/% :
+	@echo "=== sanitize: $* ==="
+	@( cd $* && $(MAKE) clean >/dev/null 2>&1 && \
+	  $(MAKE) CC="$(SAN_CC)" WARN="$(SAN_WARN)" >/dev/null && \
+	  $(SAN_ENV) $(MAKE) CC="$(SAN_CC)" WARN="$(SAN_WARN)" run ) \
+	  || { echo "SANITIZE FAIL: $*"; exit 1; }
+
 sanitize :
-	@for d in $(COV_SUITES) $(COV_EXAMPLES) $(SAN_EXTRA_SUITES); do \
-		echo "=== sanitize: $$d ==="; \
-		( cd $$d && $(MAKE) clean >/dev/null 2>&1 && \
-		  $(MAKE) CC="$(SAN_CC)" WARN="$(SAN_WARN)" >/dev/null && \
-		  $(SAN_ENV) $(MAKE) CC="$(SAN_CC)" WARN="$(SAN_WARN)" run ) \
-		  || { echo "SANITIZE FAIL: $$d"; exit 1; }; \
-	done
+	@$(call run_parts,$(SAN_JOBS),$(SAN_PARTS))
 	@echo "sanitize: ASan+UBSan clean across all runtime suites and int8 examples"
 
 # Soak run of the QValue oracle under ASan+UBSan: a fresh random sample
@@ -684,37 +703,78 @@ RVV_DEFS        = -static -DTINYMIND_ENABLE_SIMD_RVV=1 -isystem $(RVV_BOOST_DIR)
 # own warnings stay out of -Wpedantic -Werror as they do natively.
 RVV_BOOST_DIR  ?= $(or $(TMPDIR),/tmp)/tinymind-rvv-boost
 
-# $(1) label, $(2) compiler and flags, $(3) QEMU -cpu prefix (vlen= is
-# appended), $(4) VLENs for the exhaustive cases, $(5) VLENs for the
-# quantization suite, $(6) optimization level of the quantization suite.
-define rvv_suites
-	@echo "=== check-simd-rvv: $(1): build ==="
-	@cd unit_test/exhaustive && $(MAKE) clean >/dev/null 2>&1 && \
-	  $(MAKE) CC="$(2) $(RVV_DEFS)" BOOST_HOME=$(RVV_BOOST_DIR) >/dev/null 2>&1 || \
-	  { echo "check-simd-rvv FAIL ($(1)): unit_test/exhaustive does not build"; exit 1; }
-	@cd unit_test/quantization && $(MAKE) clean >/dev/null 2>&1 && \
-	  $(MAKE) CC="$(2) $(6) $(RVV_DEFS)" BOOST_HOME=$(RVV_BOOST_DIR) >/dev/null 2>&1 || \
-	  { echo "check-simd-rvv FAIL ($(1)): unit_test/quantization does not build"; exit 1; }
-	@for vl in $(4); do \
-		echo "=== check-simd-rvv: $(1): exhaustive, VLEN $$vl ==="; \
-		log=unit_test/exhaustive/output/rvv-$$vl.log; \
-		( cd unit_test/exhaustive/output && timeout 3600 $(QEMU_RISCV64) -cpu $(3)$(RVV_AGNOSTIC),vlen=$$vl ./exhaustive_unit_test \
-		  --run_test='$(RVV_FILTER)' ) > $$log 2>&1; status=$$?; cat $$log; \
-		test $$status -eq 0 || { echo "check-simd-rvv FAIL ($(1)): exhaustive at VLEN $$vl"; exit 1; }; \
-		grep -q "rvv vector length: $$vl bits" $$log || \
-		  { echo "check-simd-rvv FAIL ($(1)): expected VLEN $$vl"; exit 1; }; \
-		for b in rvv rvv-direct; do \
-			grep -q "int8 dot, $$b:" $$log || \
-			  { echo "check-simd-rvv FAIL ($(1)): backend $$b did not run at VLEN $$vl"; exit 1; }; \
-		done; \
+# Per configuration: compiler and flags, optimization level of the quantization
+# suite, QEMU -cpu prefix (vlen= is appended), and the VLENs of the exhaustive
+# cases and of the quantization suite.
+RVV_CONFIGS = clang-zve32x gcc-v gcc-zve32x
+
+RVV_CXX_gcc-v        = $(RVV_GCC) -march=rv64gcv
+RVV_OPT_gcc-v        = $(QEMU_QUANT_OPT)
+RVV_CPU_gcc-v        = rv64,v=true
+RVV_EX_VLENS_gcc-v   = $(RVV_V_VLENS)
+RVV_Q_VLENS_gcc-v    = $(firstword $(RVV_V_VLENS)) $(lastword $(RVV_V_VLENS))
+
+RVV_CXX_gcc-zve32x      = $(RVV_GCC) -march=rv64gc_zve32x
+RVV_OPT_gcc-zve32x      = $(QEMU_QUANT_OPT)
+RVV_CPU_gcc-zve32x      = rv64,v=false,zve32f=true
+RVV_EX_VLENS_gcc-zve32x = $(RVV_ZVE_VLENS)
+RVV_Q_VLENS_gcc-zve32x  = $(firstword $(RVV_ZVE_VLENS))
+
+RVV_CXX_clang-zve32x      = $(RVV_CLANG) -fno-vectorize -fno-slp-vectorize -DTINYMIND_RVV_FOLD_REDUCTION=1 -march=rv64gc_zve32x
+RVV_OPT_clang-zve32x      = -O0
+RVV_CPU_clang-zve32x      = rv64,v=false,zve32f=true
+RVV_EX_VLENS_clang-zve32x = $(RVV_CLANG_VLEN)
+RVV_Q_VLENS_clang-zve32x  = $(RVV_CLANG_VLEN)
+
+# The parts: two builds per configuration (rvv-build/<suite>/<configuration>)
+# and one run per VLEN (rvv-exhaustive/<configuration>/<VLEN> and
+# rvv-quantization/...). Each build has an executable of its own, and each run a
+# log of its own. The Clang exhaustive cases take longest, so that
+# configuration comes first.
+RVV_EX_BUILDS := $(foreach c,$(RVV_CONFIGS),rvv-build/exhaustive/$(c))
+RVV_Q_BUILDS  := $(foreach c,$(RVV_CONFIGS),rvv-build/quantization/$(c))
+RVV_EX_RUNS   := $(foreach c,$(RVV_CONFIGS),$(foreach v,$(RVV_EX_VLENS_$(c)),rvv-exhaustive/$(c)/$(v)))
+RVV_Q_RUNS    := $(foreach c,$(RVV_CONFIGS),$(foreach v,$(RVV_Q_VLENS_$(c)),rvv-quantization/$(c)/$(v)))
+rvv_config     = $(word 1,$(subst /, ,$*))
+rvv_vlen       = $(word 2,$(subst /, ,$*))
+rvv_qemu       = timeout 3600 $(QEMU_RISCV64) -cpu $(RVV_CPU_$(rvv_config))$(RVV_AGNOSTIC),vlen=$(rvv_vlen)
+
+.PHONY : $(RVV_EX_BUILDS) $(RVV_Q_BUILDS) $(RVV_EX_RUNS) $(RVV_Q_RUNS)
+$(foreach c,$(RVV_CONFIGS),\
+  $(eval $(filter rvv-exhaustive/$(c)/%,$(RVV_EX_RUNS)) : rvv-build/exhaustive/$(c))\
+  $(eval $(filter rvv-quantization/$(c)/%,$(RVV_Q_RUNS)) : rvv-build/quantization/$(c)))
+
+$(RVV_EX_BUILDS) : rvv-build/exhaustive/% :
+	@echo "=== check-simd-rvv: $*: build exhaustive ==="
+	@$(MAKE) -C unit_test/exhaustive CC="$(RVV_CXX_$*) $(RVV_DEFS)" BOOST_HOME=$(RVV_BOOST_DIR) \
+	  OUT=./output/rvv-$* > unit_test/exhaustive/output/rvv-$*-build.log 2>&1 || \
+	  { cat unit_test/exhaustive/output/rvv-$*-build.log; \
+	    echo "check-simd-rvv FAIL ($*): unit_test/exhaustive does not build"; exit 1; }
+
+$(RVV_Q_BUILDS) : rvv-build/quantization/% :
+	@echo "=== check-simd-rvv: $*: build quantization ==="
+	@$(MAKE) -C unit_test/quantization CC="$(RVV_CXX_$*) $(RVV_OPT_$*) $(RVV_DEFS)" BOOST_HOME=$(RVV_BOOST_DIR) \
+	  OUT=./output/rvv-$* > unit_test/quantization/output/rvv-$*-build.log 2>&1 || \
+	  { cat unit_test/quantization/output/rvv-$*-build.log; \
+	    echo "check-simd-rvv FAIL ($*): unit_test/quantization does not build"; exit 1; }
+
+$(RVV_EX_RUNS) : rvv-exhaustive/% :
+	@echo "=== check-simd-rvv: $(rvv_config): exhaustive, VLEN $(rvv_vlen) ==="
+	@log=unit_test/exhaustive/output/rvv-$(rvv_config)-$(rvv_vlen).log; \
+	( cd unit_test/exhaustive/output && $(rvv_qemu) ./rvv-$(rvv_config) --run_test='$(RVV_FILTER)' ) > $$log 2>&1; \
+	status=$$?; cat $$log; \
+	test $$status -eq 0 || { echo "check-simd-rvv FAIL ($(rvv_config)): exhaustive at VLEN $(rvv_vlen)"; exit 1; }; \
+	grep -q "rvv vector length: $(rvv_vlen) bits" $$log || \
+	  { echo "check-simd-rvv FAIL ($(rvv_config)): expected VLEN $(rvv_vlen)"; exit 1; }; \
+	for b in rvv rvv-direct; do \
+		grep -q "int8 dot, $$b:" $$log || \
+		  { echo "check-simd-rvv FAIL ($(rvv_config)): backend $$b did not run at VLEN $(rvv_vlen)"; exit 1; }; \
 	done
-	@for vl in $(5); do \
-		echo "=== check-simd-rvv: $(1): quantization, VLEN $$vl ==="; \
-		( cd unit_test/quantization/output && timeout 3600 $(QEMU_RISCV64) -cpu $(3)$(RVV_AGNOSTIC),vlen=$$vl ./quantization_unit_test \
-		  --run_test='$(SIMD_ARM_SKIP_SCALAR_16X8)' ) || \
-		  { echo "check-simd-rvv FAIL ($(1)): unit_test/quantization at VLEN $$vl"; exit 1; }; \
-	done
-endef
+
+$(RVV_Q_RUNS) : rvv-quantization/% :
+	@echo "=== check-simd-rvv: $(rvv_config): quantization, VLEN $(rvv_vlen) ==="
+	@( cd unit_test/quantization/output && $(rvv_qemu) ./rvv-$(rvv_config) --run_test='$(SIMD_ARM_SKIP_SCALAR_16X8)' ) || \
+	  { echo "check-simd-rvv FAIL ($(rvv_config)): unit_test/quantization at VLEN $(rvv_vlen)"; exit 1; }
 
 check-simd-rvv :
 	@command -v $(RVV_GCC) >/dev/null 2>&1 || { echo "ERROR: $(RVV_GCC) not found. sudo apt install g++-riscv64-linux-gnu"; exit 1; }
@@ -724,9 +784,9 @@ check-simd-rvv :
 	  if [ -d $$d ]; then boost=$$d; break; fi; done; \
 	  test -n "$$boost" || { echo "ERROR: Boost headers not found (set BOOST_HOME)"; exit 1; }; \
 	  mkdir -p $(RVV_BOOST_DIR) && ln -sfn $$boost $(RVV_BOOST_DIR)/boost
-	$(call rvv_suites,gcc V,$(RVV_GCC) -march=rv64gcv,rv64$(comma)v=true,$(RVV_V_VLENS),$(firstword $(RVV_V_VLENS)) $(lastword $(RVV_V_VLENS)),$(QEMU_QUANT_OPT))
-	$(call rvv_suites,gcc Zve32x,$(RVV_GCC) -march=rv64gc_zve32x,rv64$(comma)v=false$(comma)zve32f=true,$(RVV_ZVE_VLENS),$(firstword $(RVV_ZVE_VLENS)),$(QEMU_QUANT_OPT))
-	$(call rvv_suites,clang Zve32x,$(RVV_CLANG) -fno-vectorize -fno-slp-vectorize -DTINYMIND_RVV_FOLD_REDUCTION=1 -march=rv64gc_zve32x,rv64$(comma)v=false$(comma)zve32f=true,$(RVV_CLANG_VLEN),$(RVV_CLANG_VLEN),-O0)
+	@mkdir -p unit_test/exhaustive/output unit_test/quantization/output
+	@$(MAKE) -C unit_test/exhaustive clean >/dev/null && $(MAKE) -C unit_test/quantization clean >/dev/null
+	@$(call run_parts,$(PAR_JOBS),$(RVV_EX_RUNS) $(RVV_Q_RUNS))
 	@echo "check-simd-rvv: rvv dispatched and bit-exact (gcc V at VLEN $(RVV_V_VLENS); gcc Zve32x at $(RVV_ZVE_VLENS); clang Zve32x, slide-down reduction, at $(RVV_CLANG_VLEN))"
 
 # The examples unit_test/integration shells out to. That suite compiles nothing
@@ -844,14 +904,24 @@ check-cxx14 :
 GCC_OPT_LEVELS ?= -O2 -O3
 GCC_OPT_DIRS   ?= $(CLANG_SUITES) unit_test/embedded
 
-check-gcc-opt :
+# One part per directory. Its levels run one after another, because they build
+# in the same place.
+GCC_OPT_FIRST    = unit_test/quantization unit_test/nn
+GCC_OPT_EXAMPLES = $(shell find examples -mindepth 2 -name Makefile -exec dirname {} \; | sort)
+GCC_OPT_ALL     := $(filter $(GCC_OPT_FIRST),$(GCC_OPT_DIRS)) \
+                   $(filter-out $(GCC_OPT_FIRST),$(GCC_OPT_DIRS) $(GCC_OPT_EXAMPLES))
+GCC_OPT_PARTS   := $(addprefix check-gcc-opt/,$(GCC_OPT_ALL))
+
+.PHONY : $(GCC_OPT_PARTS)
+$(GCC_OPT_PARTS) : check-gcc-opt/% :
 	@for o in $(GCC_OPT_LEVELS); do \
-		for d in $(GCC_OPT_DIRS) $$(find examples -mindepth 2 -name Makefile -exec dirname {} \; | sort); do \
-			echo "=== check-gcc-opt $$o: $$d ==="; \
-			( cd $$d && $(MAKE) clean >/dev/null 2>&1 && $(MAKE) CC="g++ $$o" >/dev/null ) \
-			  || { echo "CHECK-GCC-OPT FAIL: $$d at $$o"; exit 1; }; \
-		done; \
+		echo "=== check-gcc-opt $$o: $* ==="; \
+		( cd $* && $(MAKE) clean >/dev/null 2>&1 && $(MAKE) CC="g++ $$o" >/dev/null ) \
+		  || { echo "CHECK-GCC-OPT FAIL: $* at $$o"; exit 1; }; \
 	done
+
+check-gcc-opt :
+	@$(call run_parts,$(PAR_JOBS),$(GCC_OPT_PARTS))
 	@echo "check-gcc-opt: every suite, the embedded corners and every example build with g++ -Werror at $(GCC_OPT_LEVELS)"
 
 # MemorySanitizer over the embedded smoke corners.

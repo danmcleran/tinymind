@@ -586,7 +586,11 @@ HELIUM_CFLAGS    = $(ARM_STD) $(ARM_WARN) -O2 -ffreestanding -fno-exceptions -fn
 HELIUM_LDFLAGS   = $(ARM_M55) -nostdlib -T $(ARM_DSP_DIR)/mps3_an547.ld -Wl,-z,noexecstack -lgcc
 QEMU_M55_FLAGS   = -M mps3-an547 -nographic -monitor none -serial none \
                    -semihosting-config enable=on,target=native
-HELIUM_IMAGES    = gcc clang gcc_ubsan clang_ubsan
+HELIUM_IMAGES    = gcc gcc_ubsan clang clang_ubsan
+# The images are independent, so they are built and run side by side; each
+# image's output is printed in one piece when it ends. Every image runs even if
+# another fails.
+PAR_JOBS        ?= 4
 
 .PHONY: helium_qemu
 helium_qemu:
@@ -594,29 +598,28 @@ helium_qemu:
 	@command -v $(ARM_CLANG) >/dev/null 2>&1 || { echo "ERROR: $(ARM_CLANG) not found. sudo apt install clang"; exit 1; }
 	@command -v $(QEMU_ARM) >/dev/null 2>&1 || { echo "ERROR: $(QEMU_ARM) not found. sudo apt install qemu-system-arm"; exit 1; }
 	$(MKDIR)
-	@for img in $(HELIUM_IMAGES); do \
-	  san=$$(case $$img in *_ubsan) echo "$(ARM_DSP_UBSAN)";; esac); \
-	  case $$img in \
-	    gcc*)   cxx="$(ARM_CXX) $(HELIUM_CFLAGS) $(ARM_M55)";; \
-	    clang*) cxx="$(ARM_CLANG) --target=arm-none-eabi $(ARM_M55) $(ARM_CLANG_INC) $(HELIUM_CFLAGS)";; \
-	  esac; \
-	  echo "[build] helium_$$img"; \
-	  $$cxx $$san -c $(ARM_DSP_DIR)/simd_qemu_test.cpp -o ./output/helium_$${img}_test.o || exit 1; \
-	  $$cxx -c $(ARM_DSP_DIR)/startup_mps.cpp -o ./output/helium_$${img}_startup.o || exit 1; \
-	  $(ARM_CXX) ./output/helium_$${img}_test.o ./output/helium_$${img}_startup.o $(HELIUM_LDFLAGS) \
-	    -o ./output/helium_$$img.elf || exit 1; \
-	done
-	@for img in $(HELIUM_IMAGES); do \
-	  elf=./output/helium_$$img.elf; \
-	  $(ARM_OBJDUMP) -d -m armv8.1-m.main $$elf > ./output/helium_$$img.dis || exit 1; \
-	  grep -q -E '[[:space:]]vmlava\.s8[[:space:]]' ./output/helium_$$img.dis || \
-	    { echo "HELIUM GATE FAIL ($$img): no VMLADAVA in image -- MVE-I backend not compiled in"; exit 1; }; \
-	  grep -q -E '[[:space:]]vfma\.f32[[:space:]]+q' ./output/helium_$$img.dis || \
-	    { echo "HELIUM GATE FAIL ($$img): no vector VFMA in image -- MVE-F backend not compiled in"; exit 1; }; \
-	  echo "[qemu mps3-an547] $$img"; \
-	  timeout 600 $(QEMU_ARM) $(QEMU_M55_FLAGS) -kernel $$elf || { echo "HELIUM GATE FAIL ($$img)"; exit 1; }; \
-	done
+	@$(MAKE) --no-print-directory -k -j$(PAR_JOBS) -Orecurse $(addprefix helium_image/,$(HELIUM_IMAGES))
 	@echo "helium_qemu: MVE-I bit-exact and MVE-F matching its lane model on emulated Cortex-M55 (gcc, clang), no UB under gcc/clang UBSan"
+
+.PHONY: $(addprefix helium_image/,$(HELIUM_IMAGES))
+$(addprefix helium_image/,$(HELIUM_IMAGES)): helium_image/%:
+	@echo "[build] helium_$*"
+	@san="$(if $(filter %_ubsan,$*),$(ARM_DSP_UBSAN))"; \
+	case $* in \
+	  gcc*)   cxx="$(ARM_CXX) $(HELIUM_CFLAGS) $(ARM_M55)";; \
+	  clang*) cxx="$(ARM_CLANG) --target=arm-none-eabi $(ARM_M55) $(ARM_CLANG_INC) $(HELIUM_CFLAGS)";; \
+	esac; \
+	$$cxx $$san -c $(ARM_DSP_DIR)/simd_qemu_test.cpp -o ./output/helium_$*_test.o || exit 1; \
+	$$cxx -c $(ARM_DSP_DIR)/startup_mps.cpp -o ./output/helium_$*_startup.o || exit 1; \
+	$(ARM_CXX) ./output/helium_$*_test.o ./output/helium_$*_startup.o $(HELIUM_LDFLAGS) \
+	  -o ./output/helium_$*.elf || exit 1
+	@$(ARM_OBJDUMP) -d -m armv8.1-m.main ./output/helium_$*.elf > ./output/helium_$*.dis
+	@grep -q -E '[[:space:]]vmlava\.s8[[:space:]]' ./output/helium_$*.dis || \
+	  { echo "HELIUM GATE FAIL ($*): no VMLADAVA in image -- MVE-I backend not compiled in"; exit 1; }
+	@grep -q -E '[[:space:]]vfma\.f32[[:space:]]+q' ./output/helium_$*.dis || \
+	  { echo "HELIUM GATE FAIL ($*): no vector VFMA in image -- MVE-F backend not compiled in"; exit 1; }
+	@echo "[qemu mps3-an547] $*"
+	@timeout 1200 $(QEMU_ARM) $(QEMU_M55_FLAGS) -kernel ./output/helium_$*.elf || { echo "HELIUM GATE FAIL ($*)"; exit 1; }
 
 # -----------------------------------------------------------------------------
 # Heap-free guarantee (build-only). HARD gate.
