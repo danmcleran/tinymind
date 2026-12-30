@@ -1309,8 +1309,13 @@ tinymind/
 - [QUANTIZATION.md](QUANTIZATION.md) -- Post-training int8 quantization plan and design notes
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) -- Long-form reference: every optional tier, the full test matrix, every example
 - [docs/benchmarks.md](docs/benchmarks.md) -- On-target comparison against TFLM and emlearn (Cortex-M4 and Cortex-M0+)
+- [CONTRIBUTING.md](CONTRIBUTING.md) -- How to report a bug, set up a build and open a pull request
 - [SECURITY.md](SECURITY.md) -- How to report a vulnerability
 - [Project site](https://danmcleran.github.io/tinymind/) -- Documentation, architecture guides, and example gallery
+
+## Contributing
+
+Bug reports, questions and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to set up a build, the rules for code, and what to run before opening a pull request.
 
 ## License
 
