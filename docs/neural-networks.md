@@ -162,6 +162,23 @@ ELU uses the exp lookup table for fixed-point types and `std::exp` for `float`/`
 - **GELU**'s derivative is a function of the pre-activation, not of the output (GELU is not one-to-one below zero). Feed-forward and Elman hidden layers and the feed-forward output layer keep each neuron's pre-activation when their policy is GELU and pass it to the derivative; LSTM layers reject GELU at compile time. Other policies' derivatives are taken at the output, and their layers store nothing extra.
 - **Softmax** is the output of `ClassifierOutputLayerConfiguration` and trains with cross-entropy loss: the output delta is `target - output`. The largest score is subtracted before `exp`, so large scores do not overflow. In fixed point a class more than 6 behind the largest gets probability 0, and the type must be able to sum one value of up to 1 per class: at most 127 classes in Q8.8 and 32,767 in Q16.16. A network with more outputs does not compile. GELU and Softmax use `std::exp` for `float`/`double`.
 
+### Accuracy of the fixed-point softmax
+
+In fixed point, the largest probability can come out too high, and the more classes a network has, the further off it can be. A class 6 or more behind the largest score (in Q8.8, about 5.5) gets probability 0, although its true share can be up to 0.0025 of the largest one (in Q8.8, 0.004). One such class hardly matters, but many of them together do.
+
+| Classes | Largest error, Q16.16 | Largest error, Q8.8 |
+|---|---|---|
+| 2 | 0.003 | 0.010 |
+| 10 | 0.022 | 0.037 |
+| 30 | 0.067 | 0.106 |
+| 100 | 0.197 | 0.287 |
+
+These are the largest errors found by comparing `SoftmaxActivationPolicy` with the exact softmax on 50,000 random rows per format and number of classes, and on rows in which every class but one has the same score. In the worst Q16.16 row with 100 classes, 99 of them are 6 behind the largest, which gets 1.0 where 0.80 is right.
+
+The predicted class does not suffer: no class gets a larger probability than the one with the largest score. The error matters if your code uses the probability itself, for example to reject uncertain predictions. With many classes, choose such a threshold from the probabilities that the fixed-point network gives on calibration data, not from those of the float model. `DenseHead` has the same softmax and the same errors.
+
+For the Rust port of this library, bounds on the error are [proved for any number of classes](https://danmcleran.github.io/tinymind-rattle/what-is-proved#how-close-the-probabilities-are-to-the-true-softmax).
+
 # Additional Network Types
 
 Beyond the feed-forward and recurrent architectures described above, tinymind also provides:
