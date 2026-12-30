@@ -460,7 +460,7 @@ namespace tinymind {
     /*
      * log2(x) in Q16 for x >= 1 (0 for x = 0): the exponent from the leading
      * bit and the mantissa by linear interpolation in a 65-entry table. The
-     * error is below 3 in Q16 (5e-5 in log2).
+     * error is below 4 in Q16 (6.2e-5 in log2).
      */
     inline uint32_t qLog2Q16(const uint64_t x)
     {
