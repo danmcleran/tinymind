@@ -812,35 +812,51 @@ namespace tinymind {
      *                    (0.25, half an LSB, is a reasonable floor)
      *
      * Means are rounded onto the grid (so a mean is off by up to half an LSB);
-     * the bias uses the floored variances.
+     * the bias uses the floored variances. Returns false, with the outputs
+     * undefined, if input_scale is not a positive finite number, if a weight
+     * is negative, infinite or NaN, if a mean is not finite on the grid, if a
+     * floored variance is not a positive finite number, or if
+     * min_variance_lsb2 is a NaN. A weight of 0 gives a component that never
+     * wins.
      */
-    inline void buildQDiagGaussianAnomaly(std::size_t num_components, std::size_t num_features,
+    inline bool buildQDiagGaussianAnomaly(std::size_t num_components, std::size_t num_features,
                                           const double* means, const double* variances, const double* weights,
                                           float input_scale, int32_t input_zero_point, double min_variance_lsb2,
                                           int8_t* means_out, uint32_t* precision_out, int32_t* bias_out)
     {
         const double pi = 3.14159265358979323846;
         const double scale = static_cast<double>(input_scale);
+        if (!(scale > 0.0) || !std::isfinite(scale) || std::isnan(min_variance_lsb2))
+        {
+            return false;
+        }
         for (std::size_t k = 0; k < num_components; ++k)
         {
+            if (!(weights[k] >= 0.0) || !std::isfinite(weights[k]))
+            {
+                return false;
+            }
             double b = -std::log(weights[k]);
             for (std::size_t f = 0; f < num_features; ++f)
             {
                 const std::size_t i = k * num_features + f;
-                means_out[i] = static_cast<int8_t>(detail::roundToRange(std::round(means[i] / scale) + input_zero_point, -128, 127));
-
+                const double meanLsb = means[i] / scale;
                 double varianceLsb = variances[i] / (scale * scale);
                 varianceLsb = (varianceLsb < min_variance_lsb2) ? min_variance_lsb2 : varianceLsb;
+                if (!std::isfinite(meanLsb) || !(varianceLsb > 0.0) || !std::isfinite(varianceLsb))
+                {
+                    return false;
+                }
+                means_out[i] = static_cast<int8_t>(detail::roundToRange(std::round(meanLsb) + input_zero_point, -128, 127));
                 double p = std::round(16777216.0 / (2.0 * varianceLsb));
                 p = (p > 4294967295.0) ? 4294967295.0 : ((p < 1.0) ? 1.0 : p);
                 precision_out[i] = static_cast<uint32_t>(p);
 
                 b += 0.5 * std::log(2.0 * pi * varianceLsb * scale * scale);
             }
-            double bq = std::round(b * 256.0);
-            bq = (bq > 2147483647.0) ? 2147483647.0 : ((bq < -2147483648.0) ? -2147483648.0 : bq);
-            bias_out[k] = static_cast<int32_t>(bq);
+            bias_out[k] = detail::roundToInt32(b * 256.0);
         }
+        return true;
     }
 
     /**
@@ -866,8 +882,11 @@ namespace tinymind {
      * Each W_k is scaled by 2^s_k, the largest power of two (up to 2^30)
      * that keeps all of its entries in int16; a mean far off the grid has its
      * offsets clamped to +-2^30. Returns false, with the outputs undefined,
-     * if a regularized covariance is not positive definite or W_k needs
-     * s_k < 4 (a variance below about 2^-22 LSB^2).
+     * if a regularized covariance is not positive definite and finite, if W_k
+     * needs s_k < 4 (a variance below about 2^-22 LSB^2), if input_scale is
+     * not a positive finite number, if a weight is negative, infinite or NaN,
+     * or if a mean is not finite on the grid. A weight of 0 gives a component
+     * that never wins.
      */
     inline bool buildQGaussianAnomaly(std::size_t num_components, std::size_t num_features,
                                       const double* means, const double* covariances, const double* weights,
@@ -881,8 +900,16 @@ namespace tinymind {
         const std::size_t packed = F * (F + 1) / 2;
         double* const L = workspace;          // packed lower triangle, LSB units
         double* const W = workspace + packed; // packed lower triangle, 1/LSB
+        if (!(scale > 0.0) || !std::isfinite(scale))
+        {
+            return false;
+        }
         for (std::size_t k = 0; k < num_components; ++k)
         {
+            if (!(weights[k] >= 0.0) || !std::isfinite(weights[k]))
+            {
+                return false;
+            }
             const double* sigma = covariances + k * F * F;
             // Cholesky, Sigma / scale^2 + reg I = L L^T.
             double logDeterminant = 0.0; // of the covariance in real units
@@ -901,7 +928,7 @@ namespace tinymind {
                     }
                     if (i == j)
                     {
-                        if (!(v > 0.0))
+                        if (!(v > 0.0) || !std::isfinite(v))
                         {
                             return false;
                         }
@@ -954,15 +981,18 @@ namespace tinymind {
                     wOut[i * (i + 1) / 2 + j] = static_cast<int16_t>(q);
                     o += q * (means[k * F + j] / scale + input_zero_point);
                 }
-                const double oq = std::round(o);
-                const double limit = 1073741824.0; // 2^30
-                offset_out[k * F + i] = static_cast<int32_t>((oq > limit) ? limit : ((oq < -limit) ? -limit : oq));
+                // Every mean enters the row of its own feature, whose diagonal
+                // entry may have rounded to 0: 0 times infinity is a NaN.
+                if (!std::isfinite(o))
+                {
+                    return false;
+                }
+                const int32_t limit = static_cast<int32_t>(1) << 30;
+                offset_out[k * F + i] = detail::roundToRange(o, -limit, limit);
             }
             shift_out[k] = static_cast<uint8_t>(2 * s - 7);
             const double b = -std::log(weights[k]) + 0.5 * (static_cast<double>(F) * std::log(2.0 * pi) + logDeterminant);
-            double bq = std::round(b * 256.0);
-            bq = (bq > 2147483647.0) ? 2147483647.0 : ((bq < -2147483648.0) ? -2147483648.0 : bq);
-            bias_out[k] = static_cast<int32_t>(bq);
+            bias_out[k] = detail::roundToInt32(b * 256.0);
         }
         return true;
     }

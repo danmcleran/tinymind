@@ -216,9 +216,10 @@ namespace
             const double weight = 1.0;
             const double lsb2 = static_cast<double>(ae::kModelInputScale) * static_cast<double>(ae::kModelInputScale);
             std::vector<double> workspace(kPixels * (kPixels + 1));
-            tinymind::buildQDiagGaussianAnomaly(1, kPixels, mu.data(), variance.data(), &weight, ae::kModelInputScale,
-                                                ae::kModelInputZeroPoint, 0.25, mean, precision, diagonalBias);
-            return tinymind::buildQGaussianAnomaly(1, kPixels, mu.data(), sigma.data(), &weight, ae::kModelInputScale,
+            return tinymind::buildQDiagGaussianAnomaly(1, kPixels, mu.data(), variance.data(), &weight,
+                                                       ae::kModelInputScale, ae::kModelInputZeroPoint, 0.25, mean,
+                                                       precision, diagonalBias) &&
+                   tinymind::buildQGaussianAnomaly(1, kPixels, mu.data(), sigma.data(), &weight, ae::kModelInputScale,
                                                    ae::kModelInputZeroPoint, regularization / lsb2, workspace.data(),
                                                    whitening, offset, shift, fullBias);
         }

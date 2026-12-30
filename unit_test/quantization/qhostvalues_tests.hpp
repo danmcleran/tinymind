@@ -270,3 +270,119 @@ BOOST_AUTO_TEST_CASE(qhostvalues_anfis_rounds_to_nearest)
     tinymind::buildQAnfisGradeLUT(1.0f, 0, [=](float) { return justUnderHalfAStep; }, grades);
     BOOST_TEST(grades[0] == 0);
 }
+
+BOOST_AUTO_TEST_CASE(qhostvalues_diag_gaussian_refuses_no_number)
+{
+    // A bias made from a NaN came out as INT32_MIN, a component that calls
+    // every sample normal.
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double infinity = std::numeric_limits<double>::infinity();
+    int8_t meansOut[2];
+    uint32_t precision[2];
+    int32_t bias = 0;
+    const auto build = [&](double mean, double variance, double weight, double scale, double floor)
+    {
+        const double means[2] = {0.0, mean};
+        const double variances[2] = {1.0, variance};
+        return tinymind::buildQDiagGaussianAnomaly(1, 2, means, variances, &weight, static_cast<float>(scale), 0, floor,
+                                                   meansOut, precision, &bias);
+    };
+    BOOST_TEST(build(0.0, 1.0, 1.0, 0.1, 0.25));
+    const double bad[3] = {nan, infinity, -infinity};
+    for (std::size_t i = 0; i < 3; ++i)
+    {
+        BOOST_TEST(!build(bad[i], 1.0, 1.0, 0.1, 0.25), "mean " << bad[i]);
+        BOOST_TEST(!build(0.0, 1.0, bad[i], 0.1, 0.25), "weight " << bad[i]);
+        BOOST_TEST(!build(0.0, 1.0, 1.0, bad[i], 0.25), "scale " << bad[i]);
+    }
+    BOOST_TEST(!build(0.0, nan, 1.0, 0.1, 0.25));
+    BOOST_TEST(!build(0.0, infinity, 1.0, 0.1, 0.25));
+    BOOST_TEST(build(0.0, -infinity, 1.0, 0.1, 0.25)); // the floor
+    BOOST_TEST(!build(0.0, 1.0, 1.0, 0.1, nan));
+    BOOST_TEST(!build(0.0, 1.0, 1.0, 0.1, infinity));
+    BOOST_TEST(!build(0.0, 0.0, 1.0, 0.1, 0.0));
+    BOOST_TEST(!build(0.0, 1.0, 1.0, 0.0, 0.25));
+    BOOST_TEST(!build(0.0, 1.0, 1.0, -0.1, 0.25));
+    BOOST_TEST(!build(0.0, 1.0, -1e-300, 0.1, 0.25));
+    // A component of weight 0 never wins.
+    BOOST_TEST(build(0.0, 1.0, 0.0, 0.1, 0.25));
+    BOOST_TEST(bias == INT32_MAX);
+}
+
+BOOST_AUTO_TEST_CASE(qhostvalues_full_gaussian_refuses_no_number)
+{
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double infinity = std::numeric_limits<double>::infinity();
+    double workspace[6];
+    int16_t whitening[3];
+    int32_t offset[2];
+    uint8_t shift = 0;
+    int32_t bias = 0;
+    const auto build = [&](double mean0, double mean1, double variance, double covariance, double weight, double scale,
+                           double regularization)
+    {
+        const double means[2] = {mean0, mean1};
+        const double covariances[4] = {1.0, covariance, covariance, variance};
+        return tinymind::buildQGaussianAnomaly(1, 2, means, covariances, &weight, static_cast<float>(scale), 0,
+                                               regularization, workspace, whitening, offset, &shift, &bias);
+    };
+    BOOST_TEST(build(0.0, 0.0, 1.0, 0.5, 1.0, 0.1, 0.01));
+    const double bad[3] = {nan, infinity, -infinity};
+    for (std::size_t i = 0; i < 3; ++i)
+    {
+        BOOST_TEST(!build(bad[i], 0.0, 1.0, 0.5, 1.0, 0.1, 0.01), "mean 0 " << bad[i]);
+        BOOST_TEST(!build(0.0, bad[i], 1.0, 0.5, 1.0, 0.1, 0.01), "mean 1 " << bad[i]);
+        BOOST_TEST(!build(0.0, 0.0, bad[i], 0.5, 1.0, 0.1, 0.01), "variance " << bad[i]);
+        BOOST_TEST(!build(0.0, 0.0, 1.0, bad[i], 1.0, 0.1, 0.01), "covariance " << bad[i]);
+        BOOST_TEST(!build(0.0, 0.0, 1.0, 0.5, bad[i], 0.1, 0.01), "weight " << bad[i]);
+        BOOST_TEST(!build(0.0, 0.0, 1.0, 0.5, 1.0, bad[i], 0.01), "scale " << bad[i]);
+        BOOST_TEST(!build(0.0, 0.0, 1.0, 0.5, 1.0, 0.1, bad[i]), "regularization " << bad[i]);
+    }
+    BOOST_TEST(!build(0.0, 0.0, 1.0, 0.5, 1.0, 0.0, 0.01));
+    BOOST_TEST(!build(0.0, 0.0, 1.0, 0.5, 1.0, -0.1, 0.01));
+    BOOST_TEST(!build(0.0, 0.0, 1.0, 0.5, -1e-300, 0.1, 0.01));
+    // A finite mean far off the grid is still limited, not refused.
+    BOOST_TEST(build(1e30, -1e30, 1.0, 0.5, 1.0, 0.1, 0.01));
+    BOOST_TEST(offset[0] == (1 << 30));
+    BOOST_TEST(offset[1] == -(1 << 30));
+    // A component of weight 0 never wins.
+    BOOST_TEST(build(0.0, 0.0, 1.0, 0.5, 0.0, 0.1, 0.01));
+    BOOST_TEST(bias == INT32_MAX);
+}
+
+BOOST_AUTO_TEST_CASE(qhostvalues_no_number_gives_zero)
+{
+    // The builders that refuse nothing give 0 for a NaN, or the end of the
+    // range nearest to it, on every machine; converting one is undefined.
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float coefficients[2] = {nan, 1.0f};
+    const float constant = 1.0f;
+    int8_t weights[2] = {5, 5};
+    int32_t bias = 0;
+    tinymind::QAnfisRuleScale scale;
+    tinymind::buildQAnfisConsequents(coefficients, &constant, 1, 2, 0.1f, 0.1f, weights, &bias, &scale);
+    BOOST_TEST(static_cast<int>(weights[0]) == 0);
+    BOOST_TEST(static_cast<int>(weights[1]) == 127);
+
+    int8_t codes[2] = {5, 5};
+    float channelScale = 0.0f;
+    tinymind::quantizeInt4PerChannel(coefficients, 1, 2, codes, &channelScale);
+    BOOST_TEST(static_cast<int>(codes[0]) == 0);
+    BOOST_TEST(static_cast<int>(codes[1]) == 7);
+
+    int8_t lut[tinymind::kQActivationLUTSize];
+    lut[0] = 5;
+    tinymind::buildQGeluLUT(nan, 0, 0.1f, 0, false, lut);
+    BOOST_TEST(static_cast<int>(lut[0]) == 0);
+    lut[0] = 5;
+    tinymind::buildQEluLUT(nan, 0, 0.1f, 0, 1.0f, lut);
+    BOOST_TEST(static_cast<int>(lut[0]) == 0);
+    int16_t lut16[tinymind::kQActivationLUT16Size];
+    lut16[0] = 5;
+    tinymind::buildQTanhLUT16(static_cast<double>(nan), 0, 1.0 / 32768.0, lut16);
+    BOOST_TEST(lut16[0] == 0);
+    int32_t expLut[tinymind::kQSoftmaxExpLUTSize];
+    expLut[0] = 5;
+    tinymind::buildQSoftmaxExpLUT(nan, expLut);
+    BOOST_TEST(expLut[0] == 0);
+}

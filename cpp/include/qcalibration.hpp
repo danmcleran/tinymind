@@ -534,10 +534,7 @@ namespace tinymind {
             const int32_t diff = static_cast<int32_t>(idx) - 255;
             const double exp_v = std::exp(
                 static_cast<double>(diff) * static_cast<double>(input_scale));
-            double q = exp_v * scale;
-            if (q < 0.0) q = 0.0;
-            if (q > 2147483647.0) q = 2147483647.0;
-            lut_out[idx] = static_cast<int32_t>(::llround(q));
+            lut_out[idx] = detail::roundToRange(exp_v * scale, 0, INT32_MAX);
         }
     }
 
@@ -1556,11 +1553,9 @@ namespace tinymind {
 
             for (std::size_t i = 0; i < num_inputs; ++i)
             {
-                float q = coefficients[(r * num_inputs) + i] / weight_scale;
-                q = std::round(q);
-                if (q >  127.0f) { q =  127.0f; }
-                if (q < -127.0f) { q = -127.0f; }
-                weights_out[(r * num_inputs) + i] = static_cast<WeightStorage>(q);
+                const float q = coefficients[(r * num_inputs) + i] / weight_scale;
+                weights_out[(r * num_inputs) + i] =
+                    static_cast<WeightStorage>(detail::roundToRange(static_cast<double>(q), -127, 127));
             }
 
             // The rule's accumulator scale, which its bias must share.

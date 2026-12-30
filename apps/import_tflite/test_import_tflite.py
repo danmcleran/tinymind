@@ -3328,6 +3328,17 @@ class Detection(unittest.TestCase):
         flat[5, 2] = 0.0                              # a zero-height anchor: an empty box, which TFLM rejects
         with self.assertRaisesRegex(ValueError, "anchor 5 can decode to an empty"):
             tt.parse_tflite_model(graft_detection(base, flat, **detection_options(3)))
+        for field in range(4):
+            for value in (np.nan, np.inf, -np.inf):   # a NaN center once passed (issue #466)
+                broken = anchors.copy()
+                broken[7, field] = value
+                with self.assertRaisesRegex(ValueError, "anchor 7 can decode to an empty"):
+                    tt.parse_tflite_model(graft_detection(base, broken, **detection_options(3)))
+        # A negative h_scale puts the narrowest box at encoding 127; a scale
+        # of 0, or one that takes exp past a double, gives no finite box.
+        for scales in ((10.0, 10.0, -0.2, 5.0), (10.0, 10.0, 1e-5, 5.0), (10.0, 10.0, 5.0, 0.0), (0.0, 10.0, 5.0, 5.0)):
+            with self.assertRaisesRegex(ValueError, "anchor 0 can decode to an empty"):
+                tt.parse_tflite_model(graft_detection(base, anchors, **detection_options(3, scales=scales)))
 
 
 TRAIN_CLI_DRIVER = r"""

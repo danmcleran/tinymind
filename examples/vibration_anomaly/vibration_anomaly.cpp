@@ -289,8 +289,12 @@ int main(int argc, char** argv)
                                                                   (sum[m] / learnFrames) * (sum[j] / learnFrames));
                 }
             }
-            tinymind::buildQDiagGaussianAnomaly(1, kBands, means, variances, one, static_cast<float>(scale), 0, 0.25,
-                                                gaussMeans, gaussPrecision, gaussBias);
+            if (!tinymind::buildQDiagGaussianAnomaly(1, kBands, means, variances, one, static_cast<float>(scale), 0, 0.25,
+                                                     gaussMeans, gaussPrecision, gaussBias))
+            {
+                std::fprintf(stderr, "the diagonal Gaussian's fit is not finite\n");
+                return 1;
+            }
             // The features sum to about zero (the frame's mean band is
             // subtracted), so the covariance is nearly singular: the
             // regularization of 0.01 LSB^2 keeps that direction finite.

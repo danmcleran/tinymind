@@ -201,6 +201,65 @@ BOOST_AUTO_TEST_CASE(qdetection_score_threshold_and_validity)
     BOOST_TEST(!tinymind::qDetectionBoxesAlwaysValid(post));
     post.params.iouThreshold = 1.0f;
     BOOST_TEST(tinymind::qDetectionBoxesAlwaysValid(post));
+    post.params.iouThreshold = std::numeric_limits<float>::quiet_NaN();
+    BOOST_TEST(!tinymind::qDetectionBoxesAlwaysValid(post));
+}
+
+BOOST_AUTO_TEST_CASE(qdetection_validity_of_no_number)
+{
+    // Every field of an anchor, in either anchor: a NaN center once passed,
+    // since no comparison with it is true (found by the proof of the Rust
+    // port, issue #466).
+    typedef tinymind::QDetectionPostProcess<2, 2, 1, 2, false> Post;
+    static double table[256];
+    static double centers[256];
+    tinymind::buildQDetectionHalfSizeTable(0.05f, 0, 5.0f, table);
+    tinymind::buildQDetectionCenterTable(0.05f, 0, 10.0f, centers);
+    const float good[8] = {0.5f, 0.5f, 0.2f, 0.2f, 0.3f, 0.3f, 0.1f, 0.1f};
+    const float infinity = std::numeric_limits<float>::infinity();
+    const float bad[4] = {std::numeric_limits<float>::quiet_NaN(), infinity, -infinity, std::numeric_limits<float>::max()};
+    float anchors[8];
+    std::copy(good, good + 8, anchors);
+    Post post;
+    post.params = tinymind::QDetectionParams{centers, centers, table, table, anchors, 1.0f / 256.0f, -128, 0, 0.5f};
+    BOOST_TEST(tinymind::qDetectionBoxesAlwaysValid(post));
+    for (std::size_t field = 0; field < 8; ++field)
+    {
+        for (std::size_t b = 0; b < 4; ++b)
+        {
+            anchors[field] = bad[b];
+            BOOST_TEST(!tinymind::qDetectionBoxesAlwaysValid(post), "field " << field << " value " << bad[b]);
+        }
+        anchors[field] = good[field];
+    }
+
+    // A box scale and a center scale of 0 make every center a NaN.
+    static double noCenters[256];
+    tinymind::buildQDetectionCenterTable(0.0f, 0, 0.0f, noCenters);
+    post.params.xCenterTable = noCenters;
+    BOOST_TEST(!tinymind::qDetectionBoxesAlwaysValid(post));
+    post.params.xCenterTable = centers;
+    BOOST_TEST(tinymind::qDetectionBoxesAlwaysValid(post));
+}
+
+BOOST_AUTO_TEST_CASE(qdetection_validity_with_a_negative_scale)
+{
+    // A negative size scale turns the table around, so the narrowest box is
+    // at encoding 127, not at -128.
+    typedef tinymind::QDetectionPostProcess<1, 2, 1, 2, false> Post;
+    static double table[256];
+    static double centers[256];
+    tinymind::buildQDetectionCenterTable(0.05f, 0, -10.0f, centers);
+    const float anchors[4] = {0.5f, 0.5f, 0.2f, 0.2f};
+    Post post;
+    post.params = tinymind::QDetectionParams{centers, centers, table, table, anchors, 1.0f / 256.0f, -128, 0, 0.5f};
+    tinymind::buildQDetectionHalfSizeTable(0.05f, 0, -5.0f, table);
+    BOOST_TEST(table[0] > table[255]);
+    BOOST_TEST(tinymind::qDetectionBoxesAlwaysValid(post));
+    // exp(-0.05 * 127 / 0.25) = 9e-12: the box is empty after rounding.
+    tinymind::buildQDetectionHalfSizeTable(0.05f, 0, -0.25f, table);
+    BOOST_TEST(static_cast<float>(0.5 - table[255] * 0.2) == static_cast<float>(0.5 + table[255] * 0.2));
+    BOOST_TEST(!tinymind::qDetectionBoxesAlwaysValid(post));
 }
 
 #undef QDETECTION_GOLDEN
