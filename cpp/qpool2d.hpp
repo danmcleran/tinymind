@@ -48,9 +48,9 @@
  * pools have it: a padded tap is no tap. The max is over the window's
  * input taps, and the average divides their sum by their count, rounding
  * half away from zero (TFLite Micro's AVERAGE_POOL_2D, and ONNX's
- * count_include_pad = 0). Each padding must be below the pool's extent, so
- * every window holds an input tap. An unpadded layer runs the loop it ran
- * before padding existed.
+ * count_include_pad = 0). Each padding must be below the pool's extent and
+ * the input must have rows and columns, so every window holds an input tap.
+ * An unpadded layer runs the loop it ran before padding existed.
  */
 
 namespace tinymind {
@@ -175,6 +175,7 @@ namespace tinymind {
         static constexpr std::size_t InputSize    = H_ * W_ * Channels_;
         static constexpr bool Padded = (PadTop_ | PadBottom_ | PadLeft_ | PadRight_) != 0;
 
+        static_assert(H_ > 0 && W_ > 0, "QMaxPool2D: the input must have rows and columns.");
         static_assert(H_ + PadTop_ + PadBottom_ >= PoolH_, "Padded input height must be >= pool height.");
         static_assert(W_ + PadLeft_ + PadRight_ >= PoolW_, "Padded input width must be >= pool width.");
         static_assert(StrideH_ > 0 && StrideW_ > 0, "Strides must be > 0.");
@@ -299,6 +300,7 @@ namespace tinymind {
         static constexpr std::size_t WindowArea   = PoolH_ * PoolW_;
         static constexpr bool Padded = (PadTop_ | PadBottom_ | PadLeft_ | PadRight_) != 0;
 
+        static_assert(H_ > 0 && W_ > 0, "QAvgPool2D: the input must have rows and columns.");
         static_assert(H_ + PadTop_ + PadBottom_ >= PoolH_, "Padded input height must be >= pool height.");
         static_assert(W_ + PadLeft_ + PadRight_ >= PoolW_, "Padded input width must be >= pool width.");
         static_assert(StrideH_ > 0 && StrideW_ > 0, "Strides must be > 0.");
