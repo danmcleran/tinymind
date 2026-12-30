@@ -561,11 +561,12 @@ namespace tinymind {
      * Host-only: true when no int8 box encoding decodes to an empty or
      * non-finite box for any anchor, so that TFLite Micro's ValidateBoxes
      * never fails the operator and forward() need not check. Decoding is
-     * increasing in each encoding, so the narrowest half size (encoding
-     * -128) is checked against the float spacing at the largest center
-     * magnitude (encoding -128 or 127): a half size at least that spacing
-     * keeps min below center below max after rounding. A false result may
-     * be conservative.
+     * monotonic in each encoding (decreasing where a scale is negative), so
+     * the extremes are at encodings -128 and 127. The narrowest half size is
+     * checked against the float spacing at the largest center magnitude: a
+     * half size at least that spacing keeps min below center below max after
+     * rounding. An anchor or a table that holds a NaN or an infinity there
+     * gives false. A false result may be conservative.
      */
     template<typename PostProcess>
     bool qDetectionBoxesAlwaysValid(const PostProcess& post)
@@ -584,18 +585,29 @@ namespace tinymind {
                 const double* centers = (axis == 0) ? p.yCenterTable : p.xCenterTable;
                 const float size = a[2 + axis];
                 const float center = a[axis];
-                const float narrowest = static_cast<float>(table[0] * static_cast<double>(size));
-                const float widest = static_cast<float>(table[255] * static_cast<double>(size));
+                const float first = static_cast<float>(table[0] * static_cast<double>(size));
+                const float last = static_cast<float>(table[255] * static_cast<double>(size));
+                if (!std::isfinite(first) || !std::isfinite(last))
+                {
+                    return false;
+                }
+                const float narrowest = (first < last) ? first : last;
+                const float widest = (first < last) ? last : first;
                 float largest = 0.0f;
                 for (int32_t k = 0; k <= 255; k += 255)
                 {
                     volatile double offset = centers[k] * static_cast<double>(size);
                     const float c = static_cast<float>(offset + static_cast<double>(center));
+                    // Tested here, since a NaN fails the comparison below
+                    // and would leave largest at 0.
+                    if (!std::isfinite(c))
+                    {
+                        return false;
+                    }
                     largest = (std::fabs(c) > largest) ? std::fabs(c) : largest;
                 }
                 const float spacing = std::nextafter(largest, std::numeric_limits<float>::infinity()) - largest;
-                if (!(narrowest > 0.0f) || !(narrowest >= spacing) || !std::isfinite(widest) ||
-                    !std::isfinite(largest + widest))
+                if (!(narrowest > 0.0f) || !(narrowest >= spacing) || !std::isfinite(largest + widest))
                 {
                     return false;
                 }

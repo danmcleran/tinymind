@@ -296,9 +296,13 @@ int main(int argc, char* argv[])
     std::vector<int8_t> gMeans(t1::kComponents * t1::kFeatures);
     std::vector<uint32_t> gPrecision(t1::kComponents * t1::kFeatures);
     std::vector<int32_t> gBias(t1::kComponents);
-    tinymind::buildQDiagGaussianAnomaly(t1::kComponents, t1::kFeatures, means.data(), variances.data(),
-                                        mixWeights.data(), 1.0f, 0, 0.25, gMeans.data(), gPrecision.data(),
-                                        gBias.data());
+    if (!tinymind::buildQDiagGaussianAnomaly(t1::kComponents, t1::kFeatures, means.data(), variances.data(),
+                                             mixWeights.data(), 1.0f, 0, 0.25, gMeans.data(), gPrecision.data(),
+                                             gBias.data()))
+    {
+        std::fprintf(stderr, "diagonal Gaussian: the fit is not finite\n");
+        return 1;
+    }
     const t1::Gaussian gauss = {gMeans.data(), gPrecision.data(), gBias.data()};
 
     // A full-covariance Gaussian fitted to the trainer's learning samples.

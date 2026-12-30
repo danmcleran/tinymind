@@ -554,7 +554,7 @@ namespace tinymind {
      * Symmetric per-channel int4 quantization of a [channels][per_channel]
      * float matrix: scale_c = max_i |w[c][i]| / 7 and q = round(w / scale_c)
      * in -7..7 (the symmetric range; -8 is not used). A channel of zeros gets
-     * scale 1 and all-zero codes. Writes channels * per_channel int8 codes
+     * scale 1 and all-zero codes; a weight that is a NaN gets code 0. Writes channels * per_channel int8 codes
      * (pack them with packInt4) and channels scales.
      */
     inline void quantizeInt4PerChannel(const float* weights, std::size_t channels, std::size_t per_channel,
@@ -573,9 +573,8 @@ namespace tinymind {
             scales[c] = scale;
             for (std::size_t i = 0; i < per_channel; ++i)
             {
-                long q = std::lround(static_cast<double>(w[i]) / static_cast<double>(scale));
-                q = (q < -7) ? -7 : ((q > 7) ? 7 : q);
-                codes[c * per_channel + i] = static_cast<int8_t>(q);
+                codes[c * per_channel + i] = static_cast<int8_t>(
+                    detail::roundToRange(static_cast<double>(w[i]) / static_cast<double>(scale), -7, 7));
             }
         }
     }

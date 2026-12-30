@@ -523,17 +523,9 @@ namespace tinymind {
                               static_cast<float>(x_i8 - input_zero_point);
             const float y_f = approximate ? detail::geluTanhTransform(x_f)
                                           : detail::geluErfTransform(x_f);
-            float q = std::round(y_f * inverse_scale) +
-                      static_cast<float>(output_zero_point);
-            if (q < -128.0f)
-            {
-                q = -128.0f;
-            }
-            else if (q > 127.0f)
-            {
-                q = 127.0f;
-            }
-            lut_out[idx] = static_cast<int8_t>(q);
+            const float q = std::round(y_f * inverse_scale) +
+                            static_cast<float>(output_zero_point);
+            lut_out[idx] = qSaturateRoundToInt8(q);
         }
     }
 
@@ -565,17 +557,9 @@ namespace tinymind {
             {
                 y_f = alpha * static_cast<float>(std::expm1(static_cast<double>(x_f)));
             }
-            float q = std::round(y_f / output_scale) +
-                      static_cast<float>(output_zero_point);
-            if (q < -128.0f)
-            {
-                q = -128.0f;
-            }
-            else if (q > 127.0f)
-            {
-                q = 127.0f;
-            }
-            lut_out[idx] = static_cast<int8_t>(q);
+            const float q = std::round(y_f / output_scale) +
+                            static_cast<float>(output_zero_point);
+            lut_out[idx] = qSaturateRoundToInt8(q);
         }
     }
 
@@ -612,7 +596,7 @@ namespace tinymind {
                 const double mid = std::round(transform((x + x_next) / 2) * inv);
                 v = sample - std::round((mid_interp - mid) / 2);
             }
-            lut_out[i] = static_cast<int16_t>((v < -32768.0) ? -32768.0 : ((v > 32767.0) ? 32767.0 : v));
+            lut_out[i] = static_cast<int16_t>(detail::roundToRange(v, -32768, 32767));
         }
     }
 

@@ -937,22 +937,35 @@ def _minmax_typedef(layer, nm: str, n) -> str:
             f"{'true' if layer.op_type == 'Maximum' else 'false'}> {nm}_type;")
 
 
+def _dequantized_quotients(box_scale: float, box_zp: int, divisor: float) -> list:
+    """dequantized(k - 128) / divisor for the 256 encodings, dequantized in
+    float and divided in double, with C++'s infinity or NaN for a divisor of 0."""
+    import numpy as np
+    f = np.float32
+    with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
+        return [float(np.float64(f(f(box_scale) * f(k - 128 - box_zp))) / np.float64(f(divisor))) for k in range(256)]
+
+
+def _exp(x: float) -> float:
+    """math.exp, with C++'s infinity where Python raises an OverflowError."""
+    try:
+        return math.exp(x)
+    except OverflowError:
+        return math.inf
+
+
 def detection_half_size_table(box_scale: float, box_zp: int, size_scale: float) -> list:
     """Mirror qdetection.hpp::buildQDetectionHalfSizeTable: entry k is
     0.5 * exp(dequantized(k - 128) / size_scale), the int8 value dequantized
     in float, the quotient and exp in double (as TFLite Micro decodes)."""
-    import numpy as np
-    f = np.float32
-    return [0.5 * math.exp(float(f(f(box_scale) * f(k - 128 - box_zp))) / float(f(size_scale))) for k in range(256)]
+    return [0.5 * _exp(x) for x in _dequantized_quotients(box_scale, box_zp, size_scale)]
 
 
 def detection_center_table(box_scale: float, box_zp: int, center_scale: float) -> list:
     """Mirror qdetection.hpp::buildQDetectionCenterTable: entry k is
     dequantized(k - 128) / center_scale, the int8 value dequantized in float
     and the quotient taken in double (as TFLite Micro decodes)."""
-    import numpy as np
-    f = np.float32
-    return [float(f(f(box_scale) * f(k - 128 - box_zp))) / float(f(center_scale)) for k in range(256)]
+    return _dequantized_quotients(box_scale, box_zp, center_scale)
 
 
 def detection_score_threshold(score_scale: float, score_zp: int, threshold: float) -> int:
@@ -981,16 +994,15 @@ def detection_invalid_anchor(layer) -> Optional[int]:
     for i, a in enumerate(anchors):
         for axis in range(2):
             size, center = float(a[2 + axis]), float(a[axis])
-            narrowest = f(tables[axis][0] * size)
-            widest = f(tables[axis][255] * size)
-            largest = f(0.0)
-            for k in (0, 255):
-                c = f(centers[axis][k] * size + center)
-                largest = max(largest, abs(c))
             with np.errstate(over="ignore", invalid="ignore"):
-                spacing = np.spacing(largest)
-                ok = (narrowest > 0 and narrowest >= spacing and np.isfinite(widest)
-                      and np.isfinite(f(largest + widest)))
+                # Monotonic in the encoding, decreasing for a negative scale.
+                halves = [f(tables[axis][k] * size) for k in (0, 255)]
+                reach = [abs(f(centers[axis][k] * size + center)) for k in (0, 255)]
+                # Tested first: max() and min() can pass over a NaN.
+                ok = bool(np.all(np.isfinite(halves + reach)))
+                if ok:
+                    narrowest, widest, largest = min(halves), max(halves), max(reach)
+                    ok = narrowest > 0 and narrowest >= np.spacing(largest) and np.isfinite(f(largest + widest))
             if not ok:
                 return i
     return None
