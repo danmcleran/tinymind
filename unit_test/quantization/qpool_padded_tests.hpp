@@ -123,4 +123,6 @@ BOOST_AUTO_TEST_CASE(qpool_padded_matches_tflite_reference)
     qpool_padded_test::check<6, 6, 2, 2, 2, 2, 2, 0, 0, 0, 0>(rng);
     // One output row and column, every tap but one padding.
     qpool_padded_test::check<1, 1, 5, 2, 2, 1, 1, 1, 0, 1, 0>(rng);
+    // The smallest input, one pixel, padded on every side.
+    qpool_padded_test::check<1, 1, 3, 2, 2, 1, 1, 1, 1, 1, 1>(rng);
 }
