@@ -441,6 +441,14 @@ BOOST_AUTO_TEST_CASE(quncertainty_log2_and_sigmoid_are_within_their_error_bounds
         }
         worst = std::max(worst, std::fabs(::tinymind::qLog2Q16(x) / 65536.0 - std::log2(static_cast<double>(x))));
     }
+    // The largest errors there are, 3.49 in Q16 below 4000000 and 3.51 of all x.
+    const uint64_t farthest[] = { 1089415u, 9581381818951663615u };
+    for (const uint64_t x : farthest)
+    {
+        const double error = std::fabs(::tinymind::qLog2Q16(x) - 65536.0 * std::log2(static_cast<double>(x)));
+        BOOST_TEST(error > 3.48);
+        worst = std::max(worst, error / 65536.0);
+    }
     BOOST_TEST(worst < 6e-5);
 
     BOOST_TEST(::tinymind::qSigmoidQ16(0) == 32768u);
