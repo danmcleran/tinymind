@@ -2537,6 +2537,42 @@ BOOST_AUTO_TEST_CASE(calibration_ranges_keep_a_nan)
     BOOST_TEST(infinite.computeThreshold() == inf);
 }
 
+BOOST_AUTO_TEST_CASE(calibration_refuses_a_reversed_range)
+{
+    using tinymind::isUsableScale;
+    const float bad[][2] = {{5.0f, -5.0f}, {5.0f, 3.0f}, {-1.0f, -5.0f}};
+    for (const float (&b)[2] : bad)
+    {
+        BOOST_TEST(!isUsableScale(computeAffineParamsAsymmetric(b[0], b[1], -128, 127).scale));
+        BOOST_TEST(isUsableScale(computeAffineParamsAsymmetric(b[1], b[0], -128, 127).scale));
+        // Only the magnitudes count here.
+        BOOST_TEST(computeAffineParamsSymmetric(b[0], b[1], 127).scale == computeAffineParamsSymmetric(b[1], b[0], 127).scale);
+    }
+    // One value is a range.
+    BOOST_TEST(computeAffineParamsAsymmetric(2.55f, 2.55f, 0, 255).scale == 2.55f / 255.0f);
+    // An end of 0 is no claim about the other: a ReLU of negative values is 0.
+    const AffineParams relu = computeAffineParamsAsymmetric(0.0f, -3.0f, -128, 127);
+    BOOST_TEST(relu.scale == 1.0f);
+    BOOST_TEST(relu.zero_point == -128);
+    BOOST_TEST(computeAffineParamsAsymmetric(3.0f, 0.0f, -128, 127).scale == 1.0f);
+
+    // The integer range: reversed, a single value, and all of int32.
+    BOOST_TEST(!isUsableScale(computeAffineParamsAsymmetric(-1.0f, 1.0f, 127, -128).scale));
+    BOOST_TEST(!isUsableScale(computeAffineParamsAsymmetric(0.0f, 0.0f, 1, 0).scale));
+    BOOST_TEST(computeAffineParamsAsymmetric(-1.0f, 1.0f, 0, 0).scale == 1.0f);
+    const AffineParams wide = computeAffineParamsAsymmetric(-1.0f, 1.0f, INT32_MIN, INT32_MAX);
+    BOOST_TEST(wide.scale == 2.0f / 4294967296.0f);
+    BOOST_TEST(wide.zero_point == 0);
+
+    BOOST_TEST(!isUsableScale(computeAffineParamsSymmetric(-1.0f, 1.0f, -1).scale));
+    BOOST_TEST(computeAffineParamsSymmetric(-1.0f, 1.0f, 0).scale == 1.0f);
+    const float weights[2] = {1.0f, 0.0f};
+    float scales[2] = {1.0f, 1.0f};
+    computePerChannelSymmetricScales(weights, 2, 1, -1, scales);
+    BOOST_TEST(!isUsableScale(scales[0]));
+    BOOST_TEST(!isUsableScale(scales[1]));
+}
+
 // The smallest range whose scale is not 0, and the one below it.
 BOOST_AUTO_TEST_CASE(calibration_scale_of_a_tiny_range)
 {

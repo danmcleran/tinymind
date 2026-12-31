@@ -298,21 +298,30 @@ BOOST_AUTO_TEST_CASE(qmel_window_filterbank_and_dct_builders)
     BOOST_TEST(offset == used);
     BOOST_TEST(tinymind::buildQMelFilterbank(n, 16000.0, bands, 20.0, 8000.0, start, length, weights, 10) == 0u);
 
-    // Nothing is written as a weight for a rate or a frequency that is not finite.
+    // Rates and frequencies that describe no filters: not finite, a rate not
+    // above 0, a frequency below 0, or a range that is empty or reversed.
     const double inf = std::numeric_limits<double>::infinity();
-    const double notFinite[] = {inf, -inf, std::numeric_limits<double>::quiet_NaN()};
-    for (const double x : notFinite)
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double tiny = std::numeric_limits<double>::denorm_min();
+    const double bad[][3] = {
+        {inf, 20.0, 8000.0}, {-inf, 20.0, 8000.0}, {nan, 20.0, 8000.0}, {0.0, 20.0, 8000.0}, {-16000.0, 20.0, 8000.0},
+        {16000.0, inf, 8000.0}, {16000.0, -inf, 8000.0}, {16000.0, nan, 8000.0}, {16000.0, -tiny, 8000.0},
+        {16000.0, -20.0, 8000.0}, {16000.0, 20.0, inf}, {16000.0, 20.0, -inf}, {16000.0, 20.0, nan},
+        {16000.0, 20.0, 20.0}, {16000.0, 8000.0, 20.0}, {16000.0, 0.0, 0.0}, {-16000.0, -20.0, -8000.0}};
+    for (const double (&b)[3] : bad)
     {
-        for (int which = 0; which < 3; ++which)
+        std::fill(length, length + bands, static_cast<uint16_t>(7));
+        BOOST_TEST(tinymind::buildQMelFilterbank(n, b[0], bands, b[1], b[2], start, length, weights, 2 * bins) == 0u,
+                   b[0] << ", " << b[1] << ", " << b[2]);
+        BOOST_TEST(std::count(length, length + bands, static_cast<uint16_t>(0)) == static_cast<long>(bands));
+        std::size_t nonZero = 0;
+        for (std::size_t k = 0; k < bins; ++k)
         {
-            const double rate = (which == 0) ? x : 16000.0;
-            const double low = (which == 1) ? x : 20.0;
-            const double high = (which == 2) ? x : 8000.0;
-            std::fill(length, length + bands, static_cast<uint16_t>(7));
-            BOOST_TEST(tinymind::buildQMelFilterbank(n, rate, bands, low, high, start, length, weights, 2 * (n / 2 + 1)) == 0u);
-            BOOST_TEST(std::count(length, length + bands, static_cast<uint16_t>(0)) == static_cast<long>(bands));
+            nonZero += (tinymind::qmelFilterWeight(n, b[0], 1, b[1], b[2], 0, k) == 0.0) ? 0u : 1u;
         }
+        BOOST_TEST(nonZero == 0u);
     }
+    BOOST_TEST(tinymind::buildQMelFilterbank(n, 16000.0, bands, 0.0, 8000.0, start, length, weights, 2 * bins) > 0u);
 
     // Too many bands for a short FFT: the lowest bands fall between bins.
     uint16_t s2[40];

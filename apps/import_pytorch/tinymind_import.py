@@ -75,7 +75,10 @@ def lround(x: float) -> int:
 
 def affine_asymmetric(fmin: float, fmax: float,
                       qmin: int = -128, qmax: int = 127) -> tuple[float, int]:
-    """Mirror cpp/include/qcalibration.hpp::computeAffineParamsAsymmetric."""
+    """Mirror cpp/include/qcalibration.hpp::computeAffineParamsAsymmetric.
+    Raises ValueError for a reversed range, where the C++ gives a NaN."""
+    if (fmin > fmax and fmin != 0.0 and fmax != 0.0) or qmin > qmax:
+        raise ValueError(f"the range [{fmin}, {fmax}] on [{qmin}, {qmax}] is reversed")
     if fmin > 0.0:
         fmin = 0.0
     if fmax < 0.0:
