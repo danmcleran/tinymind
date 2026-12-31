@@ -23,6 +23,7 @@
 #pragma once
 
 #include "include/tinymind_platform.hpp"
+#include "qaffine.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -97,6 +98,20 @@ namespace tinymind {
             taps.low = (low > inputSize - 1) ? inputSize - 1 : low;
             taps.high = high;
             return taps;
+        }
+
+        // A bilinear sum in Q20 to the nearest integer. TFLite Micro's
+        // double-rounding build takes ties away from zero, and its
+        // single-rounding build takes them up.
+        template<typename Rounding>
+        inline int32_t roundBilinearSum(const int32_t sum)
+        {
+            const int32_t half = static_cast<int32_t>(1) << 19;
+            if (Rounding::once)
+            {
+                return (sum + half) >> 20;
+            }
+            return (sum + ((sum > 0) ? half : -half)) / (1 << 20);
         }
 
     } // namespace detail
@@ -218,8 +233,7 @@ namespace tinymind {
                                           + static_cast<int32_t>(p10[c]) * w10
                                           + static_cast<int32_t>(p01[c]) * w01
                                           + static_cast<int32_t>(p11[c]) * w11;
-                        const int32_t round = (sum > 0) ? (1 << 19) : -(1 << 19);
-                        out[c] = static_cast<Storage_>((sum + round) / (1 << 20));
+                        out[c] = static_cast<Storage_>(detail::roundBilinearSum<DefaultRounding>(sum));
                     }
                     out += C_;
                 }

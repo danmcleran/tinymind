@@ -85,6 +85,39 @@ namespace tinymind {
         return overflow ? static_cast<int32_t>(0x7FFFFFFF) : high;
     }
 
+    /**
+     * How a rescale by a (multiplier, shift) pair rounds when it shifts right.
+     *
+     * DoubleRounding  gemmlowp's two steps, rounding after the multiply and
+     *                 again after the shift. TensorFlow Lite Micro did this
+     *                 until December 2026, and still does when it is built
+     *                 with TFLITE_SINGLE_ROUNDING=0.
+     * SingleRounding  floor(x * multiplier / 2^(31 + shift) + 1/2), TensorFlow
+     *                 Lite Micro's default since then.
+     *
+     * The two differ by at most 1. Without a right shift they are the same,
+     * and the 64-bit rescale of the 16x8 layers has one rounding in both.
+     *
+     * DefaultRounding is what every layer uses: DoubleRounding, unless the
+     * build sets TINYMIND_SINGLE_ROUNDING to 1. Every source file of a program
+     * has to be built with the same setting.
+     */
+    struct DoubleRounding
+    {
+        static constexpr bool once = false;
+    };
+
+    struct SingleRounding
+    {
+        static constexpr bool once = true;
+    };
+
+#if TINYMIND_SINGLE_ROUNDING
+    typedef SingleRounding DefaultRounding;
+#else
+    typedef DoubleRounding DefaultRounding;
+#endif
+
     namespace detail
     {
         // roundingDivideByPOT() for an exponent of at most 31.
@@ -117,6 +150,20 @@ namespace tinymind {
             const uint32_t nudgeHigh = (static_cast<uint32_t>(1) << (exponent - 2)) - negative;
             const uint32_t nudgeLow = (negative << 31) | static_cast<uint32_t>(0x40000000u);
             const uint64_t nudge = (static_cast<uint64_t>(nudgeHigh) << 32) | nudgeLow;
+            const uint64_t v = nudge + static_cast<uint64_t>(
+                static_cast<int64_t>(x) * static_cast<int64_t>(multiplier));
+            return static_cast<int32_t>(static_cast<uint32_t>(v >> 32)) >> (exponent - 1);
+        }
+
+        // floor((x * multiplier + 2^(30 + exponent)) / 2^(31 + exponent)) for
+        // 1 <= exponent <= 31 and a multiplier of either sign: SingleRounding.
+        // The product is at most 2^62 and the rounding term at most 2^61, so
+        // the sum fits int64. The term is assembled from 32-bit halves, because
+        // a variable 64-bit shift is a library call on Cortex-M0+.
+        inline int32_t multiplyRoundOnceInRange(int32_t x, int32_t multiplier, int32_t exponent)
+        {
+            const uint32_t half = static_cast<uint32_t>(1) << (exponent - 1);
+            const uint64_t nudge = (static_cast<uint64_t>(half >> 1) << 32) | (half << 31);
             const uint64_t v = nudge + static_cast<uint64_t>(
                 static_cast<int64_t>(x) * static_cast<int64_t>(multiplier));
             return static_cast<int32_t>(static_cast<uint32_t>(v >> 32)) >> (exponent - 1);
@@ -173,6 +220,7 @@ namespace tinymind {
     namespace detail
     {
         // multiplyByQuantizedMultiplier() for a shift in [-32, 31].
+        // DoubleRounding for a right shift; without one, both kinds.
         inline int32_t multiplyInRange(int32_t x, int32_t multiplier, int32_t shift)
         {
             const int32_t left_shift  = (shift < 0) ? -shift : 0;
@@ -217,6 +265,15 @@ namespace tinymind {
             const int32_t mul = saturatingRoundingDoublingHighMul(shifted, multiplier);
             return roundingDivideByPOTInRange(mul, right_shift);
         }
+
+        // SingleRounding for a shift in [-32, 31]. Without a right shift the
+        // two kinds agree while x * 2^left fits int32: floor((x * m + 2^(30 -
+        // left)) / 2^(31 - left)) is the high multiply of x * 2^left.
+        inline int32_t multiplyOnceInRange(int32_t x, int32_t multiplier, int32_t shift)
+        {
+            return (shift > 0) ? multiplyRoundOnceInRange(x, multiplier, shift)
+                               : multiplyInRange(x, multiplier, shift);
+        }
     }
 
     /**
@@ -233,11 +290,29 @@ namespace tinymind {
      *
      * Any shift is allowed: a ratio below 2^-32 rounds every x to 0, and
      * every left shift from 31 up gives the same result.
+     *
+     * It rounds as DefaultRounding does; multiplyByQuantizedMultiplier<
+     * SingleRounding>() and <DoubleRounding>() name the kind. With a left
+     * shift, a value past int32 stops at its ends, where TFLite Micro leaves
+     * the result undefined. (The default is a function of its own, not a
+     * default template argument: as a template it compiled to different code
+     * in some models.)
      */
     inline int32_t multiplyByQuantizedMultiplier(int32_t x, int32_t multiplier,
                                                  int32_t shift)
     {
-        return (shift > 31) ? 0 : detail::multiplyInRange(x, multiplier, (shift < -31) ? -31 : shift);
+        return (shift > 31) ? 0
+            : (DefaultRounding::once ? detail::multiplyOnceInRange(x, multiplier, (shift < -31) ? -31 : shift)
+                                     : detail::multiplyInRange(x, multiplier, (shift < -31) ? -31 : shift));
+    }
+
+    template<typename Rounding>
+    inline int32_t multiplyByQuantizedMultiplier(int32_t x, int32_t multiplier,
+                                                 int32_t shift)
+    {
+        return (shift > 31) ? 0
+            : (Rounding::once ? detail::multiplyOnceInRange(x, multiplier, (shift < -31) ? -31 : shift)
+                              : detail::multiplyInRange(x, multiplier, (shift < -31) ? -31 : shift));
     }
 
     /**
@@ -279,6 +354,10 @@ namespace tinymind {
      * they can reach. unit_test/formal/requantizer proves apply() free of
      * undefined behaviour and equal to gemmlowp's two-step definition,
      * computed exactly, for every shift in [-31, 31].
+     *
+     * Rounding (DoubleRounding or SingleRounding) is how a right shift rounds.
+     * The proof covers DoubleRounding. The layers hold requantizers of the
+     * default kind.
      */
 /*
  * Dense kernels (QDense, and QPointwiseConv2D / QPointwiseConv2DPerChannel on
@@ -315,11 +394,12 @@ namespace tinymind {
         struct RequantizerInRange;
     }
 
-    template<typename SrcAccum_, typename DstStorage_>
+    template<typename SrcAccum_, typename DstStorage_, typename Rounding_ = DefaultRounding>
     struct Requantizer
     {
         typedef SrcAccum_ SrcAccumType;
         typedef DstStorage_ DstStorageType;
+        typedef Rounding_ RoundingType;
 
         int32_t multiplier;
         int32_t shift;
@@ -342,8 +422,11 @@ namespace tinymind {
             {
                 return applyOneRounding(acc);
             }
-            return addZeroPointAndClamp(
-                limitToRail(multiplyByQuantizedMultiplier(static_cast<int32_t>(acc), multiplier, shift)));
+            // The default kind calls the function that the layers call too, so
+            // that a build for size keeps one copy.
+            return addZeroPointAndClamp(limitToRail((Rounding_::once == DefaultRounding::once)
+                ? multiplyByQuantizedMultiplier(static_cast<int32_t>(acc), multiplier, shift)
+                : multiplyByQuantizedMultiplier<Rounding_>(static_cast<int32_t>(acc), multiplier, shift)));
         }
 
     private:
@@ -354,8 +437,9 @@ namespace tinymind {
         // TINYMIND_SPLIT_REQUANTIZER_FORMS for the kernels that use it.
         DstStorageType applyOneRounding(SrcAccumType acc) const
         {
-            return addZeroPointAndClamp(
-                detail::roundingHighMulDivideByPOTInRange(static_cast<int32_t>(acc), multiplier, shift));
+            return addZeroPointAndClamp(Rounding_::once
+                ? detail::multiplyRoundOnceInRange(static_cast<int32_t>(acc), multiplier, shift)
+                : detail::roundingHighMulDivideByPOTInRange(static_cast<int32_t>(acc), multiplier, shift));
         }
 
         // apply() for a shift in [-32, 31].
@@ -366,9 +450,11 @@ namespace tinymind {
             // optimizer can hoist a single loop-invariant branch.
             if ((multiplier | (shift - 2)) >= 0)
             {
-                // The common case (scale ratio below 0.25): one rounding
-                // that matches the two-step form below bit for bit.
-                scaled = detail::roundingHighMulDivideByPOTInRange(static_cast<int32_t>(acc), multiplier, shift);
+                // The common case (scale ratio below 0.25): one 64-bit
+                // addition and shift that match the form below bit for bit.
+                scaled = Rounding_::once
+                    ? detail::multiplyRoundOnceInRange(static_cast<int32_t>(acc), multiplier, shift)
+                    : detail::roundingHighMulDivideByPOTInRange(static_cast<int32_t>(acc), multiplier, shift);
             }
             else
             {
@@ -376,7 +462,9 @@ namespace tinymind {
                 // overflows (UB) for a large accumulator under a scale ratio
                 // above 1, where the result can only saturate anyway. In
                 // contract the two forms agree bit for bit.
-                scaled = limitToRail(detail::multiplyInRange(static_cast<int32_t>(acc), multiplier, shift));
+                scaled = limitToRail(Rounding_::once
+                    ? detail::multiplyOnceInRange(static_cast<int32_t>(acc), multiplier, shift)
+                    : detail::multiplyInRange(static_cast<int32_t>(acc), multiplier, shift));
             }
 
             return addZeroPointAndClamp(scaled);
@@ -460,11 +548,12 @@ namespace tinymind {
      * the final shift: a variable 64-bit shift is a libgcc call on
      * Cortex-M0+ and a long sequence on Cortex-M4.
      */
-    template<typename DstStorage_>
-    struct Requantizer<int64_t, DstStorage_>
+    template<typename DstStorage_, typename Rounding_>
+    struct Requantizer<int64_t, DstStorage_, Rounding_>
     {
         typedef int64_t SrcAccumType;
         typedef DstStorage_ DstStorageType;
+        typedef Rounding_ RoundingType;
 
         int32_t multiplier;
         int32_t shift;
@@ -559,28 +648,28 @@ namespace tinymind {
         struct RequantizerInRange
         {
             // For a shift in [-32, 31].
-            template<typename SrcAccum_, typename DstStorage_>
-            static DstStorage_ apply(const Requantizer<SrcAccum_, DstStorage_>& rq, SrcAccum_ acc)
+            template<typename SrcAccum_, typename DstStorage_, typename Rounding_>
+            static DstStorage_ apply(const Requantizer<SrcAccum_, DstStorage_, Rounding_>& rq, SrcAccum_ acc)
             {
                 return rq.applyInRange(acc);
             }
 
             // For oneRounding() true.
-            template<typename SrcAccum_, typename DstStorage_>
-            static DstStorage_ applyOneRounding(const Requantizer<SrcAccum_, DstStorage_>& rq, SrcAccum_ acc)
+            template<typename SrcAccum_, typename DstStorage_, typename Rounding_>
+            static DstStorage_ applyOneRounding(const Requantizer<SrcAccum_, DstStorage_, Rounding_>& rq, SrcAccum_ acc)
             {
                 return rq.applyOneRounding(acc);
             }
 
             // The 64-bit form limits its shift itself, and has one path.
-            template<typename DstStorage_>
-            static DstStorage_ apply(const Requantizer<int64_t, DstStorage_>& rq, int64_t acc)
+            template<typename DstStorage_, typename Rounding_>
+            static DstStorage_ apply(const Requantizer<int64_t, DstStorage_, Rounding_>& rq, int64_t acc)
             {
                 return rq.apply(acc);
             }
 
-            template<typename DstStorage_>
-            static DstStorage_ applyOneRounding(const Requantizer<int64_t, DstStorage_>& rq, int64_t acc)
+            template<typename DstStorage_, typename Rounding_>
+            static DstStorage_ applyOneRounding(const Requantizer<int64_t, DstStorage_, Rounding_>& rq, int64_t acc)
             {
                 return rq.apply(acc);
             }
@@ -800,8 +889,12 @@ namespace tinymind {
          * Arm, so the loop holds three requantizer values instead of six.
          * init() refuses a zero point large enough for the folded high
          * word to leave int32 (|zp| * 2^(e-1) > 2^29).
+         *
+         * With SingleRounding the nudge has no low word and no sign term, so
+         * the high word of the product is all that is needed (SMMUL on
+         * Cortex-M4).
          */
-        template<typename DstStorage_>
+        template<typename DstStorage_, typename Rounding_ = DefaultRounding>
         struct FastRequantizer
         {
             typedef DstStorage_ DstStorageType;
@@ -812,7 +905,7 @@ namespace tinymind {
             int32_t highShift;
 
             template<typename SrcAccum_>
-            bool init(const Requantizer<SrcAccum_, DstStorageType>& rq)
+            bool init(const Requantizer<SrcAccum_, DstStorageType, Rounding_>& rq)
             {
                 // The fast form takes an int32 accumulator; a 64-bit one
                 // (Requantizer<int64_t, ...>) rounds differently.
@@ -843,7 +936,7 @@ namespace tinymind {
              * the accumulator, so it ignores everything but rq.
              */
             template<typename Weight_, typename SrcAccum_, typename Input_>
-            bool initWindow(const Requantizer<SrcAccum_, DstStorageType>& rq, SrcAccum_, std::size_t, Input_)
+            bool initWindow(const Requantizer<SrcAccum_, DstStorageType, Rounding_>& rq, SrcAccum_, std::size_t, Input_)
             {
                 return init(rq);
             }
@@ -852,6 +945,10 @@ namespace tinymind {
             // point already in nudgeHigh.
             DstStorageType apply(int32_t acc) const
             {
+                if (Rounding_::once)
+                {
+                    return static_cast<DstStorageType>(Range::saturate(applyOnce(acc)));
+                }
                 const uint32_t negative = static_cast<uint32_t>(acc) >> 31;
                 const uint32_t high = nudgeHigh - negative;
                 const uint32_t low = (negative << 31) | static_cast<uint32_t>(0x40000000u);
@@ -870,6 +967,10 @@ namespace tinymind {
             // -O2 on the Cortex-M4.
             int32_t applyUnsaturated(int32_t acc) const
             {
+                if (Rounding_::once)
+                {
+                    return applyOnce(acc);
+                }
                 const uint32_t negative = static_cast<uint32_t>(acc) >> 31;
                 const uint32_t high = nudgeHigh - negative;
                 const uint32_t low = (negative << 31) | static_cast<uint32_t>(0x40000000u);
@@ -877,6 +978,17 @@ namespace tinymind {
                 const uint64_t v = nudge + static_cast<uint64_t>(
                     static_cast<int64_t>(acc) * static_cast<int64_t>(multiplier));
                 return static_cast<int32_t>(static_cast<uint32_t>(v >> 32)) >> highShift;
+            }
+
+        private:
+            // SingleRounding, before the saturation. Added modulo 2^32: the
+            // sum's true value fits int32, |high| being at most 2^30 and
+            // init() keeping nudgeHigh to 2^29 + 2^29 in magnitude.
+            int32_t applyOnce(int32_t acc) const
+            {
+                const int64_t product = static_cast<int64_t>(acc) * static_cast<int64_t>(multiplier);
+                const uint32_t high = static_cast<uint32_t>(static_cast<uint64_t>(product) >> 32);
+                return static_cast<int32_t>(high + nudgeHigh) >> highShift;
             }
         };
 

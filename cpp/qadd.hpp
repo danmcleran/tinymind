@@ -87,8 +87,14 @@ namespace tinymind {
          * unit_test/formal/requantizer proves apply() equal to it for every
          * input and parameter in this domain (the addin jobs), and
          * unit_test/quantization compares QAdd with it over every input pair.
+         *
+         * SingleRounding has no sign term, and the low word of its nudge is
+         * 2^31 for e == 0 only:
+         *
+         *   e == 0:  floor((x2*m + 2^31) / 2^32)
+         *   e >= 1:  floor((x2*m + 2^32 * 2^(e-1)) / 2^(32+e))
          */
-        template<typename Storage_>
+        template<typename Storage_, typename Rounding_ = DefaultRounding>
         struct FastAddInput
         {
             int32_t zero_point;
@@ -126,6 +132,14 @@ namespace tinymind {
             int32_t apply(int32_t q) const
             {
                 const int32_t x2 = (q - zero_point) * leftScale2;
+                if (Rounding_::once)
+                {
+                    // negativeStep is 0 for e == 0 and 1 otherwise.
+                    const uint64_t half = (static_cast<uint64_t>(nudgeHigh) << 32) | ((negativeStep ^ 1u) << 31);
+                    const uint64_t sum = half + static_cast<uint64_t>(
+                        static_cast<int64_t>(x2) * static_cast<int64_t>(multiplier));
+                    return static_cast<int32_t>(static_cast<uint32_t>(sum >> 32)) >> shift;
+                }
                 const uint32_t negative = (static_cast<uint32_t>(x2) >> 31) & negativeStep;
                 const uint64_t nudge =
                     (static_cast<uint64_t>(nudgeHigh - negative) << 32) |
@@ -153,8 +167,8 @@ namespace tinymind {
          * in unit_test/formal/requantizer covers FastAddInput for int8
          * storage, in FastAddInput's own domain.)
          */
-        template<typename Storage_>
-        struct FastAddInputWide : FastAddInput<Storage_>
+        template<typename Storage_, typename Rounding_ = DefaultRounding>
+        struct FastAddInputWide : FastAddInput<Storage_, Rounding_>
         {
             // Zeroed, so that no field is ever indeterminate. A caller reads
             // them only after init() returned true, which sets every one, but
@@ -252,7 +266,7 @@ namespace tinymind {
          * FastAddInputWide for those parameters. Used by QAdd's wide loop for
          * TFLite's int16 ADD (see qaddHalfAndScaled).
          */
-        template<typename Storage_>
+        template<typename Storage_, typename Rounding_ = DefaultRounding>
         struct FastAddInputZeroPoint0
         {
             // Zeroed, so that no field is ever indeterminate. A caller reads
@@ -281,6 +295,12 @@ namespace tinymind {
             int32_t apply(int32_t q) const
             {
                 const int32_t x2 = static_cast<int32_t>(static_cast<uint32_t>(q) << leftShift2);
+                if (Rounding_::once)
+                {
+                    const uint64_t product = static_cast<uint64_t>(
+                        static_cast<int64_t>(x2) * static_cast<int64_t>(multiplier));
+                    return static_cast<int32_t>(static_cast<uint32_t>(product >> 32) + nudgeHigh) >> shift;
+                }
                 const uint64_t nudge =
                     (static_cast<uint64_t>(nudgeHigh - (static_cast<uint32_t>(x2) >> 31)) << 32) |
                     static_cast<uint32_t>(0x80000000u);

@@ -1020,6 +1020,7 @@ tinymind compiles cleanly on freestanding embedded targets that lack an FPU, a h
 | `TINYMIND_ENABLE_HOSTED_RAND` | `<cstdlib>` `rand()`/`RAND_MAX`; required by `Dropout` (training mode), `ScheduledSampling`, and `Xavier` |
 | `TINYMIND_ENABLE_QUANTIZATION` | Parallel int8 quantization layer family (`cpp/q*.hpp`) plus `Requantizer`. Calibration helpers in `cpp/include/qcalibration.hpp` are additionally gated on `FLOAT && STD` (host-only) |
 | `TINYMIND_ENABLE_FP16` | `fp16_t` (IEEE 754 binary16) and `bf16_t` (bfloat16) storage tier in `cpp/include/tinymind_fp16.hpp`. Conversion helpers additionally require `TINYMIND_ENABLE_FLOAT` |
+| `TINYMIND_SINGLE_ROUNDING` | Rescale int32 values in the int8 path with one rounding, as TensorFlow Lite Micro does by default since December 2026, instead of two. Set it for the whole program |
 | `TINYMIND_ENABLE_INT16_ACCUM` | Wide cell-state for `QLSTMCell` (cell stored as `int16_t` rather than `int8_t`) for long unroll horizons |
 | `TINYMIND_ENABLE_SIMD_NEON` | Arm NEON int8 dot-product specialization |
 | `TINYMIND_ENABLE_SIMD_NEON_DOTPROD` | Arm NEON FEAT_DOTPROD (`SDOT`/`UDOT`); requires `_NEON` |
@@ -1068,6 +1069,7 @@ Every push and pull request runs the [Static & Dynamic Analysis](.github/workflo
 | Second toolchain | Clang build + run of the embedded matrix and the Boost suites | **Blocking** | `make check-clang` |
 | Second toolchain (examples) | Every example built with Clang (discovered from the tree) | **Blocking** | `make check-clang-examples` |
 | Second toolchain (SIMD) | Clang build + run with the AVX2 backend active | **Blocking** | `make check-clang-avx2` |
+| Single rounding | The quantization suite with `TINYMIND_SINGLE_ROUNDING=1`, scalar and AVX2, under ASan and UBSan | Advisory | `make check-single-rounding` |
 | Cross-compiler bit-exactness | int8 exemplars built with Clang must reproduce the committed golden bytes | **Blocking** | `make check-clang-integration` |
 | Semantic code scan | GitHub CodeQL (C/C++) | **Blocking** | — (cloud) |
 | MISRA C:2012 | cppcheck MISRA addon (advisory against C++17 template code) | Advisory | `make misra` |

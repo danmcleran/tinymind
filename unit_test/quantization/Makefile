@@ -20,6 +20,15 @@ quantization_unit_test:
 run:
 	cd ./output && ./quantization_unit_test && cd ../
 
+# The suite with SingleRounding as the default kind (qaffine.hpp), run at once.
+# ARCH adds a backend, for example the AVX2 one (make check-single-rounding at
+# the top level).
+SINGLE_NAME=single
+single:
+	$(MKDIR)
+	$(CC) -g $(WARN) -o $(OUT)_$(SINGLE_NAME) $(SOURCES) $(DEFINES) -DTINYMIND_SINGLE_ROUNDING=1 $(ARCH) $(INCLUDES)
+	cd ./output && ./quantization_unit_test_$(SINGLE_NAME)
+
 coverage:
 	$(MKDIR)
 	$(CC) --coverage -O0 -g $(WARN) -o $(OUT) $(SOURCES) $(DEFINES) $(INCLUDES)

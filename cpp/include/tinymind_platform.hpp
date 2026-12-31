@@ -150,6 +150,16 @@
  *                                default; existing fixed-point and float
  *                                pipelines are unaffected.
  *
+ * TINYMIND_SINGLE_ROUNDING    - How the int8 path rounds when it rescales
+ *                                an int32 value with a right shift. 0 (the
+ *                                default): twice, as TensorFlow Lite Micro
+ *                                did until December 2026. 1: once, as it
+ *                                does by default since then. An output can
+ *                                differ by one step between the two. Set it
+ *                                for the whole program: files built with
+ *                                different settings must not be linked
+ *                                together. See qaffine.hpp.
+ *
  * TINYMIND_ENABLE_FP16        - Half-precision storage tier (fp16 + bf16).
  *                                Provides software IEEE-754 binary16 and
  *                                bfloat16 storage types in
@@ -252,6 +262,13 @@
 
 #ifndef TINYMIND_ENABLE_QUANTIZATION
 #define TINYMIND_ENABLE_QUANTIZATION 0
+#endif
+
+#ifndef TINYMIND_SINGLE_ROUNDING
+#define TINYMIND_SINGLE_ROUNDING 0
+#endif
+#if (TINYMIND_SINGLE_ROUNDING != 0) && (TINYMIND_SINGLE_ROUNDING != 1)
+#error "TINYMIND_SINGLE_ROUNDING must be 0 or 1."
 #endif
 
 #ifndef TINYMIND_ENABLE_FP16
