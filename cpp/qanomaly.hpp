@@ -203,17 +203,16 @@ namespace tinymind {
      *
      * Feature weights: w_f = 256 * mean_g(v_g) / v_f in Q8, clamped to 1..65535,
      * where v_f is feature f's mean squared deviation from its centroid during
-     * learning. setFeatureWeighting(false) before calibrating gives the plain
-     * Euclidean distance instead.
+     * learning, or 1/12 LSB^2 if that is more: rounding to int8 alone has that
+     * variance, so a feature that kept one value is not known to vary less.
+     * setFeatureWeighting(false) before calibrating gives the plain Euclidean
+     * distance instead.
      *
      * Learn and calibrate only on windows of a working sensor (qfeatures.hpp
      * describes a check). A feature that barely moves during learning, as from
      * a stuck sensor, gets a weight of up to 256 (65535 in Q8), and once the
      * sensor works again its normal values score as anomalies. The model stays
-     * that way until reset() and a new learning phase. A healthy feature that
-     * keeps one int8 value throughout learning gets the same weight, so a
-     * change of one step in it can raise an alarm: map it to int8 with a finer
-     * scale, or leave it out.
+     * that way until reset() and a new learning phase.
      *
      * model() then gives the QKMeansAnomaly (it points into this object). A
      * cluster that no calibration sample reached is left out of the score.
@@ -419,9 +418,12 @@ namespace tinymind {
             }
             if (mResidualCount > 0u)
             {
+                // The sums are in Q16, so 1/12 LSB^2 per sample is 65536 / 12.
+                const uint64_t least = static_cast<uint64_t>(mResidualCount) * (65536u / 12u);
                 uint64_t total = 0;
                 for (std::size_t f = 0; f < NumFeatures; ++f)
                 {
+                    mResidualSum[f] = (mResidualSum[f] < least) ? least : mResidualSum[f];
                     total += mResidualSum[f];
                 }
                 // w_f = 256 * (total / F) / sum_f, the residual count
@@ -430,7 +432,9 @@ namespace tinymind {
                 for (std::size_t f = 0; f < NumFeatures; ++f)
                 {
                     // Scale numerator and denominator down together until
-                    // the numerator times 256 fits 64 bits.
+                    // the numerator times 256 fits 64 bits. That is at most 9
+                    // halvings and takes over 2^23 samples, so the denominator,
+                    // at least `least`, stays above 0.
                     uint64_t numerator = meanVariance;
                     uint64_t denominator = mResidualSum[f];
                     while (numerator > (UINT64_MAX >> 9))
@@ -438,9 +442,7 @@ namespace tinymind {
                         numerator >>= 1;
                         denominator >>= 1;
                     }
-                    uint64_t w = (denominator == 0u)
-                        ? 65535u
-                        : (numerator * 256u + denominator / 2u) / denominator;
+                    uint64_t w = (numerator * 256u + denominator / 2u) / denominator;
                     w = (w < 1u) ? 1u : ((w > 65535u) ? 65535u : w);
                     mWeight[f] = static_cast<uint16_t>(w);
                 }
