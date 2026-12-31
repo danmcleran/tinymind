@@ -477,6 +477,7 @@ namespace tinymind {
         typedef typename EnvironmentType::EnvironmentActionType ActionType;
         typedef typename EnvironmentType::EnvironmentValueType ValueType;
 
+        static const size_t NumberOfStates = EnvironmentType::EnvironmentNumberOfStates;
         static const size_t NumberOfActions = EnvironmentType::EnvironmentNumberOfActions;
         static const size_t NumberOfInputLayerNeurons = NeuralNetworkType::NumberOfInputLayerNeurons;
 
@@ -492,11 +493,18 @@ namespace tinymind {
          * for whichever input it last saw, so the state is fed forward first,
          * unless it was the last one fed (ArgMaxPolicy asks once per action).
          * getQValue is const for ArgMaxPolicy, so the network and that record
-         * are mutable: a forward pass changes no weights.
+         * are mutable: a forward pass changes no weights. As in
+         * QValueTablePolicy, a state or action out of range has the value 0,
+         * and setQValue ignores it.
          */
         ValueType getQValue(const StateType state, const ActionType action) const
         {
             ValueType learnedValues[NumberOfActions];
+
+            if (!isInRange(state, action))
+            {
+                return 0;
+            }
 
             if (!this->mFedStateValid || (this->mFedState != state))
             {
@@ -518,6 +526,11 @@ namespace tinymind {
             ValueType learnedValues[NumberOfActions];
             ValueType inputs[NumberOfInputLayerNeurons];
 
+            if (!isInRange(state, action))
+            {
+                return 0;
+            }
+
             EnvironmentType::getInputValues(state, &inputs[0]);
 
             this->mTargetNeuralNet.feedForward(&inputs[0]);
@@ -535,6 +548,11 @@ namespace tinymind {
         {
             ValueType values[NumberOfActions];
             ValueType inputs[NumberOfInputLayerNeurons];
+
+            if (!isInRange(state, action))
+            {
+                return;
+            }
 
             EnvironmentType::getInputValues(state, &inputs[0]);
 
@@ -562,6 +580,11 @@ namespace tinymind {
             }
         }
     private:
+        static bool isInRange(const StateType state, const ActionType action)
+        {
+            return ((state < NumberOfStates) && (action < NumberOfActions));
+        }
+
         void copyNetworkWeights()
         {
             this->mTargetNeuralNet.setWeights(this->mNeuralNet);
@@ -666,8 +689,10 @@ namespace tinymind {
             // Q(s, a) += alpha * (r + gamma * max_a' Q(s', a') - Q(s, a)), for
             // the transition's own state s = experience.state, whatever state
             // the learner was last in (so a replayed or externally generated
-            // experience updates the right entry).
-            if((learningRate > 0) && (experience.state < NumberOfStates))
+            // experience updates the right entry). An experience without a
+            // valid state or action, such as takeAction's InvalidAction in a
+            // state with no valid actions, updates nothing.
+            if((learningRate > 0) && (experience.state < NumberOfStates) && (experience.action < NumberOfActions))
             {
                 oneMinusLearningRate = (tinymind::Constants<ValueType>::one() - learningRate);
                 discountFactor = this->mEnvironment.getDiscountFactor();
@@ -681,7 +706,10 @@ namespace tinymind {
                 this->mQValuePolicy.setQValue(experience.state, experience.action, qValue);
             }
 
-            this->mState = experience.newState;
+            // A new state out of range leaves the learner without a state, as
+            // at the start of an episode.
+            this->startNewEpisode();
+            this->setState(experience.newState);
         }
     private:
         // Private methods
@@ -691,9 +719,15 @@ namespace tinymind {
         // update learn the value of the exploration policy instead of Q*).
         // StateToActionPolicy selects the action, so a DQN picks it with the
         // online network and evaluates it with the target network (Double
-        // DQN). A state with no valid actions is terminal and contributes 0.
+        // DQN). A state with no valid actions is terminal and contributes 0, and
+        // so does one out of range, which the environment is not asked about.
         ValueType calculateFutureQValue(const StateType state)
         {
+            if (!(state < NumberOfStates))
+            {
+                return 0;
+            }
+
             ActionType* pActions = reinterpret_cast<ActionType*>(&this->mActionsBuffer[0]);
             const size_t numberOfValidActions = this->mEnvironment.getValidActionsForState(state, pActions);
             ActionType action;
