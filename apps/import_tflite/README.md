@@ -45,8 +45,9 @@ of constants, those for double rounding, so a model generated with
 
 With the wrong setting some int8 outputs differ: one rescale by at most one step,
 a model's output by more once the difference has passed through later layers. 16x8 models can
-differ too, in `ADD` and in layers with int32 biases; the int64 rescaling of the
-other 16x8 layers is the same in both. The audio front end is not affected. TensorFlow Lite's
+differ too: in `ADD`, in `MEAN` over up to 65,536 positions, in layers with int32
+biases, and in a `SOFTMAX` whose input scale times beta is below about 7.6e-5.
+The int64 rescaling of the other 16x8 layers is the same in both. The audio front end is not affected. TensorFlow Lite's
 own reference kernels still round twice as of TensorFlow 2.22.1.
 
 The tests read the installed `tflite-micro` version and build the generated
