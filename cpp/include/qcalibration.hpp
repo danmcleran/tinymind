@@ -63,10 +63,12 @@ namespace tinymind {
     /**
      * Result of fitting an affine map to an observed float range.
      *
-     * scale is always strictly positive (a degenerate zero range falls back
-     * to scale = 1.0). zero_point is held as int32 to keep arithmetic head
-     * room; callers narrow it to the destination storage type when writing
-     * the per-tensor metadata.
+     * scale is always strictly positive (a degenerate zero range, or one so
+     * narrow that scale would be 0, falls back to scale = 1.0), unless the
+     * range holds a NaN: scale is then a NaN, so
+     * test std::isfinite(scale) before using the parameters. zero_point is
+     * held as int32 to keep arithmetic head room; callers narrow it to the
+     * destination storage type when writing the per-tensor metadata.
      */
     struct AffineParams
     {
@@ -79,7 +81,8 @@ namespace tinymind {
      *
      * Drop calibration samples through observe(); query the accumulated
      * range afterwards. has_data flips on the first sample so callers can
-     * tell an "all zeros" tensor apart from "no samples yet".
+     * tell an "all zeros" tensor apart from "no samples yet". One NaN among
+     * the samples makes both ends of the range NaN until reset().
      */
     struct RangeObserver
     {
@@ -101,7 +104,7 @@ namespace tinymind {
 
         void observe(float x)
         {
-            if (!has_data)
+            if (!has_data || std::isnan(x))
             {
                 min_value = x;
                 max_value = x;
@@ -149,6 +152,12 @@ namespace tinymind {
         }
 
         out.scale = (fmax - fmin) / qrange;
+        if (out.scale == 0.0f)
+        {
+            out.scale = 1.0f;
+            out.zero_point = qmin;
+            return out;
+        }
 
         const double zp = static_cast<double>(qmin) -
                           static_cast<double>(fmin) / static_cast<double>(out.scale);
@@ -171,7 +180,8 @@ namespace tinymind {
 
         const float abs_min = (fmin < 0.0f) ? -fmin : fmin;
         const float abs_max = (fmax < 0.0f) ? -fmax : fmax;
-        const float absmax = (abs_min > abs_max) ? abs_min : abs_max;
+        // abs_max is kept by the comparison if it is a NaN; abs_min needs the test.
+        const float absmax = (abs_min > abs_max || std::isnan(abs_min)) ? abs_min : abs_max;
 
         if (absmax == 0.0f || qmax_signed <= 0)
         {
@@ -180,6 +190,10 @@ namespace tinymind {
         }
 
         out.scale = absmax / static_cast<float>(qmax_signed);
+        if (out.scale == 0.0f)
+        {
+            out.scale = 1.0f;
+        }
         return out;
     }
 
@@ -239,7 +253,8 @@ namespace tinymind {
      * weights is a flat [num_channels * per_channel_count] buffer in
      * channel-major layout. Each channel gets its own absmax/qmax_signed
      * scale; zero_point is implicitly 0. scales_out must hold num_channels
-     * floats.
+     * floats. A channel with a NaN among its weights gets the scale NaN, one
+     * of zeros, or of weights so small that its scale would be 0, scale 1.
      */
     inline void computePerChannelSymmetricScales(const float* weights,
                                                  std::size_t num_channels,
@@ -255,7 +270,8 @@ namespace tinymind {
             {
                 const float v = base[i];
                 const float a = (v < 0.0f) ? -v : v;
-                if (a > absmax) absmax = a;
+                // Once absmax is a NaN, no comparison replaces it.
+                if (a > absmax || std::isnan(a)) absmax = a;
             }
 
             if (absmax == 0.0f || qmax_signed <= 0)
@@ -265,6 +281,10 @@ namespace tinymind {
             else
             {
                 scales_out[c] = absmax / static_cast<float>(qmax_signed);
+                if (scales_out[c] == 0.0f)
+                {
+                    scales_out[c] = 1.0f;
+                }
             }
         }
     }
@@ -954,7 +974,8 @@ namespace tinymind {
      * same as one sort, so the implementation sorts once and indexes.
      *
      * has_data flips on the first sample so callers can tell "all zeros"
-     * apart from "no samples yet", same convention as RangeObserver.
+     * apart from "no samples yet", same convention as RangeObserver. As
+     * there, one NaN among the samples makes every range NaN until reset().
      */
     struct PercentileObserver
     {
@@ -996,7 +1017,8 @@ namespace tinymind {
         /**
          * Compute the [lower, upper] percentile range.
          *
-         * Percentiles are in [0.0, 100.0]. lower and upper may be equal;
+         * Percentiles are limited to [0.0, 100.0]; a NaN counts as 0.0 for
+         * lower_pct and as 100.0 for upper_pct. lower and upper may be equal;
          * the returned range degenerates to a single value (which the
          * downstream AffineParams builder will widen to include zero).
          * Mutates the internal buffer (sorts in place).
@@ -1010,18 +1032,36 @@ namespace tinymind {
                 fmax_out = 0.0f;
                 return;
             }
+            // std::sort is undefined for values that NaNs leave unordered.
+            for (std::size_t i = 0; i < samples.size(); ++i)
+            {
+                if (std::isnan(samples[i]))
+                {
+                    fmin_out = samples[i];
+                    fmax_out = samples[i];
+                    return;
+                }
+            }
             std::sort(samples.begin(), samples.end());
-            const std::size_t n = samples.size();
-            const double lo_d = static_cast<double>(lower_pct) / 100.0;
-            const double hi_d = static_cast<double>(upper_pct) / 100.0;
-            std::size_t lo_idx = static_cast<std::size_t>(
-                lo_d * static_cast<double>(n - 1) + 0.5);
-            std::size_t hi_idx = static_cast<std::size_t>(
-                hi_d * static_cast<double>(n - 1) + 0.5);
-            if (lo_idx >= n) lo_idx = n - 1;
-            if (hi_idx >= n) hi_idx = n - 1;
-            fmin_out = samples[lo_idx];
-            fmax_out = samples[hi_idx];
+            fmin_out = samples[indexAtPercentile(std::isnan(lower_pct) ? 0.0f : lower_pct)];
+            fmax_out = samples[indexAtPercentile(std::isnan(upper_pct) ? 100.0f : upper_pct)];
+        }
+
+    private:
+        std::size_t indexAtPercentile(const float pct) const
+        {
+            const std::size_t last = samples.size() - 1;
+            if (!(pct > 0.0f))
+            {
+                return 0;
+            }
+            if (pct >= 100.0f)
+            {
+                return last;
+            }
+            const std::size_t index = static_cast<std::size_t>(
+                static_cast<double>(pct) / 100.0 * static_cast<double>(last) + 0.5);
+            return (index > last) ? last : index;
         }
     };
 
@@ -1042,6 +1082,10 @@ namespace tinymind {
      * threshold into AffineParams when wiring into a weight tensor; for
      * activations whose zero-point need not be zero, prefer
      * PercentileObserver instead.
+     *
+     * One NaN in either pass makes absmax and the threshold NaN until
+     * reset(). An infinite absmax leaves no bin width to histogram with, and
+     * the threshold is then infinite too.
      */
     struct KLDivergenceObserver
     {
@@ -1072,7 +1116,8 @@ namespace tinymind {
         void observeAbsRange(float x)
         {
             const float ax = (x < 0.0f) ? -x : x;
-            if (ax > absmax) absmax = ax;
+            // Once absmax is a NaN, no comparison replaces it.
+            if (ax > absmax || std::isnan(ax)) absmax = ax;
             has_data = true;
         }
 
@@ -1086,12 +1131,16 @@ namespace tinymind {
          */
         void observeHistogram(float x)
         {
-            if (absmax <= 0.0f) return;
+            if (std::isnan(x)) absmax = x;
+            if (!(absmax > 0.0f) || std::isinf(absmax)) return;
             const float ax = (x < 0.0f) ? -x : x;
-            std::size_t bin = static_cast<std::size_t>(
+            // Compared before the cast, which is undefined for a sample far
+            // past the range of the first pass.
+            const double position =
                 (static_cast<double>(ax) / static_cast<double>(absmax)) *
-                 static_cast<double>(kNumBins));
-            if (bin >= kNumBins) bin = kNumBins - 1;
+                 static_cast<double>(kNumBins);
+            const std::size_t bin = (position < static_cast<double>(kNumBins))
+                ? static_cast<std::size_t>(position) : kNumBins - 1;
             histogram[bin] += 1u;
         }
 
@@ -1215,6 +1264,7 @@ namespace tinymind {
          */
         float computeThreshold() const
         {
+            if (!std::isfinite(absmax)) return absmax;
             if (!has_data || absmax <= 0.0f) return 0.0f;
             const std::size_t best_bin = findBestThresholdBin();
             return absmax *

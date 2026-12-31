@@ -34,7 +34,8 @@ import unittest
 import numpy as np
 
 from tinymind_import import (ELU, LSTM, LSTM_LUT_INPUT_SCALE, BatchNorm2D,
-                             Conv2D, Dense, MinMaxObserver, MoE, ReLU, Softmax,
+                             Conv2D, Dense, KLDivergenceObserver,
+                             MinMaxObserver, MoE, PercentileObserver, ReLU, Softmax,
                              calibrate, fuse_layers, generate_model,
                              import_pytorch_model, lstm_float_forward, lround,
                              quantize_bias_int32, quantize_weights)
@@ -587,6 +588,54 @@ int main()
 #endif
 }
 """
+
+
+class NotFinite(unittest.TestCase):
+    """import_pytorch_model stops at a NaN or an infinity, says where it is,
+    and writes no header."""
+
+    VALUES = (math.nan, math.inf, -math.inf)
+
+    def refuses(self, message, layers, samples):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "w.hpp")
+            for observer in (MinMaxObserver, PercentileObserver, KLDivergenceObserver):
+                with self.assertRaisesRegex(ValueError, message), np.errstate(all="ignore"):
+                    import_pytorch_model(layers, "x", observer(), samples, path, "m")
+            self.assertFalse(os.path.exists(path))
+
+    def dense(self, w=((1.0, 0.5),), b=(0.25,), out=0.0):
+        w, b = np.array(w, np.float32), np.array(b, np.float32)
+        good = np.nan_to_num(w, posinf=1.0, neginf=1.0)
+        return Dense(name="fc", weight=w, bias=b, input_name="x", forward=lambda x: x @ good.T + out)
+
+    def test_calibration_data(self):
+        for v in self.VALUES:
+            samples = [np.ones(2, np.float32), np.array([0.5, v], np.float32)]
+            self.refuses("the calibration data of 'x'", [self.dense()], samples)
+
+    def test_layer_output(self):
+        for v in self.VALUES:
+            self.refuses("the output of layer 'fc'", [self.dense(out=v)], [np.ones(2, np.float32)])
+
+    def test_weights_and_biases(self):
+        samples = [np.ones(2, np.float32)]
+        for v in self.VALUES:
+            self.refuses("the weight of layer 'fc'", [self.dense(w=((1.0, v),))], samples)
+            self.refuses("the bias of layer 'fc'", [self.dense(b=(v,))], samples)
+            # The expert that no sample reaches, so only its weights show it.
+            for name, bad in (("expert_weights", dict(expert_weights=[np.ones((1, 2)), np.array([[1.0, v]])])),
+                              ("expert_biases", dict(expert_biases=[np.zeros(1), np.array([v])]))):
+                parts = dict(expert_weights=[np.ones((1, 2)), np.ones((1, 2))], expert_biases=[None, None])
+                parts.update(bad)
+                moe = MoE(name="moe", input_name="x", router_weight=np.array([[1.0, 1.0], [-1.0, -1.0]]), **parts)
+                self.refuses(f"the {name} of layer 'moe'", [moe], samples)
+
+    def test_lstm_cell_state(self):
+        w = np.zeros((4, 2), np.float32)
+        lstm = LSTM(name="lstm", weight_ih=w, weight_hh=np.zeros((4, 1), np.float32),
+                    bias_ih=np.array([0.0, 0.0, math.nan, 0.0], np.float32), input_name="x")
+        self.refuses("the output of layer 'lstm'", [lstm], [np.ones((3, 2), np.float32)])
 
 
 class Int32Limits(unittest.TestCase):

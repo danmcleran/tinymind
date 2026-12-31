@@ -460,8 +460,9 @@ namespace tinymind {
      * suffices: each bin lies in at most two bands). Also returns 0, and
      * writes nothing, for an FFT of more than 65535 bins (n_fft / 2 + 1),
      * whose numbers do not fit the uint16 tables; QLogMelSpectrogram refuses
-     * those sizes too. A band too narrow to reach any bin gets band_length 0
-     * and always reads log_floor.
+     * those sizes too. A sample rate or frequency that is a NaN or infinite
+     * gives 0 and only empty bands. A band too narrow to reach any bin gets
+     * band_length 0 and always reads log_floor.
      */
     inline std::size_t buildQMelFilterbank(std::size_t n_fft, double sample_rate, std::size_t num_bands,
                                            double f_min, double f_max,

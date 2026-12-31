@@ -780,6 +780,14 @@ def fuse_layers(layers: Sequence[Layer]) -> list[Layer]:
 # ----------------------------------------------------------------------------
 
 
+def _require_finite(values: np.ndarray, what: str) -> None:
+    """Stop on a NaN or an infinity. An observer cannot give a range for one:
+    comparing with a NaN is always false, so it would vanish, and with it every
+    other value of its sample."""
+    if not np.all(np.isfinite(values)):
+        raise ValueError(f"{what} has a NaN or an infinity")
+
+
 def calibrate(layers: Sequence[Layer],
               input_name: str,
               input_observer: object,
@@ -795,11 +803,15 @@ def calibrate(layers: Sequence[Layer],
     sample as a sequence [step][feature]; its hidden and cell observers see
     every step, and the tensor it passes on is the last hidden state.
 
+    Raises ValueError for a NaN or an infinity in the dataset or in a layer's
+    output.
+
     Returns a dict of tensor_name -> (scale, zero_point).
     """
     _check_lstm_placement(layers, input_name)
     for x in dataset:
         x_f = x.astype(np.float32)
+        _require_finite(x_f, f"the calibration data of '{input_name}'")
         input_observer.observe(x_f)
         # Reset for-this-sample storage.
         per_sample: dict[str, np.ndarray] = {input_name: x_f}
@@ -807,6 +819,7 @@ def calibrate(layers: Sequence[Layer],
             parent = per_sample[layer.input_name]
             if isinstance(layer, LSTM):
                 hs, cs = lstm_float_forward(layer, parent)
+                _require_finite(np.stack(hs + cs), f"the output of layer '{layer.name}' on the calibration data")
                 layer.observer.observe(np.stack(hs))
                 layer.cell_observer.observe(np.stack(cs))
                 per_sample[layer.name] = hs[-1]
@@ -832,6 +845,7 @@ def calibrate(layers: Sequence[Layer],
                 y = ex / np.sum(ex, axis=layer.axis, keepdims=True)
             else:
                 raise NotImplementedError(type(layer).__name__)
+            _require_finite(y, f"the output of layer '{layer.name}' on the calibration data")
             layer.observer.observe(y)
             per_sample[layer.name] = y
 
@@ -879,8 +893,15 @@ def _check_lstm_placement(layers: Sequence[Layer], input_name: str) -> None:
 
 def quantize_weights(layers: Sequence[Layer],
                      ranges: dict[str, tuple[float, int]]) -> None:
-    """Symmetric per-tensor weight quantization. Mutates each layer."""
+    """Symmetric per-tensor weight quantization. Mutates each layer. Raises
+    ValueError for a weight or bias that is a NaN or infinite."""
     for layer in layers:
+        for field_name in ("weight", "weight_ih", "weight_hh", "bias", "router_weight", "router_bias",
+                           "expert_weights", "expert_biases"):
+            value = getattr(layer, field_name, None)
+            for part in (value if isinstance(value, (list, tuple)) else [value]):
+                if part is not None:
+                    _require_finite(part, f"the {field_name} of layer '{layer.name}'")
         if isinstance(layer, LSTM):
             # Symmetric per gate, input and recurrent weights separately;
             # biases in the fixed LUT input grid.

@@ -367,8 +367,10 @@ BOOST_AUTO_TEST_CASE(qhostvalues_no_number_gives_zero)
     int8_t codes[2] = {5, 5};
     float channelScale = 0.0f;
     tinymind::quantizeInt4PerChannel(coefficients, 1, 2, codes, &channelScale);
+    // A channel with a NaN has no scale, so none of its weights has a code.
+    BOOST_TEST(std::isnan(channelScale));
     BOOST_TEST(static_cast<int>(codes[0]) == 0);
-    BOOST_TEST(static_cast<int>(codes[1]) == 7);
+    BOOST_TEST(static_cast<int>(codes[1]) == 0);
 
     int8_t lut[tinymind::kQActivationLUTSize];
     lut[0] = 5;
