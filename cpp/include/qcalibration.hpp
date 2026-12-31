@@ -65,8 +65,8 @@ namespace tinymind {
      *
      * scale is always strictly positive (a degenerate zero range, or one so
      * narrow that scale would be 0, falls back to scale = 1.0), unless the
-     * range holds a NaN: scale is then a NaN, so
-     * test std::isfinite(scale) before using the parameters. zero_point is
+     * range holds a NaN: scale is then a NaN, so test isUsableScale(scale)
+     * before using the parameters. zero_point is
      * held as int32 to keep arithmetic head room; callers narrow it to the
      * destination storage type when writing the per-tensor metadata.
      */
@@ -297,7 +297,8 @@ namespace tinymind {
      * destination zero_point and saturation bounds. The returned object
      * is plain data and can be embedded in a layer's constant table. A zero
      * point or bound that DstStorage cannot hold becomes the nearest one it
-     * can.
+     * can. Check the scales with isUsableScale() first: a bad one gives a
+     * requantizer whose output does not depend on its input.
      */
     template<typename DstStorage>
     inline Requantizer<int32_t, DstStorage> buildRequantizer(
@@ -344,7 +345,8 @@ namespace tinymind {
      * two input rescalers and the output rescaler so the int32
      * intermediate has enough head room without overflowing.
      *
-     * left_shift is limited to [0, 31], as in the layer.
+     * left_shift is limited to [0, 31], as in the layer. Check the scales with
+     * isUsableScale() first.
      *
      * Output: writes into the int32 fields of `out`. The struct shape
      * matches QAdd<>; caller copies these values into the layer.
@@ -395,6 +397,7 @@ namespace tinymind {
      * extra left_shift. Convenience wrapper around quantizeMultiplier
      * that returns a populated Requantizer with the destination zero
      * point and saturation bounds attached, limited to what DstStorage holds.
+     * Check the scales with isUsableScale() first.
      */
     template<typename DstStorage>
     inline Requantizer<int32_t, DstStorage> buildQMulRequantizer(
@@ -495,8 +498,11 @@ namespace tinymind {
      * saturates. bias_addend_c carries the per-channel offset translated
      * into the output scale; the layer's apply step does not see
      * input_zero_point because it is folded into the MAC subtraction.
+     *
+     * Returns false for a scale that isUsableScale() refuses, or a channel whose
+     * sigma_eff or offset is not finite.
      */
-    inline void buildQBatchNormChannelParams(const float* gamma,
+    inline bool buildQBatchNormChannelParams(const float* gamma,
                                              const float* beta,
                                              const float* mean,
                                              const float* variance,
@@ -506,6 +512,7 @@ namespace tinymind {
                                              std::size_t num_channels,
                                              QBatchNormChannelParams* out)
     {
+        bool usable = isUsableScale(input_scale) && isUsableScale(output_scale);
         for (std::size_t c = 0; c < num_channels; ++c)
         {
             const float sigma_eff = gamma[c] /
@@ -519,6 +526,7 @@ namespace tinymind {
 
             const float offset_real =
                 beta[c] - sigma_eff * mean[c];
+            usable = usable && std::isfinite(sigma_eff) && std::isfinite(offset_real);
             const int32_t bias_q = detail::roundToInt32(
                 static_cast<double>(offset_real) /
                 static_cast<double>(output_scale));
@@ -527,6 +535,7 @@ namespace tinymind {
             out[c].shift = shft;
             out[c].bias_addend = bias_q;
         }
+        return usable;
     }
 
     /**
@@ -546,7 +555,10 @@ namespace tinymind {
     static constexpr std::size_t kQSoftmaxExpLUTSize = 256;
     static constexpr int kQSoftmaxExpScaleBits = 30;
 
-    inline void buildQSoftmaxExpLUT(float input_scale, int32_t* lut_out)
+    /**
+     * Returns false for a scale that isUsableScale() refuses.
+     */
+    inline bool buildQSoftmaxExpLUT(float input_scale, int32_t* lut_out)
     {
         const double scale = static_cast<double>(1u << kQSoftmaxExpScaleBits);
         for (std::size_t idx = 0; idx < kQSoftmaxExpLUTSize; ++idx)
@@ -556,6 +568,7 @@ namespace tinymind {
                 static_cast<double>(diff) * static_cast<double>(input_scale));
             lut_out[idx] = detail::roundToRange(exp_v * scale, 0, INT32_MAX);
         }
+        return isUsableScale(input_scale);
     }
 
     /**
@@ -563,8 +576,10 @@ namespace tinymind {
      * for an int8 softmax (PreprocessSoftmaxScaling with 5 integer bits,
      * then CalculateInputRadius), so the layer reproduces its output bit
      * for bit. beta is the softmax's beta (1.0 for a plain softmax).
+     *
+     * Returns false for a scale or beta that isUsableScale() refuses.
      */
-    inline void buildQSoftmaxFixedPointParams(double input_scale, double beta,
+    inline bool buildQSoftmaxFixedPointParams(double input_scale, double beta,
                                               int32_t& input_multiplier,
                                               int32_t& input_left_shift,
                                               int32_t& diff_min)
@@ -598,6 +613,7 @@ namespace tinymind {
             static_cast<double>(static_cast<int64_t>(1) << (31 - inputIntegerBits)) /
             static_cast<double>(static_cast<int64_t>(1) << input_left_shift);
         diff_min = -static_cast<int32_t>(std::floor(maxInputRescaled));
+        return isUsableScale(input_scale) && isUsableScale(beta);
     }
 
     /**
@@ -642,10 +658,16 @@ namespace tinymind {
     static constexpr float kQLstmSigmoidOutputScale = 1.0f / 256.0f;
     static constexpr float kQLstmTanhOutputScale    = 1.0f / 128.0f;
 
-    inline void buildQLSTMParams(const QLSTMScales& s, QLSTMParams& out)
+    /**
+     * Returns false for a scale that isUsableScale() refuses.
+     */
+    inline bool buildQLSTMParams(const QLSTMScales& s, QLSTMParams& out)
     {
+        bool usable = isUsableScale(s.input_scale) && isUsableScale(s.hidden_scale) &&
+                      isUsableScale(s.cell_scale) && isUsableScale(s.lut_input_scale);
         for (std::size_t g = 0; g < 4; ++g)
         {
+            usable = usable && isUsableScale(s.w_input_scale[g]) && isUsableScale(s.w_recurrent_scale[g]);
             const double r_in = static_cast<double>(s.input_scale) *
                                 static_cast<double>(s.w_input_scale[g]) /
                                 static_cast<double>(s.lut_input_scale);
@@ -673,6 +695,7 @@ namespace tinymind {
                            out.cell_to_tanh_shift);
         quantizeMultiplier(sig * tnh / h, out.output_multiplier,
                                           out.output_shift);
+        return usable;
     }
 
     /**
@@ -681,19 +704,25 @@ namespace tinymind {
      * bias_real    [4 * NumHidden] float biases per cell.
      * bias_int_out [4 * NumHidden] int32 in the LUT input scale, the
      *              shape consumed by QLSTMCell::biases.
+     *
+     * Returns false for a scale that isUsableScale() refuses, or a bias that is
+     * not finite.
      */
-    inline void quantizeQLSTMBiases(const float* bias_real,
+    inline bool quantizeQLSTMBiases(const float* bias_real,
                                     std::size_t num_hidden,
                                     float lut_input_scale,
                                     int32_t* bias_int_out)
     {
+        bool usable = isUsableScale(lut_input_scale);
         const std::size_t total = 4 * num_hidden;
         for (std::size_t i = 0; i < total; ++i)
         {
+            usable = usable && std::isfinite(bias_real[i]);
             bias_int_out[i] = detail::roundToInt32(
                 static_cast<double>(bias_real[i]) /
                 static_cast<double>(lut_input_scale));
         }
+        return usable;
     }
 
     /**
@@ -725,10 +754,16 @@ namespace tinymind {
         int32_t z_times_h_shift;
     };
 
-    inline void buildQGRUParams(const QGRUScales& s, QGRUParams& out)
+    /**
+     * Returns false for a scale that isUsableScale() refuses.
+     */
+    inline bool buildQGRUParams(const QGRUScales& s, QGRUParams& out)
     {
+        bool usable = isUsableScale(s.input_scale) && isUsableScale(s.hidden_scale) &&
+                      isUsableScale(s.lut_input_scale);
         for (std::size_t g = 0; g < 3; ++g)
         {
+            usable = usable && isUsableScale(s.w_input_scale[g]) && isUsableScale(s.w_recurrent_scale[g]);
             const double r_in = static_cast<double>(s.input_scale) *
                                 static_cast<double>(s.w_input_scale[g]) /
                                 static_cast<double>(s.lut_input_scale);
@@ -752,20 +787,28 @@ namespace tinymind {
                                           out.one_minus_z_times_n_shift);
         quantizeMultiplier(sig, out.z_times_h_multiplier,
                                 out.z_times_h_shift);
+        return usable;
     }
 
-    inline void quantizeQGRUBiases(const float* bias_real,
+    /**
+     * Returns false for a scale that isUsableScale() refuses, or a bias that is
+     * not finite.
+     */
+    inline bool quantizeQGRUBiases(const float* bias_real,
                                    std::size_t num_hidden,
                                    float lut_input_scale,
                                    int32_t* bias_int_out)
     {
+        bool usable = isUsableScale(lut_input_scale);
         const std::size_t total = 3 * num_hidden;
         for (std::size_t i = 0; i < total; ++i)
         {
+            usable = usable && std::isfinite(bias_real[i]);
             bias_int_out[i] = detail::roundToInt32(
                 static_cast<double>(bias_real[i]) /
                 static_cast<double>(lut_input_scale));
         }
+        return usable;
     }
 
     /*
@@ -806,7 +849,11 @@ namespace tinymind {
         int32_t t_times_ff2_shift;
     };
 
-    inline void buildQCfCParams(const QCfCScales& s, QCfCParams& out)
+    /**
+     * Returns false for a scale that isUsableScale() refuses, or a ts that is not
+     * finite.
+     */
+    inline bool buildQCfCParams(const QCfCScales& s, QCfCParams& out)
     {
         const double lut = static_cast<double>(s.lut_input_scale);
         const double sig = static_cast<double>(kQLstmSigmoidOutputScale);
@@ -838,32 +885,48 @@ namespace tinymind {
                                           out.one_minus_t_times_ff1_shift);
         quantizeMultiplier(sig * tnh / h, out.t_times_ff2_multiplier,
                                           out.t_times_ff2_shift);
+        return isUsableScale(s.input_scale) && isUsableScale(s.hidden_scale) &&
+               isUsableScale(s.lut_input_scale) && isUsableScale(s.w_backbone_input_scale) &&
+               isUsableScale(s.w_backbone_hidden_scale) && isUsableScale(s.w_ff1_scale) &&
+               isUsableScale(s.w_ff2_scale) && isUsableScale(s.w_time_a_scale) &&
+               isUsableScale(s.w_time_b_scale) && std::isfinite(s.ts);
     }
 
     // Quantize a real-valued bias vector (backbone, ff1, or ff2) into the LUT
-    // input scale.
-    inline void quantizeQCfCBias(const float* bias_real, std::size_t count,
+    // input scale. Returns false for a scale that isUsableScale() refuses, or a
+    // bias that is not finite.
+    inline bool quantizeQCfCBias(const float* bias_real, std::size_t count,
                                  float lut_input_scale, int32_t* bias_int_out)
     {
+        bool usable = isUsableScale(lut_input_scale);
         for (std::size_t i = 0; i < count; ++i)
+        {
+            usable = usable && std::isfinite(bias_real[i]);
             bias_int_out[i] = detail::roundToInt32(
                 static_cast<double>(bias_real[i]) /
                 static_cast<double>(lut_input_scale));
+        }
+        return usable;
     }
 
     // Combined time-gate bias: q( b_A * ts + b_B ) in the LUT input scale. ts is
     // the regular-sampling constant (matches the time-A requantizer fold).
-    inline void quantizeQCfCTimeBias(const float* b_a_real, const float* b_b_real,
+    // Returns false for a scale that isUsableScale() refuses, or a bias or ts
+    // that is not finite.
+    inline bool quantizeQCfCTimeBias(const float* b_a_real, const float* b_b_real,
                                      std::size_t num_hidden, double ts,
                                      float lut_input_scale, int32_t* bias_int_out)
     {
+        bool usable = isUsableScale(lut_input_scale);
         for (std::size_t i = 0; i < num_hidden; ++i)
         {
             const double real = static_cast<double>(b_a_real[i]) * ts +
                                 static_cast<double>(b_b_real[i]);
+            usable = usable && std::isfinite(real);
             bias_int_out[i] = detail::roundToInt32(
                 real / static_cast<double>(lut_input_scale));
         }
+        return usable;
     }
 
     /**
@@ -1455,8 +1518,11 @@ namespace tinymind {
      * state to int32.
      * The d_* output arrays may be nullptr together with d_real to skip the
      * skip path.
+     *
+     * Returns false for a scale that isUsableScale() refuses, or a coefficient
+     * that is not finite.
      */
-    inline void buildQSSMParams(const float* a_real, const float* b_real,
+    inline bool buildQSSMParams(const float* a_real, const float* b_real,
                                 const float* c_real, const float* d_real,
                                 float x_scale, float s_scale, float y_scale,
                                 std::size_t num_channels,
@@ -1465,8 +1531,10 @@ namespace tinymind {
                                 int32_t* c_mult, int32_t* c_shift,
                                 int32_t* d_mult, int32_t* d_shift)
     {
+        bool usable = isUsableScale(x_scale) && isUsableScale(s_scale) && isUsableScale(y_scale);
         for (std::size_t c = 0; c < num_channels; ++c)
         {
+            usable = usable && std::isfinite(a_real[c]) && std::isfinite(b_real[c]) && std::isfinite(c_real[c]);
             signedQuantizeMultiplier(static_cast<double>(a_real[c]),
                                      a_mult[c], a_shift[c]);
             signedQuantizeMultiplier(static_cast<double>(b_real[c]) *
@@ -1479,12 +1547,14 @@ namespace tinymind {
                                      c_mult[c], c_shift[c]);
             if (d_real != nullptr && d_mult != nullptr)
             {
+                usable = usable && std::isfinite(d_real[c]);
                 signedQuantizeMultiplier(static_cast<double>(d_real[c]) *
                                          static_cast<double>(x_scale) /
                                          static_cast<double>(y_scale),
                                          d_mult[c], d_shift[c]);
             }
         }
+        return usable;
     }
 
     /**
@@ -1496,21 +1566,27 @@ namespace tinymind {
      *
      *   gate_mult/shift : ratio = wg[c] * x_scale * 2^15  (applied to xq - x_zp)
      *   gate_bias       : round(bg[c] * 2^15)
+     *
+     * Returns false for a scale that isUsableScale() refuses, or a wg or bg that
+     * is not finite.
      */
-    inline void buildQSelectiveGateParams(const float* wg_real, const float* bg_real,
+    inline bool buildQSelectiveGateParams(const float* wg_real, const float* bg_real,
                                           float x_scale, std::size_t num_channels,
                                           int32_t* gate_mult, int32_t* gate_shift,
                                           int32_t* gate_bias)
     {
+        bool usable = isUsableScale(x_scale);
         const double q15 = 32768.0;
         for (std::size_t c = 0; c < num_channels; ++c)
         {
+            usable = usable && std::isfinite(wg_real[c]) && std::isfinite(bg_real[c]);
             signedQuantizeMultiplier(static_cast<double>(wg_real[c]) *
                                      static_cast<double>(x_scale) * q15,
                                      gate_mult[c], gate_shift[c]);
             gate_bias[c] = detail::roundToInt32(
                 static_cast<double>(bg_real[c]) * q15);
         }
+        return usable;
     }
 
     // -----------------------------------------------------------------------
@@ -1529,9 +1605,11 @@ namespace tinymind {
      *
      * Grades are clamped to QAnfisGradeOne so mu = 1 is representable without
      * overflowing the 2^-16 grid.
+     *
+     * Returns false for a scale that isUsableScale() refuses.
      */
     template<typename GradeStorage, typename Evaluate>
-    inline void buildQAnfisGradeLUT(float input_scale, int32_t input_zero_point,
+    inline bool buildQAnfisGradeLUT(float input_scale, int32_t input_zero_point,
                                     Evaluate evaluate, GradeStorage* lut_out)
     {
         for (int32_t q = -128; q <= 127; ++q)
@@ -1549,6 +1627,7 @@ namespace tinymind {
             lut_out[static_cast<std::size_t>(q + 128)] =
                 static_cast<GradeStorage>(g);
         }
+        return isUsableScale(input_scale);
     }
 
     /**
@@ -1569,9 +1648,12 @@ namespace tinymind {
      * @param weights_out    [num_rules][num_inputs] int8 output
      * @param biases_out     [num_rules] int32, at each rule's own scale
      * @param scales_out     [num_rules] rescalers onto the shared grid
+     *
+     * Returns false for a scale that isUsableScale() refuses, or a coefficient or
+     * constant that is not finite.
      */
     template<typename WeightStorage>
-    inline void buildQAnfisConsequents(const float* coefficients,
+    inline bool buildQAnfisConsequents(const float* coefficients,
                                        const float* constants,
                                        std::size_t num_rules,
                                        std::size_t num_inputs,
@@ -1581,6 +1663,7 @@ namespace tinymind {
                                        int32_t* biases_out,
                                        QAnfisRuleScale* scales_out)
     {
+        bool usable = isUsableScale(input_scale) && isUsableScale(consequent_scale);
         for (std::size_t r = 0; r < num_rules; ++r)
         {
             float peak = 0.0f;
@@ -1588,6 +1671,7 @@ namespace tinymind {
             {
                 const float a = std::fabs(coefficients[(r * num_inputs) + i]);
                 if (a > peak) { peak = a; }
+                usable = usable && std::isfinite(a);
             }
             if (!(peak > 0.0f)) { peak = 1e-12f; }
 
@@ -1596,6 +1680,7 @@ namespace tinymind {
             // coefficients do: 2^30 steps of it, half of int32.
             float weight_scale = peak / 127.0f;
             const float constant = std::fabs(constants[r]);
+            usable = usable && std::isfinite(constant);
             if (constant / (input_scale * weight_scale) > 1073741824.0f)
             {
                 weight_scale = constant / input_scale / 1073741824.0f;
@@ -1619,6 +1704,7 @@ namespace tinymind {
             scales_out[r].multiplier = multiplier;
             scales_out[r].shift = shift;
         }
+        return usable;
     }
 
     /**

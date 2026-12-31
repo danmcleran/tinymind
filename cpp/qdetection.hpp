@@ -506,6 +506,8 @@ namespace tinymind {
 } // namespace tinymind
 
 #if TINYMIND_ENABLE_FLOAT && TINYMIND_ENABLE_STD
+#include "qaffine.hpp"
+
 #include <cmath>
 #include <limits>
 
@@ -516,14 +518,17 @@ namespace tinymind {
      * k = 0.5 * exp(dequantized(k - 128) / sizeScale), each value computed
      * as TFLite Micro computes it (the int8 value dequantized to float, the
      * quotient and exp in double). sizeScale is TFLite's h_scale or w_scale.
+     *
+     * Returns false for a scale that isUsableScale() refuses.
      */
-    inline void buildQDetectionHalfSizeTable(float boxScale, int32_t boxZeroPoint, float sizeScale, double* table)
+    inline bool buildQDetectionHalfSizeTable(float boxScale, int32_t boxZeroPoint, float sizeScale, double* table)
     {
         for (int32_t k = 0; k < 256; ++k)
         {
             const float value = boxScale * static_cast<float>(k - 128 - boxZeroPoint);
             table[k] = 0.5 * std::exp(static_cast<double>(value) / static_cast<double>(sizeScale));
         }
+        return isUsableScale(boxScale) && isUsableScale(sizeScale);
     }
 
     /**
@@ -531,14 +536,17 @@ namespace tinymind {
      * k = dequantized(k - 128) / centerScale, the int8 value dequantized to
      * float and the quotient taken in double, as TFLite Micro decodes.
      * centerScale is TFLite's y_scale or x_scale.
+     *
+     * Returns false for a scale that isUsableScale() refuses.
      */
-    inline void buildQDetectionCenterTable(float boxScale, int32_t boxZeroPoint, float centerScale, double* table)
+    inline bool buildQDetectionCenterTable(float boxScale, int32_t boxZeroPoint, float centerScale, double* table)
     {
         for (int32_t k = 0; k < 256; ++k)
         {
             const float value = boxScale * static_cast<float>(k - 128 - boxZeroPoint);
             table[k] = static_cast<double>(value) / static_cast<double>(centerScale);
         }
+        return isUsableScale(boxScale) && isUsableScale(centerScale);
     }
 
     /**

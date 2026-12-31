@@ -1206,6 +1206,20 @@ namespace tinymind {
      * computed during calibration; the result is stable across runs.
      */
     inline void quantizeMultiplier(double ratio, int32_t& multiplier, int32_t& shift);
+
+    /**
+     * Whether scale can be the step of a quantization grid: finite and above
+     * zero. With any other scale (0, a negative number, an infinity, a NaN) a
+     * layer's output says nothing about its input.
+     *
+     * The host-side functions that write tables or parameters through a
+     * pointer or a reference return false for a scale that this refuses.
+     * What they write then is defined, so that a caller who ignores the
+     * result does not read uninitialized memory, but it is of no use. The
+     * functions that return their result by value, such as
+     * buildRequantizer(), cannot report it: test their scales with this.
+     */
+    inline bool isUsableScale(double scale);
 #endif // TINYMIND_ENABLE_FLOAT && TINYMIND_ENABLE_STD
 
 } // namespace tinymind
@@ -1237,6 +1251,11 @@ namespace tinymind {
         {
             return roundToRange(x, INT32_MIN, INT32_MAX);
         }
+    }
+
+    inline bool isUsableScale(double scale)
+    {
+        return (scale > 0.0) && std::isfinite(scale);
     }
 
     inline void quantizeMultiplier(double ratio, int32_t& multiplier, int32_t& shift)

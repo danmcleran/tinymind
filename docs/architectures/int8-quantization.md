@@ -541,7 +541,7 @@ The LUTs themselves are pure data — drop them into flash on the MCU and the in
 |---|---|
 | `buildRequantizer<DstStorage>(s_in, s_w, s_out, out_zp, qmin, qmax)` | Standard per-layer requantizer |
 | `buildRescaler(s_in, s_out, out_zp, qmin, qmax)` | Pure rescale (no weight component) — for `QConcat2_2D` / `QPad2D` |
-| `buildQAddParams(s_a, s_b, s_out, out_zp, qmin, qmax)` | TFLite ADD's three (multiplier, shift) triples around a fixed `left_shift` |
+| `buildQAddParams(s_a, s_b, s_out, left_shift = 20)` | TFLite ADD's three (multiplier, shift) triples around a fixed `left_shift` |
 | `buildQMulRequantizer(s_a, s_b, s_out, out_zp, qmin, qmax)` | Elementwise multiply requantizer |
 
 ### Folding + equalization
@@ -563,6 +563,22 @@ The LUTs themselves are pure data — drop them into flash on the MCU and the in
 | `QCfCScales` / `QCfCParams` / `buildQCfCParams` / `quantizeQCfCBias` / `quantizeQCfCTimeBias` | Build the `QCfCCell` requantizer triples (with `ts` folded into time-gate-A) and the int32 backbone / head / combined-time biases |
 | `buildQFFTTwiddles(n, cos_out, sin_out)` | Q1.15 sin/cos table for `QFFT1D` and `QRFFT1D` |
 | `QAttention1DScales` / `QAttentionSoftmaxScales` / `qAttentionInvSqrt(P)` | Score-scaling helper for softmax attention |
+
+### Unusable scales
+
+A scale has to be finite and above zero. With any other scale (0, a negative number, an infinity, a NaN) a layer's output says nothing about its input, and nothing on the device can notice. The host-side functions report it:
+
+- Functions that write tables or parameters through a pointer or a reference (`buildQLSTMParams`, `buildQSigmoidLUT`, `buildQDetectionCenterTable`, `quantizeQGRUBiases` and so on) return `false` for such a scale, and for a NaN or an infinity among the coefficients or biases they convert. What they write then is defined but of no use.
+- Functions that return their result by value (`buildRequantizer`, `buildRescaler`, `buildQMulRequantizer`, `buildQAddParams`, `computeAffineParams*`) cannot report it. Test the scale with `isUsableScale(scale)` from `qaffine.hpp`.
+- A NaN among the calibration samples or weights is kept, not skipped: the three observers, `computeAffineParams*`, `computePerChannelSymmetricScales` and `quantizeInt4PerChannel` then give a NaN, which `isUsableScale` refuses.
+
+```cpp
+const tinymind::AffineParams out = tinymind::computeAffineParamsAsymmetric(obs.min_value, obs.max_value, -128, 127);
+if (!tinymind::isUsableScale(out.scale) || !tinymind::buildQSigmoidLUT(in.scale, in.zero_point, out.scale, out.zero_point, lut))
+{
+    // The calibration data or the model holds a NaN or an infinity.
+}
+```
 
 Typical workflow:
 
