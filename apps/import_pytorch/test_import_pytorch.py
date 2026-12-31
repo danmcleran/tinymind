@@ -614,6 +614,12 @@ class NotFinite(unittest.TestCase):
             samples = [np.ones(2, np.float32), np.array([0.5, v], np.float32)]
             self.refuses("the calibration data of 'x'", [self.dense()], samples)
 
+    def test_reversed_percentiles(self):
+        for lower, upper in ((99.95, 0.05), (100.0, 0.0)):
+            observer = PercentileObserver(lower, upper)
+            with self.assertRaisesRegex(ValueError, "reversed"):
+                calibrate([self.dense()], "x", observer, [np.array([-1.0, 2.0], np.float32)])
+
     def test_layer_output(self):
         for v in self.VALUES:
             self.refuses("the output of layer 'fc'", [self.dense(out=v)], [np.ones(2, np.float32)])

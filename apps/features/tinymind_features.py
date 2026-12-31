@@ -215,12 +215,20 @@ def bands_from_edges(edges) -> tuple[np.ndarray, np.ndarray]:
 
 def band_edges_from_hz(n_fft: int, sample_rate: float, edges_hz) -> np.ndarray:
     """buildQBandEdgesFromHz: bin edges ceil(f * n_fft / sample_rate),
-    limited to [0, n_fft / 2 + 1]."""
-    limit = float(n_fft // 2 + 1)
+    limited to [0, n_fft / 2 + 1] and to 65,535. Raises ValueError where the
+    C++ returns false."""
+    rate = float(sample_rate)
+    hz = [float(f) for f in edges_hz]
+    if not (math.isfinite(rate) and rate > 0.0):
+        raise ValueError(f"the sample rate {rate} is not finite and above 0")
+    if any(math.isnan(f) for f in hz) or any(b < a for a, b in zip(hz, hz[1:])):
+        raise ValueError("a band edge is a NaN or lower than the one before it")
+    limit = float(min(n_fft // 2 + 1, 65535))
     out = []
-    for f in edges_hz:
-        b = float(math.ceil(float(f) * float(n_fft) / float(sample_rate)))
-        out.append(int(min(max(b, 0.0), limit)))
+    for f in hz:
+        # Limited before ceil, which raises for an infinity.
+        b = min(max(f * float(n_fft) / rate, 0.0), limit)
+        out.append(int(math.ceil(b)))
     return np.array(out, dtype=np.uint16)
 
 

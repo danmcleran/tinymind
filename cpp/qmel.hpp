@@ -433,11 +433,17 @@ namespace tinymind {
      * filters on the HTK mel scale, with no normalization (melscale_fbanks
      * with norm None and mel_scale "htk"). Band m rises from mel point m to
      * m + 1 and falls to m + 2, the num_bands + 2 points evenly spaced in
-     * mel from f_min to f_max.
+     * mel from f_min to f_max. 0 for every bin unless sample_rate is finite
+     * and above 0 and 0 <= f_min < f_max, both finite.
      */
     inline double qmelFilterWeight(std::size_t n_fft, double sample_rate, std::size_t num_bands,
                                    double f_min, double f_max, std::size_t band, std::size_t bin)
     {
+        if (!((sample_rate > 0.0) && std::isfinite(sample_rate) && (f_min >= 0.0) && (f_min < f_max) &&
+              std::isfinite(f_max)))
+        {
+            return 0.0;
+        }
         const double melMin = qmelHzToMel(f_min);
         const double melMax = qmelHzToMel(f_max);
         const double step = (melMax - melMin) / static_cast<double>(num_bands + 1);
@@ -460,8 +466,8 @@ namespace tinymind {
      * suffices: each bin lies in at most two bands). Also returns 0, and
      * writes nothing, for an FFT of more than 65535 bins (n_fft / 2 + 1),
      * whose numbers do not fit the uint16 tables; QLogMelSpectrogram refuses
-     * those sizes too. A sample rate or frequency that is a NaN or infinite
-     * gives 0 and only empty bands. A band too narrow to reach any bin gets
+     * those sizes too. Returns 0 and gives only empty bands unless sample_rate
+     * is finite and above 0 and 0 <= f_min < f_max, both finite. A band too narrow to reach any bin gets
      * band_length 0 and always reads log_floor.
      */
     inline std::size_t buildQMelFilterbank(std::size_t n_fft, double sample_rate, std::size_t num_bands,

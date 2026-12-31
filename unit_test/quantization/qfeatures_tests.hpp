@@ -657,17 +657,42 @@ BOOST_AUTO_TEST_CASE(qfeatures_impossible_band_tables_are_refused)
     BOOST_TEST(wide[0] == 20000u);
     BOOST_TEST(wide[40000] == 65535u);
 
-    // An edge that is no number, and more bins than an edge can name.
+    // Edges past both ends, and more bins than an edge can name. Two equal
+    // edges are an empty band, not a decreasing one.
     const double infinity = std::numeric_limits<double>::infinity();
-    const double hz[4] = {0.0, 100.0, infinity, -infinity};
-    uint16_t edges[4];
-    tinymind::buildQBandEdgesFromHz(64, 0.0, hz, 4, edges);
-    BOOST_TEST(edges[0] == 0u);
-    BOOST_TEST(edges[1] == 33u);
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double hz[5] = {-infinity, -1.0, 100.0, 100.0, infinity};
+    uint16_t edges[5];
+    BOOST_TEST(tinymind::buildQBandEdgesFromHz(64, 6400.0, hz, 5, edges));
+    const uint16_t expected[5] = {0, 0, 1, 1, 33};
+    BOOST_TEST(edges == expected, boost::test_tools::per_element());
+    BOOST_TEST(tinymind::buildQBandEdgesFromHz(262144, 1.0, hz, 5, edges));
+    BOOST_TEST(edges[2] == 65535u);
+    BOOST_TEST(tinymind::buildQBandEdgesFromHz(64, std::numeric_limits<double>::denorm_min(), hz, 5, edges));
     BOOST_TEST(edges[2] == 33u);
-    BOOST_TEST(edges[3] == 0u);
-    tinymind::buildQBandEdgesFromHz(262144, 1.0, hz, 4, edges);
-    BOOST_TEST(edges[1] == 65535u);
+
+    const auto refused = [&edges](const double sampleRate, const double* const f)
+    {
+        std::fill(edges, edges + 5, static_cast<uint16_t>(7));
+        const bool built = tinymind::buildQBandEdgesFromHz(64, sampleRate, f, 5, edges);
+        return !built && (std::count(edges, edges + 5, static_cast<uint16_t>(0)) == 5);
+    };
+    const double badRates[] = {0.0, -0.0, -6400.0, infinity, -infinity, nan};
+    for (const double rate : badRates)
+    {
+        BOOST_TEST(refused(rate, hz), "sample rate " << rate);
+    }
+    for (std::size_t i = 0; i < 5; ++i)
+    {
+        double f[5] = {0.0, 100.0, 200.0, 300.0, 400.0};
+        f[i] = nan;
+        BOOST_TEST(refused(6400.0, f), "edge " << i);
+        if (i > 0)
+        {
+            f[i] = 100.0 * static_cast<double>(i - 1) - 1e-9;
+            BOOST_TEST(refused(6400.0, f), "edge " << i);
+        }
+    }
 }
 
 BOOST_AUTO_TEST_CASE(qfeatures_bands_stop_at_the_last_bin)

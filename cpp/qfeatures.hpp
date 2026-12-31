@@ -925,22 +925,35 @@ namespace tinymind {
      * count - 1], for an n_fft-point FFT at sample_rate: a band from f_lo
      * to f_hi covers the bins whose frequency k * sample_rate / n_fft lies
      * in [f_lo, f_hi), so edge e becomes ceil(e * n_fft / sample_rate),
-     * limited to n_fft / 2 + 1; an edge that is no number, as at a
-     * sample_rate of 0, becomes 0. Pass count = num_bands + 1 and give the
-     * result to buildQBandsFromEdges.
+     * limited to n_fft / 2 + 1 (and to 65,535); an edge below 0 becomes 0,
+     * and an infinite one the limit. Pass count = num_bands + 1 and give the
+     * result to buildQBandsFromEdges. Returns false, and sets every edge to
+     * 0, which makes every band empty, if sample_rate is not finite and
+     * above 0, or if an edge is a NaN or lower than the one before it.
      */
-    inline void buildQBandEdgesFromHz(std::size_t n_fft, double sample_rate, const double* edges_hz,
+    inline bool buildQBandEdgesFromHz(std::size_t n_fft, double sample_rate, const double* edges_hz,
                                       std::size_t count, uint16_t* edges)
     {
         const std::size_t bins = n_fft / 2 + 1;
         const double limit = (bins < 65535u) ? static_cast<double>(bins) : 65535.0;
+        bool usable = (sample_rate > 0.0) && std::isfinite(sample_rate);
         for (std::size_t i = 0; i < count; ++i)
         {
+            usable = usable && !std::isnan(edges_hz[i]) && ((i == 0u) || (edges_hz[i] >= edges_hz[i - 1u]));
+        }
+        for (std::size_t i = 0; i < count; ++i)
+        {
+            if (!usable)
+            {
+                edges[i] = 0;
+                continue;
+            }
             double bin = std::ceil(edges_hz[i] * static_cast<double>(n_fft) / sample_rate);
             bin = (bin > 0.0) ? bin : 0.0; // a NaN too
             bin = (bin > limit) ? limit : bin;
             edges[i] = static_cast<uint16_t>(bin);
         }
+        return usable;
     }
 
     /**

@@ -53,6 +53,7 @@
 #include "../qanfis.hpp"
 
 #include <algorithm>
+#include <limits>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -65,8 +66,8 @@ namespace tinymind {
      *
      * scale is always strictly positive (a degenerate zero range, or one so
      * narrow that scale would be 0, falls back to scale = 1.0), unless the
-     * range holds a NaN: scale is then a NaN, so test isUsableScale(scale)
-     * before using the parameters. zero_point is
+     * range holds a NaN or is reversed: scale is then a NaN, so test
+     * isUsableScale(scale) before using the parameters. zero_point is
      * held as int32 to keep arithmetic head room; callers narrow it to the
      * destination storage type when writing the per-tensor metadata.
      */
@@ -133,17 +134,29 @@ namespace tinymind {
      * such that the float zero is exactly representable. The zero_point is
      * the integer value that decodes back to 0.0; it is clamped into
      * [qmin, qmax] so it is always a legal storage value.
+     *
+     * scale is a NaN, and zero_point is qmin, for a reversed range: fmin
+     * above fmax, or qmin above qmax. An end given as 0 only says that the
+     * range starts or ends there, so (0, fmax) with a negative fmax is the
+     * range [0, 0]: what a ReLU makes of inputs that are all negative.
      */
     inline AffineParams computeAffineParamsAsymmetric(float fmin, float fmax,
                                                       int32_t qmin, int32_t qmax)
     {
         AffineParams out;
 
+        if ((fmin > fmax && fmin != 0.0f && fmax != 0.0f) || qmin > qmax)
+        {
+            out.scale = std::numeric_limits<float>::quiet_NaN();
+            out.zero_point = qmin;
+            return out;
+        }
+
         // Extend the range to include 0 so the zero_point lands on the grid.
         if (fmin > 0.0f) fmin = 0.0f;
         if (fmax < 0.0f) fmax = 0.0f;
 
-        const float qrange = static_cast<float>(qmax - qmin);
+        const float qrange = static_cast<float>(static_cast<int64_t>(qmax) - qmin);
         if (fmax == fmin || qrange == 0.0f)
         {
             out.scale = 1.0f;
@@ -170,7 +183,9 @@ namespace tinymind {
      *
      * Picks scale so that max(|fmin|, |fmax|) maps to qmax_signed. Weights
      * are typically calibrated this way with qmax_signed = 127, which leaves
-     * -128 unused but allows safe negation in the multiply path.
+     * -128 unused but allows safe negation in the multiply path. scale is a
+     * NaN for a negative qmax_signed. The order of fmin and fmax makes no
+     * difference.
      */
     inline AffineParams computeAffineParamsSymmetric(float fmin, float fmax,
                                                      int32_t qmax_signed)
@@ -183,7 +198,13 @@ namespace tinymind {
         // abs_max is kept by the comparison if it is a NaN; abs_min needs the test.
         const float absmax = (abs_min > abs_max || std::isnan(abs_min)) ? abs_min : abs_max;
 
-        if (absmax == 0.0f || qmax_signed <= 0)
+        if (qmax_signed < 0)
+        {
+            out.scale = std::numeric_limits<float>::quiet_NaN();
+            return out;
+        }
+
+        if (absmax == 0.0f || qmax_signed == 0)
         {
             out.scale = 1.0f;
             return out;
@@ -255,6 +276,7 @@ namespace tinymind {
      * scale; zero_point is implicitly 0. scales_out must hold num_channels
      * floats. A channel with a NaN among its weights gets the scale NaN, one
      * of zeros, or of weights so small that its scale would be 0, scale 1.
+     * Every scale is a NaN for a negative qmax_signed.
      */
     inline void computePerChannelSymmetricScales(const float* weights,
                                                  std::size_t num_channels,
@@ -274,7 +296,11 @@ namespace tinymind {
                 if (a > absmax || std::isnan(a)) absmax = a;
             }
 
-            if (absmax == 0.0f || qmax_signed <= 0)
+            if (qmax_signed < 0)
+            {
+                scales_out[c] = std::numeric_limits<float>::quiet_NaN();
+            }
+            else if (absmax == 0.0f || qmax_signed == 0)
             {
                 scales_out[c] = 1.0f;
             }

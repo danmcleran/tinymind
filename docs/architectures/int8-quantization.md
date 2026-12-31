@@ -570,6 +570,7 @@ A scale has to be finite and above zero. With any other scale (0, a negative num
 
 - Functions that write tables or parameters through a pointer or a reference (`buildQLSTMParams`, `buildQSigmoidLUT`, `buildQDetectionCenterTable`, `quantizeQGRUBiases` and so on) return `false` for such a scale, and for a NaN or an infinity among the coefficients or biases they convert. What they write then is defined but of no use.
 - Functions that return their result by value (`buildRequantizer`, `buildRescaler`, `buildQMulRequantizer`, `buildQAddParams`, `computeAffineParams*`) cannot report it. Test the scale with `isUsableScale(scale)` from `qaffine.hpp`.
+- A reversed range (`fmin` above `fmax`, or `qmin` above `qmax`) makes `computeAffineParamsAsymmetric` return a NaN scale. An end given as 0 is not reversed: `(0, fmax)` with a negative `fmax` is what a ReLU makes of inputs that are all negative, and gives the grid of an all-zero tensor.
 - A NaN among the calibration samples or weights is kept, not skipped: the three observers, `computeAffineParams*`, `computePerChannelSymmetricScales` and `quantizeInt4PerChannel` then give a NaN, which `isUsableScale` refuses.
 
 ```cpp

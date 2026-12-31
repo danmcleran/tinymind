@@ -24,6 +24,7 @@ SOFTWARE.
 bit for bit, by compiling the header into small drivers. Run with
 `make test` (numpy and a host g++)."""
 
+import math
 import os
 import shutil
 import subprocess
@@ -277,6 +278,17 @@ class MirrorTest(unittest.TestCase):
                 self.assertEqual(twiddles, np.column_stack([c, s]).ravel().tolist())
                 self.assertEqual(edges, tf.log_spaced_band_edges(first, end, bands).tolist())
                 self.assertEqual(hz_edges, tf.band_edges_from_hz(n, 3200.0, HZ_EDGES).tolist())
+
+    def test_unusable_band_edges_are_refused(self):
+        for rate in (0.0, -3200.0, math.inf, math.nan):
+            with self.assertRaisesRegex(ValueError, "sample rate"):
+                tf.band_edges_from_hz(64, rate, [0.0, 100.0])
+        for hz in ([100.0, 99.0], [math.nan, 100.0], [0.0, math.nan]):
+            with self.assertRaisesRegex(ValueError, "band edge"):
+                tf.band_edges_from_hz(64, 3200.0, hz)
+        self.assertEqual(tf.band_edges_from_hz(64, 6400.0, [-math.inf, -1.0, 100.0, 100.0, math.inf]).tolist(),
+                         [0, 0, 1, 1, 33])
+        self.assertEqual(tf.band_edges_from_hz(262144, 1.0, [100.0]).tolist(), [65535])
 
     def test_impossible_band_tables_are_refused(self):
         for first, end, bands in ((1, 33, 0), (0, 33, 4), (3, 5, 4), (5, 3, 1), (1, 65536, 4)):
