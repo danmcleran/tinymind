@@ -2571,6 +2571,17 @@ BOOST_AUTO_TEST_CASE(calibration_refuses_a_reversed_range)
     computePerChannelSymmetricScales(weights, 2, 1, -1, scales);
     BOOST_TEST(!isUsableScale(scales[0]));
     BOOST_TEST(!isUsableScale(scales[1]));
+
+    // A NaN is kept on an integer range of a single value too.
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    BOOST_TEST(std::isnan(computeAffineParamsAsymmetric(nan, 1.0f, 0, 0).scale));
+    BOOST_TEST(std::isnan(computeAffineParamsAsymmetric(-1.0f, nan, 0, 0).scale));
+    BOOST_TEST(std::isnan(computeAffineParamsSymmetric(nan, 1.0f, 0).scale));
+    BOOST_TEST(std::isnan(computeAffineParamsSymmetric(-1.0f, nan, 0).scale));
+    const float oneNan[2] = {1.0f, nan};
+    computePerChannelSymmetricScales(oneNan, 2, 1, 0, scales);
+    BOOST_TEST(scales[0] == 1.0f);
+    BOOST_TEST(std::isnan(scales[1]));
 }
 
 // The smallest range whose scale is not 0, and the one below it.
