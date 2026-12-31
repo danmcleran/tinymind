@@ -130,6 +130,9 @@ records, generated = generate_model(
   * `PercentileObserver`    -- e.g. 0.05 / 99.95 percentile clipping
   * `KLDivergenceObserver`  -- TensorRT-style entropy calibration
 
+A NaN or an infinity in the calibration data, in a layer's output, or in a
+weight or bias stops the import with an error that names the tensor or layer.
+
 Match each layer's output statistics: heavy-tail activations want
 percentile or KL; bounded post-ReLU/post-sigmoid tensors do fine with
 MinMax.

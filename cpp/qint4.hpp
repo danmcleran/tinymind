@@ -553,9 +553,11 @@ namespace tinymind {
     /**
      * Symmetric per-channel int4 quantization of a [channels][per_channel]
      * float matrix: scale_c = max_i |w[c][i]| / 7 and q = round(w / scale_c)
-     * in -7..7 (the symmetric range; -8 is not used). A channel of zeros gets
-     * scale 1 and all-zero codes; a weight that is a NaN gets code 0. Writes channels * per_channel int8 codes
-     * (pack them with packInt4) and channels scales.
+     * in -7..7 (the symmetric range; -8 is not used). A channel of zeros, or
+     * of weights so small that scale_c would be 0, gets scale 1 and all-zero
+     * codes. A channel with a NaN gets the scale NaN and all-zero codes.
+     * Writes channels * per_channel int8 codes (pack them with packInt4) and
+     * channels scales.
      */
     inline void quantizeInt4PerChannel(const float* weights, std::size_t channels, std::size_t per_channel,
                                        int8_t* codes, float* scales)
@@ -567,9 +569,11 @@ namespace tinymind {
             for (std::size_t i = 0; i < per_channel; ++i)
             {
                 const float a = std::fabs(w[i]);
-                largest = (a > largest) ? a : largest;
+                // Once largest is a NaN, no comparison replaces it.
+                largest = (a > largest || std::isnan(a)) ? a : largest;
             }
-            const float scale = (largest > 0.0f) ? largest / 7.0f : 1.0f;
+            const float quotient = largest / 7.0f;
+            const float scale = (quotient == 0.0f) ? 1.0f : quotient;
             scales[c] = scale;
             for (std::size_t i = 0; i < per_channel; ++i)
             {

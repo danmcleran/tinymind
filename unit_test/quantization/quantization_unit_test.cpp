@@ -39,6 +39,7 @@
 #include <type_traits>
 #include <utility>
 #include <cmath>
+#include <limits>
 #include <tuple>
 #include <memory>
 #include <vector>
@@ -2469,6 +2470,130 @@ BOOST_AUTO_TEST_CASE(kl_divergence_observer_does_not_pin_to_smallest_candidate)
         if (std::abs(x) > threshold) ++clipped;
     }
     BOOST_TEST(clipped < static_cast<std::size_t>(kN / 1000));
+}
+
+// A NaN among the calibration data once vanished: every comparison with it is
+// false, so the range looked valid. It now reaches the range and the scale.
+BOOST_AUTO_TEST_CASE(calibration_ranges_keep_a_nan)
+{
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+    for (std::size_t position = 0; position < 3; ++position)
+    {
+        float xs[3] = {-1.0f, 2.0f, 0.5f};
+        xs[position] = nan;
+
+        RangeObserver range;
+        range.observe(xs, 3);
+        BOOST_TEST(range.has_data);
+        BOOST_TEST(std::isnan(range.min_value));
+        BOOST_TEST(std::isnan(range.max_value));
+        BOOST_TEST(std::isnan(computeAffineParamsAsymmetric(range.min_value, range.max_value, -128, 127).scale));
+        BOOST_TEST(std::isnan(computeAffineParamsSymmetric(range.min_value, range.max_value, 127).scale));
+        range.reset();
+        range.observe(1.0f);
+        BOOST_TEST(range.max_value == 1.0f);
+
+        PercentileObserver percentile;
+        percentile.observe(xs, 3);
+        float low = 0.0f;
+        float high = 0.0f;
+        percentile.rangeAtPercentile(0.0f, 100.0f, low, high);
+        BOOST_TEST(std::isnan(low));
+        BOOST_TEST(std::isnan(high));
+
+        KLDivergenceObserver divergence;
+        divergence.observeAbsRange(xs, 3);
+        divergence.observeHistogram(xs, 3);
+        BOOST_TEST(std::isnan(divergence.computeThreshold()));
+
+        // The other channel is not affected.
+        float weights[6] = {-1.0f, 2.0f, 0.5f, -1.27f, 0.5f, 0.0f};
+        weights[position] = nan;
+        float scales[2] = {0.0f, 0.0f};
+        computePerChannelSymmetricScales(weights, 2, 3, 127, scales);
+        BOOST_TEST(std::isnan(scales[0]));
+        BOOST_TEST(scales[1] == 1.27f / 127.0f);
+    }
+
+    // One bound is enough.
+    BOOST_TEST(std::isnan(computeAffineParamsSymmetric(nan, 1.0f, 127).scale));
+    BOOST_TEST(std::isnan(computeAffineParamsSymmetric(-1.0f, nan, 127).scale));
+    BOOST_TEST(std::isnan(computeAffineParamsAsymmetric(nan, 1.0f, -128, 127).scale));
+    BOOST_TEST(std::isnan(computeAffineParamsAsymmetric(-1.0f, nan, -128, 127).scale));
+
+    // A NaN that only the second pass sees.
+    KLDivergenceObserver late;
+    late.observeAbsRange(1.0f);
+    late.observeHistogram(0.5f);
+    late.observeHistogram(nan);
+    BOOST_TEST(std::isnan(late.computeThreshold()));
+
+    // Infinity over infinity is a NaN as well, which was then cast to an index.
+    KLDivergenceObserver infinite;
+    infinite.observeAbsRange(-inf);
+    infinite.observeHistogram(-inf);
+    BOOST_TEST(infinite.computeThreshold() == inf);
+}
+
+// The smallest range whose scale is not 0, and the one below it.
+BOOST_AUTO_TEST_CASE(calibration_scale_of_a_tiny_range)
+{
+    const float step = std::numeric_limits<float>::denorm_min();
+    // The quotient is rounded to a whole number of steps.
+    const float inside = 128.0f * step;
+    const float outside = 63.0f * step;
+    BOOST_TEST(computeAffineParamsAsymmetric(0.0f, inside, -128, 127).scale == step);
+    BOOST_TEST(computeAffineParamsAsymmetric(0.0f, outside, -128, 127).scale == 1.0f);
+    BOOST_TEST(computeAffineParamsAsymmetric(0.0f, outside, -128, 127).zero_point == -128);
+    BOOST_TEST(computeAffineParamsSymmetric(-inside, 0.0f, 127).scale == step);
+    BOOST_TEST(computeAffineParamsSymmetric(-outside, 0.0f, 127).scale == 1.0f);
+
+    const float weights[2] = {inside, -outside};
+    float scales[2] = {0.0f, 0.0f};
+    computePerChannelSymmetricScales(weights, 2, 1, 127, scales);
+    BOOST_TEST(scales[0] == step);
+    BOOST_TEST(scales[1] == 1.0f);
+
+    // Divided by 7, 4 steps round to 1 and 3 steps to 0.
+    const float int4Weights[2] = {4.0f * step, 3.0f * step};
+    int8_t codes[2] = {5, 5};
+    tinymind::quantizeInt4PerChannel(int4Weights, 2, 1, codes, scales);
+    BOOST_TEST(scales[0] == step);
+    BOOST_TEST(static_cast<int>(codes[0]) == 4);
+    BOOST_TEST(scales[1] == 1.0f);
+    BOOST_TEST(static_cast<int>(codes[1]) == 0);
+}
+
+BOOST_AUTO_TEST_CASE(kl_divergence_observer_limits_samples_past_the_range)
+{
+    // So far past the last bin that the cast to an index was undefined.
+    KLDivergenceObserver obs;
+    obs.observeAbsRange(1.0e-30f);
+    obs.observeHistogram(std::nextafter(1.0e-30f, 0.0f));
+    obs.observeHistogram(1.0e-30f);
+    obs.observeHistogram(-std::numeric_limits<float>::max());
+    obs.observeHistogram(std::numeric_limits<float>::infinity());
+    BOOST_TEST(obs.histogram[KLDivergenceObserver::kNumBins - 1] == 4u);
+}
+
+BOOST_AUTO_TEST_CASE(percentile_observer_limits_the_percentiles)
+{
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float xs[] = {3.0f, 1.0f, 2.0f};
+    // At the limits, past them, and a NaN.
+    const float lower[] = {0.0f, -1.0f, -std::numeric_limits<float>::max(), nan};
+    const float upper[] = {100.0f, 101.0f, std::numeric_limits<float>::max(), nan};
+    for (std::size_t i = 0; i < 4; ++i)
+    {
+        PercentileObserver obs;
+        obs.observe(xs, 3);
+        float low = 0.0f;
+        float high = 0.0f;
+        obs.rangeAtPercentile(lower[i], upper[i], low, high);
+        BOOST_TEST(low == 1.0f);
+        BOOST_TEST(high == 3.0f);
+    }
 }
 
 BOOST_AUTO_TEST_CASE(kl_divergence_observer_empty_returns_zero)

@@ -52,11 +52,12 @@ from torch.nn.utils import parametrize
 
 def int4_per_channel(w: torch.Tensor) -> tuple:
     """(codes, scales) of w on the code generator's int4 grid: per output
-    channel (dimension 0), scale max |w| / 7 (1 for an all-zero channel),
+    channel (dimension 0), scale max |w| / 7 (1 where that is 0),
     codes round(w / scale) clamped to -7..7, ties away from zero."""
     flat = w.detach().reshape(w.shape[0], -1)
     largest = flat.abs().amax(dim=1)
-    scales = torch.where(largest > 0, largest / 7.0, torch.ones_like(largest))
+    scales = largest / 7.0
+    scales = torch.where(scales == 0, torch.ones_like(scales), scales)
     x = flat / scales[:, None]
     size = x.abs()
     whole = torch.floor(size)
