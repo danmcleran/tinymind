@@ -5,6 +5,11 @@
 #   make -j16       every proof, then confirm every planted defect is caught
 #   make prove      proofs only
 #   make mutants    planted defects only (each must be reported)
+#   make quick      a few fast jobs of each kind, about a minute (CI): a header
+#                   that CBMC no longer reads fails here
+#
+# Every target covers both rounding kinds of qaffine.hpp. A job whose name
+# starts with single_ is built with TINYMIND_SINGLE_ROUNDING=1.
 #
 # Needs cbmc and Bitwuzla on PATH (see ../arm_dsp_dot/README.md):
 #   PATH=$PWD/../arm_dsp_dot/tools:$PWD/../arm_dsp_dot/.venv/bin:$PATH make -j16
@@ -33,15 +38,24 @@ SPLIT := apply_uint8_t_32
 CASES := 19
 CASE_NUMBERS := $(shell seq 0 $$(($(CASES) - 1)))
 
+# SingleRounding differs from DoubleRounding for a right shift only; without
+# one, both run the same function, and a few shifts show that they reach it.
+SINGLE_SHIFTS := -1000 -32 -31 -5 -1 0 $(shell seq 1 31) 32 33 1000
+
 PROOFS := kernels lshift cases \
           $(foreach t,$(APPLY_TYPES),$(foreach s,$(SHIFTS),apply_$(t)_$(s))) \
           $(foreach s,$(SHIFTS),mbqm_$(s)) \
-          $(foreach s,$(ADDIN_SHIFTS),addin_$(s))
+          $(foreach s,$(ADDIN_SHIFTS),addin_$(s)) \
+          $(foreach t,$(APPLY_TYPES),$(foreach s,$(SINGLE_SHIFTS),single_apply_$(t)_$(s))) \
+          $(foreach s,$(SINGLE_SHIFTS),single_mbqm_$(s)) \
+          $(foreach s,$(ADDIN_SHIFTS),single_addin_$(s))
+QUICK  := lshift cases apply_int8_t_7 mbqm_7 addin_3 single_apply_int8_t_7 single_mbqm_7 single_addin_3
 
 # Planted defects, each run at one point where it must be reported:
 #   name := sed expression ; property ; dst type ; shift
 # The sed applies to qaffine.hpp unless MUT_<name>_FILE names another header.
-MUTANTS := threshold nudge rail int32_zp left_limit addin_nudge addin_negative
+MUTANTS := threshold nudge rail int32_zp left_limit addin_nudge addin_negative \
+           single_half single_twice single_addin
 MUT_threshold  := s,(mask >> 1) + ((x < 0) ? 1 : 0),(mask >> 1),
 MUT_threshold_ARGS := APPLY int8_t 31
 MUT_nudge      := s,| static_cast<uint32_t>(0x40000000u);,| static_cast<uint32_t>(0x20000000u);,
@@ -64,8 +78,18 @@ MUT_addin_nudge_ARGS := ADDIN int8_t 3
 MUT_addin_negative := s,(static_cast<uint32_t>(x2) >> 31) \& negativeStep;,(static_cast<uint32_t>(x2) >> 31);,
 MUT_addin_negative_FILE := qadd.hpp
 MUT_addin_negative_ARGS := ADDIN int8_t 0
+# SingleRounding: the low half of its rounding term lost (all of it at shift 1),
+# the one-rounding path taking DoubleRounding's kernel, and the same low word
+# lost in FastAddInput at shift 0.
+MUT_single_half := s,| (half << 31);,| 0u;,
+MUT_single_half_ARGS := APPLY int8_t 1
+MUT_single_twice := s,? detail::multiplyRoundOnceInRange(,? detail::roundingHighMulDivideByPOTInRange(,
+MUT_single_twice_ARGS := APPLY int8_t 7
+MUT_single_addin := s,| ((negativeStep ^ 1u) << 31);,| 0u;,
+MUT_single_addin_FILE := qadd.hpp
+MUT_single_addin_ARGS := ADDIN int8_t 0
 
-.PHONY: all prove mutants clean
+.PHONY: all prove mutants quick ci clean
 all: prove mutants
 
 prove: $(addprefix $(OUT)/,$(addsuffix .proved,$(PROOFS)))
@@ -74,19 +98,31 @@ prove: $(addprefix $(OUT)/,$(addsuffix .proved,$(PROOFS)))
 mutants: $(addprefix $(OUT)/mutant-,$(addsuffix .killed,$(MUTANTS)))
 	@echo "All $(words $(MUTANTS)) planted defects were caught."
 
+quick: $(addprefix $(OUT)/,$(addsuffix .proved,$(QUICK))) $(addprefix $(OUT)/mutant-,nudge.killed single_twice.killed)
+	@echo "The quick requantizer proofs hold, and their planted defects were caught."
+
+# quick with the pinned Bitwuzla (../requirements.txt), built if it is missing.
+ci:
+	$(MAKE) -C ../arm_dsp_dot .venv/.installed
+	PATH="$(abspath ../arm_dsp_dot/tools):$(abspath ../arm_dsp_dot/.venv/bin):$$PATH" $(MAKE) quick
+
 $(OUT):
 	@mkdir -p $@
 
-# $(1) include root, $(2) property, $(3) dst type, $(4) shift, $(5) case ('' for none)
-cbmc_cmd = $(CBMC) harness.cpp --cpp11 -I $(1) -D TM_PROP_$(2) -D TM_DST=$(3) \
+# The rounding kind of a job or mutant, from its name.
+kind = -D TINYMIND_SINGLE_ROUNDING=$(if $(filter single_%,$(1)),1,0)
+
+# $(1) include root, $(2) property, $(3) dst type, $(4) shift, $(5) case ('' for none),
+# $(6) job name
+cbmc_cmd = $(CBMC) harness.cpp --cpp11 -I $(1) $(call kind,$(6)) -D TM_PROP_$(2) -D TM_DST=$(3) \
            $(if $(4),-D TM_SHIFT=$(4)) $(if $(5),-D TM_CASE=$(5)) $(CHECKS)
 
 # A missing function body is a silent unsoundness in CBMC: the call is skipped
 # and its outputs become unconstrained. Fail on it rather than trust the run.
 define run_proof
-	@props=$$(./select_props.sh $(call cbmc_cmd,$(ROOT),$(2),$(3),$(4),$(5))); \
+	@props=$$(./select_props.sh $(call cbmc_cmd,$(ROOT),$(2),$(3),$(4),$(5),$(1))); \
 	test -n "$$props" || { echo "FAIL   $(1) (no properties selected)"; exit 1; }; \
-	$(call cbmc_cmd,$(ROOT),$(2),$(3),$(4),$(5)) $$props $(SOLVER) > $(OUT)/$(1).log 2>&1; rc=$$?; \
+	$(call cbmc_cmd,$(ROOT),$(2),$(3),$(4),$(5),$(1)) $$props $(SOLVER) > $(OUT)/$(1).log 2>&1; rc=$$?; \
 	if grep -q "no body for function" $(OUT)/$(1).log; then \
 	    echo "FAIL   $(1) (missing function model, see $(OUT)/$(1).log)"; exit 1; fi; \
 	if [ $$rc -ne 0 ] || ! grep -q "^VERIFICATION SUCCESSFUL" $(OUT)/$(1).log; then \
@@ -111,6 +147,15 @@ $(OUT)/cases.proved: Makefile
 # last one.
 $(OUT)/apply_%.proved: $(DEPS) | $(OUT)
 	$(call run_proof,apply_$*,APPLY,$(shell echo $* | sed 's/_[^_]*$$//'),$(shell echo $* | sed 's/.*_//'))
+
+$(OUT)/single_apply_%.proved: $(DEPS) | $(OUT)
+	$(call run_proof,single_apply_$*,APPLY,$(shell echo $* | sed 's/_[^_]*$$//'),$(shell echo $* | sed 's/.*_//'))
+
+$(OUT)/single_mbqm_%.proved: $(DEPS) | $(OUT)
+	$(call run_proof,single_mbqm_$*,MBQM,int8_t,$*)
+
+$(OUT)/single_addin_%.proved: $(DEPS) | $(OUT)
+	$(call run_proof,single_addin_$*,ADDIN,int8_t,$*)
 
 # A split job: case_<n>_apply_<type>_<shift> for every case, and the job itself
 # once they and the cases lemma are proved.
@@ -140,9 +185,9 @@ $(OUT)/mutant-%.killed: $(DEPS) | $(OUT)
 	if cmp -s $(ROOT)/$(or $(MUT_$*_FILE),qaffine.hpp) $(OUT)/mutant-$*/$(or $(MUT_$*_FILE),qaffine.hpp); then \
 	    echo "FAIL   mutant $* (sed did not change the header)"; exit 1; fi; \
 	set -- $(MUT_$*_ARGS); \
-	props=$$(./select_props.sh $(CBMC) harness.cpp --cpp11 -I $(OUT)/mutant-$* -D TM_PROP_$$1 -D TM_DST=$$2 \
+	props=$$(./select_props.sh $(CBMC) harness.cpp --cpp11 -I $(OUT)/mutant-$* $(call kind,$*) -D TM_PROP_$$1 -D TM_DST=$$2 \
 	    -D TM_SHIFT=$$3 $(CHECKS)); \
-	$(CBMC) harness.cpp --cpp11 -I $(OUT)/mutant-$* -D TM_PROP_$$1 -D TM_DST=$$2 -D TM_SHIFT=$$3 $(CHECKS) \
+	$(CBMC) harness.cpp --cpp11 -I $(OUT)/mutant-$* $(call kind,$*) -D TM_PROP_$$1 -D TM_DST=$$2 -D TM_SHIFT=$$3 $(CHECKS) \
 	    $$props $(SOLVER) > $(OUT)/mutant-$*.log 2>&1; \
 	if grep -q "^VERIFICATION FAILED" $(OUT)/mutant-$*.log; then \
 	    echo "CAUGHT mutant $* ($$(grep -m1 ': FAILURE' $(OUT)/mutant-$*.log | sed 's/^ *//'))"; touch $@; \

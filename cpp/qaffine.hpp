@@ -104,12 +104,10 @@ namespace tinymind {
      */
     struct DoubleRounding
     {
-        static constexpr bool once = false;
     };
 
     struct SingleRounding
     {
-        static constexpr bool once = true;
     };
 
 #if TINYMIND_SINGLE_ROUNDING
@@ -120,6 +118,24 @@ namespace tinymind {
 
     namespace detail
     {
+        // Whether a kind rounds once. No other type is a rounding kind. (A trait
+        // and not a member of the kinds, because CBMC 5.95, which proves this
+        // header, cannot name a member of a template parameter.)
+        template<typename Rounding>
+        struct RoundsOnce;
+
+        template<>
+        struct RoundsOnce<DoubleRounding>
+        {
+            static constexpr bool value = false;
+        };
+
+        template<>
+        struct RoundsOnce<SingleRounding>
+        {
+            static constexpr bool value = true;
+        };
+
         // roundingDivideByPOT() for an exponent of at most 31.
         inline int32_t roundingDivideByPOTInRange(int32_t x, int32_t exponent)
         {
@@ -302,8 +318,9 @@ namespace tinymind {
                                                  int32_t shift)
     {
         return (shift > 31) ? 0
-            : (DefaultRounding::once ? detail::multiplyOnceInRange(x, multiplier, (shift < -31) ? -31 : shift)
-                                     : detail::multiplyInRange(x, multiplier, (shift < -31) ? -31 : shift));
+            : (detail::RoundsOnce<DefaultRounding>::value
+                ? detail::multiplyOnceInRange(x, multiplier, (shift < -31) ? -31 : shift)
+                : detail::multiplyInRange(x, multiplier, (shift < -31) ? -31 : shift));
     }
 
     template<typename Rounding>
@@ -311,8 +328,9 @@ namespace tinymind {
                                                  int32_t shift)
     {
         return (shift > 31) ? 0
-            : (Rounding::once ? detail::multiplyOnceInRange(x, multiplier, (shift < -31) ? -31 : shift)
-                              : detail::multiplyInRange(x, multiplier, (shift < -31) ? -31 : shift));
+            : (detail::RoundsOnce<Rounding>::value
+                ? detail::multiplyOnceInRange(x, multiplier, (shift < -31) ? -31 : shift)
+                : detail::multiplyInRange(x, multiplier, (shift < -31) ? -31 : shift));
     }
 
     /**
@@ -356,7 +374,7 @@ namespace tinymind {
      * computed exactly, for every shift in [-31, 31].
      *
      * Rounding (DoubleRounding or SingleRounding) is how a right shift rounds.
-     * The proof covers DoubleRounding. The layers hold requantizers of the
+     * The proof covers both kinds. The layers hold requantizers of the
      * default kind.
      */
 /*
@@ -424,7 +442,8 @@ namespace tinymind {
             }
             // The default kind calls the function that the layers call too, so
             // that a build for size keeps one copy.
-            return addZeroPointAndClamp(limitToRail((Rounding_::once == DefaultRounding::once)
+            return addZeroPointAndClamp(limitToRail(
+                (detail::RoundsOnce<Rounding_>::value == detail::RoundsOnce<DefaultRounding>::value)
                 ? multiplyByQuantizedMultiplier(static_cast<int32_t>(acc), multiplier, shift)
                 : multiplyByQuantizedMultiplier<Rounding_>(static_cast<int32_t>(acc), multiplier, shift)));
         }
@@ -437,7 +456,7 @@ namespace tinymind {
         // TINYMIND_SPLIT_REQUANTIZER_FORMS for the kernels that use it.
         DstStorageType applyOneRounding(SrcAccumType acc) const
         {
-            return addZeroPointAndClamp(Rounding_::once
+            return addZeroPointAndClamp(detail::RoundsOnce<Rounding_>::value
                 ? detail::multiplyRoundOnceInRange(static_cast<int32_t>(acc), multiplier, shift)
                 : detail::roundingHighMulDivideByPOTInRange(static_cast<int32_t>(acc), multiplier, shift));
         }
@@ -452,7 +471,7 @@ namespace tinymind {
             {
                 // The common case (scale ratio below 0.25): one 64-bit
                 // addition and shift that match the form below bit for bit.
-                scaled = Rounding_::once
+                scaled = detail::RoundsOnce<Rounding_>::value
                     ? detail::multiplyRoundOnceInRange(static_cast<int32_t>(acc), multiplier, shift)
                     : detail::roundingHighMulDivideByPOTInRange(static_cast<int32_t>(acc), multiplier, shift);
             }
@@ -462,7 +481,7 @@ namespace tinymind {
                 // overflows (UB) for a large accumulator under a scale ratio
                 // above 1, where the result can only saturate anyway. In
                 // contract the two forms agree bit for bit.
-                scaled = limitToRail(Rounding_::once
+                scaled = limitToRail(detail::RoundsOnce<Rounding_>::value
                     ? detail::multiplyOnceInRange(static_cast<int32_t>(acc), multiplier, shift)
                     : detail::multiplyInRange(static_cast<int32_t>(acc), multiplier, shift));
             }
@@ -945,7 +964,7 @@ namespace tinymind {
             // point already in nudgeHigh.
             DstStorageType apply(int32_t acc) const
             {
-                if (Rounding_::once)
+                if (detail::RoundsOnce<Rounding_>::value)
                 {
                     return static_cast<DstStorageType>(Range::saturate(applyOnce(acc)));
                 }
@@ -967,7 +986,7 @@ namespace tinymind {
             // -O2 on the Cortex-M4.
             int32_t applyUnsaturated(int32_t acc) const
             {
-                if (Rounding_::once)
+                if (detail::RoundsOnce<Rounding_>::value)
                 {
                     return applyOnce(acc);
                 }

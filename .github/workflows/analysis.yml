@@ -303,6 +303,12 @@ jobs:
       - name: Prove the SMLAD dot product
         if: needs.changes.outputs.code == 'true'
         run: make -C unit_test/formal/arm_dsp_dot ci -j"$(nproc)"
+      # The full requantizer proof takes CPU-hours and is run by hand. A few of
+      # its jobs run here, so that a change CBMC cannot read, or one that breaks
+      # the proof everywhere, does not wait for that.
+      - name: Quick subset of the requantizer proof
+        if: needs.changes.outputs.code == 'true'
+        run: make -C unit_test/formal/requantizer ci -j"$(nproc)"
 
   misra:
     name: MISRA C:2012 (advisory)

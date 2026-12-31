@@ -68,7 +68,7 @@ namespace qresize_test
                                       + at(y1, x1) * (iy - (1 << 10) * y0) * (ix - (1 << 10) * x0);
                     // TFLite Micro's two builds: ties up, or away from zero.
                     const int64_t round = (sum > 0) ? (1 << 19) : -(1 << 19);
-                    const int64_t nearest = tinymind::DefaultRounding::once
+                    const int64_t nearest = tinymind::detail::RoundsOnce<tinymind::DefaultRounding>::value
                         ? ((sum + (1 << 19)) >> 20) : ((sum + round) / (1 << 20));
                     out[static_cast<std::size_t>((y * ow + x) * c + k)] = static_cast<int8_t>(nearest);
                 }

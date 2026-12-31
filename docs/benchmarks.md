@@ -27,7 +27,38 @@ Since these runs, v29.0 added checks of biases (#432) and requantizer shifts (#4
 | L031 | MLP | `-O2` | 33,010 | 35,198 (+6.6%) |
 | L031 | MLP | `-O3` | 32,644 | 35,503 (+8.8%) |
 
-The images also grow, by 1.2 to 2.5 KB for the bias check. The H753 was not timed again.
+The images also grow, by 1.2 to 2.5 KB for the bias check. The H753 was timed again later, [with both kinds of rounding](#double-and-single-rounding).
+
+## Double and single rounding
+
+tinymind can rescale int32 values with one rounding, as TFLite Micro does since 2026-12-16, or with two, which is still its default ([Rounding once or twice](architectures/int8-quantization.md#rounding-once-or-twice)). These are the same models built both ways, in cycles per inference, measured on 2026-12-31 with GCC. The outputs matched the host's for the same kind of rounding, hash for hash.
+
+| Board | Model | Flags | Double (default) | Single |
+|---|---|---|---:|---:|
+| F411 | MLP, scalar | `-O3` | 14,304 | 14,586 (+2.0%) |
+| F411 | MLP, SMLAD | `-O3` | 10,373 | 10,461 (+0.8%) |
+| F411 | KWS, scalar | `-O3` | 180,564 | 189,481 (+4.9%) |
+| F411 | KWS, SMLAD | `-O3` | 169,464 | 178,309 (+5.2%) |
+| F411 | MLPerf Tiny KWS, scalar | `-O3` | 12,147,189 | 12,890,193 (+6.1%) |
+| F411 | MLPerf Tiny KWS, SMLAD | `-O3` | 8,092,150 | 7,808,420 (−3.5%) |
+| F411 | ResNet-8, scalar | `-O3` | 50,026,039 | 49,862,764 (−0.3%) |
+| F411 | ResNet-8, SMLAD | `-O3` | 27,131,755 | 26,737,153 (−1.5%) |
+| H753 | MLP, scalar | `-O3` | 7,749 | 7,840 (+1.2%) |
+| H753 | MLP, SMLAD | `-O3` | 5,110 | 5,077 (−0.6%) |
+| H753 | KWS, scalar | `-O3` | 114,938 | 118,513 (+3.1%) |
+| H753 | KWS, SMLAD | `-O3` | 106,325 | 110,552 (+4.0%) |
+| H753 | MLPerf Tiny KWS, scalar | `-O3` | 6,528,907 | 6,624,770 (+1.5%) |
+| H753 | MLPerf Tiny KWS, SMLAD | `-O3` | 4,645,670 | 4,647,047 (0.0%) |
+| H753 | ResNet-8, scalar | `-O3` | 27,153,151 | 26,991,838 (−0.6%) |
+| H753 | ResNet-8, SMLAD | `-O3` | 16,729,004 | 17,003,647 (+1.6%) |
+| L031 | MLP | `-O2` | 35,198 | 34,546 (−1.9%) |
+| L031 | MLP | `-O3` | 35,503 | 35,122 (−1.1%) |
+| L031 | KWS | `-O2` | 786,350 | 737,218 (−6.2%) |
+| L031 | KWS | `-O3` | 713,074 | 664,319 (−6.8%) |
+
+Neither kind is faster everywhere. On the Cortex-M0+, single rounding saves 1% to 7%, because one rounding takes fewer instructions there. On the Cortex-M4 and Cortex-M7 it lies between 3.5% faster and 6.1% slower, depending on the model and on whether SMLAD is on, so choose the kind that matches the TFLite Micro your model has to agree with, not the faster one. On the F411, the KWS model's extra cycles are all in its first layer, the 3x3 convolution over one input channel (109k cycles with double rounding, 121k with single); its other layers take the same time within 2%. The images' code and constants differ by less than 0.7 KB in the MLP and the KWS model. The default's images are byte for byte those from before the option existed.
+
+`make ROUNDING=single` in `benchmarks/framework_comparison_f411` builds the tinymind images with single rounding.
 
 ## Setup
 

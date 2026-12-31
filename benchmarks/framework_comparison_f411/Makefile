@@ -144,6 +144,18 @@ else ifneq ($(TOOLCHAIN),gcc)
   $(error TOOLCHAIN must be gcc or clang)
 endif
 
+# ROUNDING=single builds the tinymind images with TINYMIND_SINGLE_ROUNDING=1, in
+# build directories and results files of their own (raw_*_single.txt). TFLM
+# (TFLM_REV) and emlearn round twice and are left out, and the output hashes
+# are other ones: `make host-check ROUNDING=single` prints the host's.
+ROUNDING ?= double
+ifeq ($(ROUNDING),single)
+  B   := $(B)-single
+  RAW := $(basename $(RAW))_single.txt
+else ifneq ($(ROUNDING),double)
+  $(error ROUNDING must be double or single)
+endif
+
 # Which ST-LINK to flash and read. With one probe attached it is found on its
 # own; with several, STLINK=<serial> picks one (`make stlink` lists them), on
 # the command line, in the environment, or in an untracked local.mk (which can
@@ -184,7 +196,8 @@ EEG      = $(TM)/examples/tflite_eegnet_int8
 ifeq ($(SUITE),eeg)
   EEG_INC = -I$(EEG) -Igen/eeg
 endif
-TM_INC   = -I$(TM)/cpp -I$(TM)/cpp/include -I$(TM)/include -DTINYMIND_ENABLE_QUANTIZATION=1
+ROUNDING_DEF = $(if $(filter single,$(ROUNDING)),-DTINYMIND_SINGLE_ROUNDING=1)
+TM_INC   = -I$(TM)/cpp -I$(TM)/cpp/include -I$(TM)/include -DTINYMIND_ENABLE_QUANTIZATION=1 $(ROUNDING_DEF)
 DSP      = -DTINYMIND_ENABLE_SIMD_ARM_DSP=1
 TFLM_INC = -isystem $(TFLM) -isystem $(TFLM)/tensorflow/lite/micro/tools/make/downloads/flatbuffers/include \
            -isystem $(TFLM)/tensorflow/lite/micro/tools/make/downloads/gemmlowp \
@@ -254,6 +267,12 @@ ARENA_tflm_cmsis_eeg_swapped_int8 = 17008
 ARENA_tflm_ref_eeg_swapped_int8   = 16928
 
 ifeq ($(TOOLCHAIN),clang)
+  IMAGES      := $(filter tm_%,$(IMAGES))
+  PROF_IMAGES := $(filter tm_%,$(PROF_IMAGES))
+  FIT_IMAGES  :=
+endif
+
+ifeq ($(ROUNDING),single)
   IMAGES      := $(filter tm_%,$(IMAGES))
   PROF_IMAGES := $(filter tm_%,$(PROF_IMAGES))
   FIT_IMAGES  :=
@@ -494,11 +513,14 @@ endif
 probe: $(PROBES:%=$(B)/%_probe.elf) stlink-check
 	@for i in $(PROBES); do $(MAKE) -s BOARD=$(BOARD) SUITE=$(SUITE) LEVEL=$(LEVEL) STLINK=$(STLINK) IMG=$${i}_probe run1 | grep -E "^(name|arena_used|setup_rc)"; done
 
+# The expected hashes in the headers are those of double rounding.
+HOST_CHECK_END = $(if $(filter single,$(ROUNDING)),|| echo "(expected hashes are double rounding's)")
+
 host-check:
 	@mkdir -p build
-	g++ -std=c++17 -O2 -Wall -Wextra -Werror -DTINYMIND_ENABLE_QUANTIZATION=1 -Ifw -Igen/out \
+	g++ -std=c++17 -O2 -Wall -Wextra -Werror -DTINYMIND_ENABLE_QUANTIZATION=1 $(ROUNDING_DEF) -Ifw -Igen/out \
 	    -I$(TM)/cpp -I$(TM)/cpp/include -I$(TM)/include host/tm_check.cpp -o build/tm_check
-	./build/tm_check
+	./build/tm_check $(HOST_CHECK_END)
 
 # Host timing of the same generated models, once per x86 SIMD backend and
 # level. Gates are cumulative, as in a build for a CPU that has them all.
@@ -587,15 +609,15 @@ person-models:
 
 host-check-person: $(foreach f,model.hpp all.hpp rows.hpp data.h,gen/person/person_$(f))
 	@mkdir -p build
-	g++ -std=c++17 -O2 -Wall -Wextra -Werror -DTINYMIND_ENABLE_QUANTIZATION=1 -Ifw -Igen/person \
+	g++ -std=c++17 -O2 -Wall -Wextra -Werror -DTINYMIND_ENABLE_QUANTIZATION=1 $(ROUNDING_DEF) -Ifw -Igen/person \
 	    -I$(TM)/cpp -I$(TM)/cpp/include -I$(TM)/include host/tm_check_person.cpp -o build/tm_check_person
-	./build/tm_check_person
+	./build/tm_check_person $(HOST_CHECK_END)
 
 host-check-mlperf: $(foreach m,kws ic,gen/mlperf/mlperf_$(m)_tinymind.hpp gen/mlperf/mlperf_$(m)_data.h) gen/mlperf/mlperf_sww_stream.hpp
 	@mkdir -p build
-	g++ -std=c++17 -O2 -Wall -Wextra -Werror -DTINYMIND_ENABLE_QUANTIZATION=1 -Ifw -Igen/mlperf \
+	g++ -std=c++17 -O2 -Wall -Wextra -Werror -DTINYMIND_ENABLE_QUANTIZATION=1 $(ROUNDING_DEF) -Ifw -Igen/mlperf \
 	    -I$(TM)/cpp -I$(TM)/cpp/include -I$(TM)/include host/tm_check_mlperf.cpp -o build/tm_check_mlperf
-	./build/tm_check_mlperf
+	./build/tm_check_mlperf $(HOST_CHECK_END)
 
 TFLM_MAKE = $(MAKE) -C $(TFLM) -f tensorflow/lite/micro/tools/make/Makefile \
             TARGET=cortex_m_generic TARGET_ARCH=$(TFLM_ARCH) microlite

@@ -4683,7 +4683,7 @@ BOOST_AUTO_TEST_CASE(qsoftmax_fixedpoint_params_match_tflite_micro)
         // The goldens come from a double-rounding build. A single-rounding one
         // caps the multiplier at 2^30 - 1 instead of 2^31 - 1, which one of
         // them reaches.
-        const bool capped = tinymind::DefaultRounding::once && (g.left_shift > 30);
+        const bool capped = tinymind::detail::RoundsOnce<tinymind::DefaultRounding>::value && (g.left_shift > 30);
         BOOST_TEST(multiplier == (capped ? INT32_MAX - 1 : g.multiplier));
         BOOST_TEST(leftShift == (capped ? 30 : g.left_shift));
         BOOST_TEST(diffMin == (capped ? -1 : g.diff_min));

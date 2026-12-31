@@ -107,7 +107,7 @@ namespace tinymind {
         inline int32_t roundBilinearSum(const int32_t sum)
         {
             const int32_t half = static_cast<int32_t>(1) << 19;
-            if (Rounding::once)
+            if (detail::RoundsOnce<Rounding>::value)
             {
                 return (sum + half) >> 20;
             }

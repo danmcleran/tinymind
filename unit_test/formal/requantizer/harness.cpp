@@ -6,7 +6,10 @@
  *                  behaviour, and equals an independent int64 reference:
  *                  gemmlowp's two-step form (saturating left shift, Q0.31
  *                  doubling high multiply, rounding right shift), then the
- *                  zero point and the [qmin, qmax] clamp, all in int64. This
+ *                  zero point and the [qmin, qmax] clamp, all in int64. With
+ *                  TINYMIND_SINGLE_ROUNDING=1 the reference for a right shift
+ *                  is floor((acc * multiplier + 2^(30 + shift)) /
+ *                  2^(31 + shift)), here and in the two jobs below. This
  *                  covers the one-rounding fast path and the +-2^30 rail of
  *                  the saturating path, which must both give that result.
  *                  For a shift in [-32, 31] the same holds of the private
@@ -25,7 +28,8 @@
  *                  the bound init() enforces, every left_shift 0..29 and
  *                  every multiplier >= 0. Shifts 0..31.
  *   TM_PROP_KERNELS the two 64-bit multiplies (saturatingRoundingDoubling-
- *                  HighMul, roundingHighMulDivideByPOTInRange) cannot overflow
+ *                  HighMul, roundingHighMulDivideByPOTInRange) and
+ *                  SingleRounding's (multiplyRoundOnceInRange) cannot overflow
  *                  for any int32 operands, and the high multiply equals
  *                  gemmlowp's definition. Shift-independent; run once.
  *   TM_PROP_CASES  splitCase() gives every accumulator and multiplier a case
@@ -156,8 +160,28 @@ static int64_t refRoundingDivide(int64_t x, int32_t e)
     return (x + (static_cast<int64_t>(1) << (s - 1)) - ((x < 0) ? 1 : 0)) >> s;
 }
 
+#if TINYMIND_SINGLE_ROUNDING
+// One rounding, ties up, of ab / 2^(31 + e) for e > 0. Past 31 the library
+// defines the result as 0. (The formula agrees, except that INT32_MIN *
+// INT32_MIN is a tie at e == 32.)
+static int64_t refRoundOnce(int64_t ab, int32_t e)
+{
+    if (e > 31)
+    {
+        return 0;
+    }
+    return (ab + (static_cast<int64_t>(1) << (30 + e))) >> (31 + e);
+}
+#endif
+
 static int64_t refScaled(int32_t acc, int32_t multiplier, int32_t shift)
 {
+#if TINYMIND_SINGLE_ROUNDING
+    if (shift > 0)
+    {
+        return refRoundOnce(static_cast<int64_t>(acc) * static_cast<int64_t>(multiplier), shift);
+    }
+#endif
     const int32_t left = (shift < 0) ? -shift : 0;
     const int32_t right = (shift > 0) ? shift : 0;
     return refRoundingDivide(refHighMul(refLeftShiftShaped(acc, left), multiplier), right);
@@ -170,6 +194,12 @@ static int64_t refScaled(int32_t acc, int32_t multiplier, int32_t shift)
 // everything else is refHighMul's own form.
 static int64_t refAddInput(int32_t x2, int32_t m, int32_t e)
 {
+#if TINYMIND_SINGLE_ROUNDING
+    if (e > 0)
+    {
+        return refRoundOnce((static_cast<int64_t>(x2) * static_cast<int64_t>(m)) / 2, e);
+    }
+#endif
     const int64_t x = static_cast<int64_t>(x2) / 2;
     int64_t h;
     if ((x == INT32_MIN) && (m == INT32_MIN))
@@ -306,6 +336,10 @@ int main()
                      "saturatingRoundingDoublingHighMul equals gemmlowp's definition");
     const int32_t r = tinymind::detail::roundingHighMulDivideByPOTInRange(a, b, e);
     (void)r;
+    const int32_t once = nondet_int32();
+    __CPROVER_assume((once >= 1) && (once <= 31));
+    const int32_t s = tinymind::detail::multiplyRoundOnceInRange(a, b, once);
+    (void)s;
 #elif defined(TM_PROP_LSHIFT)
     // The shaped left shift equals the independent definition (acc * 2^left
     // in uint64, saturated to int32), for every accumulator and every left
