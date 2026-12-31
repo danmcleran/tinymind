@@ -248,8 +248,11 @@ namespace tinymind {
      * Host-side: quantize a float beta vector to int32 in the output scale.
      *
      * beta_int[i] = round(beta_real[i] / output_scale).
+     *
+     * Returns false for a scale that isUsableScale() refuses, or a beta that is
+     * not finite.
      */
-    inline void quantizeLayerNormBeta(const float* beta_real,
+    inline bool quantizeLayerNormBeta(const float* beta_real,
                                       std::size_t n,
                                       float output_scale,
                                       int32_t* beta_int_out);
@@ -260,8 +263,10 @@ namespace tinymind {
      * Effective ratio = 1 / ((1 << 28) * output_scale); the (1 << 28)
      * factor unwinds the combined gamma * normalized Q?.28 fixed-point
      * representation produced inside the forward pass.
+     *
+     * Returns false for a scale that isUsableScale() refuses.
      */
-    inline void buildQLayerNormOutputParams(float output_scale,
+    inline bool buildQLayerNormOutputParams(float output_scale,
                                             int32_t& output_multiplier,
                                             int32_t& output_shift);
 
@@ -295,20 +300,23 @@ namespace tinymind {
         }
     }
 
-    inline void quantizeLayerNormBeta(const float* beta_real,
+    inline bool quantizeLayerNormBeta(const float* beta_real,
                                       std::size_t n,
                                       float output_scale,
                                       int32_t* beta_int_out)
     {
+        bool usable = isUsableScale(output_scale);
         for (std::size_t i = 0; i < n; ++i)
         {
+            usable = usable && std::isfinite(beta_real[i]);
             beta_int_out[i] = detail::roundToInt32(
                 static_cast<double>(beta_real[i]) /
                 static_cast<double>(output_scale));
         }
+        return usable;
     }
 
-    inline void buildQLayerNormOutputParams(float output_scale,
+    inline bool buildQLayerNormOutputParams(float output_scale,
                                             int32_t& output_multiplier,
                                             int32_t& output_shift)
     {
@@ -316,6 +324,7 @@ namespace tinymind {
             (static_cast<double>(static_cast<int64_t>(1) << 28) *
              static_cast<double>(output_scale));
         quantizeMultiplier(ratio, output_multiplier, output_shift);
+        return isUsableScale(output_scale);
     }
 
     inline int32_t quantizeLayerNormEpsilon(float epsilon,

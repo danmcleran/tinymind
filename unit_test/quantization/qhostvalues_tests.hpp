@@ -352,8 +352,8 @@ BOOST_AUTO_TEST_CASE(qhostvalues_full_gaussian_refuses_no_number)
 
 BOOST_AUTO_TEST_CASE(qhostvalues_no_number_gives_zero)
 {
-    // The builders that refuse nothing give 0 for a NaN, or the end of the
-    // range nearest to it, on every machine; converting one is undefined.
+    // A caller who ignores a builder's result gets 0 for a NaN, or the end of
+    // the range nearest to it, on every machine; converting one is undefined.
     const float nan = std::numeric_limits<float>::quiet_NaN();
     const float coefficients[2] = {nan, 1.0f};
     const float constant = 1.0f;

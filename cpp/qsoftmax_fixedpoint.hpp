@@ -519,11 +519,14 @@ namespace tinymind {
      * maximum of -65535 steps maps to -10. Pass the float32 scale and beta
      * widened to double, as TFLite does, to get its multiplier exactly.
      * input_shift has this library's sign (negative shifts left).
+     *
+     * Returns false for a scale or beta that isUsableScale() refuses.
      */
-    inline void buildQSoftmaxInt16Params(double input_scale, double beta, int32_t& input_multiplier,
+    inline bool buildQSoftmaxInt16Params(double input_scale, double beta, int32_t& input_multiplier,
                                          int32_t& input_shift)
     {
         quantizeMultiplier(input_scale * beta / (10.0 / 65535.0), input_multiplier, input_shift);
+        return isUsableScale(input_scale) && isUsableScale(beta);
     }
 
 } // namespace tinymind

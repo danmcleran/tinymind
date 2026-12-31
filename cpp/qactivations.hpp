@@ -428,8 +428,10 @@ namespace tinymind {
      * int8 range; any other pair works as long as it covers (0, 1).
      *
      * lut_out must point to a buffer of kQActivationLUTSize int8 entries.
+     *
+     * Returns false for a scale that isUsableScale() refuses.
      */
-    inline void buildQSigmoidLUT(float input_scale, int32_t input_zero_point,
+    inline bool buildQSigmoidLUT(float input_scale, int32_t input_zero_point,
                                  float output_scale, int32_t output_zero_point,
                                  int8_t* lut_out)
     {
@@ -445,6 +447,7 @@ namespace tinymind {
                               y_f / output_scale;
             lut_out[idx] = qSaturateRoundToInt8(y_q);
         }
+        return isUsableScale(input_scale) && isUsableScale(output_scale);
     }
 
     /**
@@ -453,8 +456,10 @@ namespace tinymind {
      * Output range is (-1, 1); a symmetric output calibration with
      * output_scale = 1/128 and output_zero_point = 0 yields the full int8
      * range. Otherwise mirrors buildQSigmoidLUT.
+     *
+     * Returns false for a scale that isUsableScale() refuses.
      */
-    inline void buildQTanhLUT(float input_scale, int32_t input_zero_point,
+    inline bool buildQTanhLUT(float input_scale, int32_t input_zero_point,
                               float output_scale, int32_t output_zero_point,
                               int8_t* lut_out)
     {
@@ -468,6 +473,7 @@ namespace tinymind {
                               y_f / output_scale;
             lut_out[idx] = qSaturateRoundToInt8(y_q);
         }
+        return isUsableScale(input_scale) && isUsableScale(output_scale);
     }
 
     namespace detail {
@@ -510,8 +516,10 @@ namespace tinymind {
      *
      * lut_out must point to a buffer of kQActivationLUTSize int8 entries,
      * indexed as qApplyLUT indexes it (the int8 input plus 128).
+     *
+     * Returns false for a scale that isUsableScale() refuses.
      */
-    inline void buildQGeluLUT(float input_scale, int32_t input_zero_point,
+    inline bool buildQGeluLUT(float input_scale, int32_t input_zero_point,
                               float output_scale, int32_t output_zero_point,
                               bool approximate, int8_t* lut_out)
     {
@@ -527,6 +535,7 @@ namespace tinymind {
                             static_cast<float>(output_zero_point);
             lut_out[idx] = qSaturateRoundToInt8(q);
         }
+        return isUsableScale(input_scale) && isUsableScale(output_scale);
     }
 
     /**
@@ -542,8 +551,11 @@ namespace tinymind {
      *
      * lut_out must point to a buffer of kQActivationLUTSize int8 entries,
      * indexed as qApplyLUT indexes it (the int8 input plus 128).
+     *
+     * Returns false for a scale that isUsableScale() refuses, or an alpha that is
+     * not finite.
      */
-    inline void buildQEluLUT(float input_scale, int32_t input_zero_point,
+    inline bool buildQEluLUT(float input_scale, int32_t input_zero_point,
                              float output_scale, int32_t output_zero_point,
                              float alpha, int8_t* lut_out)
     {
@@ -561,6 +573,7 @@ namespace tinymind {
                             static_cast<float>(output_zero_point);
             lut_out[idx] = qSaturateRoundToInt8(q);
         }
+        return isUsableScale(input_scale) && isUsableScale(output_scale) && std::isfinite(alpha);
     }
 
     /**
@@ -578,8 +591,10 @@ namespace tinymind {
      * its table by up to half an input step (tanh(0) reads -3 steps on a
      * 6 / 32768 input grid). The last entry, at input 32768, only sets the
      * slope of the last interval.
+     *
+     * Returns false for a scale that isUsableScale() refuses.
      */
-    inline void buildQLUT16(double input_scale, int32_t input_zero_point, double output_scale,
+    inline bool buildQLUT16(double input_scale, int32_t input_zero_point, double output_scale,
                             double (*transform)(double), int16_t* lut_out)
     {
         const int steps = 512;
@@ -598,6 +613,7 @@ namespace tinymind {
             }
             lut_out[i] = static_cast<int16_t>(detail::roundToRange(v, -32768, 32767));
         }
+        return isUsableScale(input_scale) && isUsableScale(output_scale);
     }
 
     namespace detail {
@@ -618,20 +634,20 @@ namespace tinymind {
      * 513-entry int16 sigmoid table for qApplyLUT16 (see buildQLUT16);
      * output_scale = 2^-15 covers (0, 1).
      */
-    inline void buildQSigmoidLUT16(double input_scale, int32_t input_zero_point, double output_scale,
+    inline bool buildQSigmoidLUT16(double input_scale, int32_t input_zero_point, double output_scale,
                                    int16_t* lut_out)
     {
-        buildQLUT16(input_scale, input_zero_point, output_scale, detail::logisticTransform, lut_out);
+        return buildQLUT16(input_scale, input_zero_point, output_scale, detail::logisticTransform, lut_out);
     }
 
     /**
      * 513-entry int16 tanh table for qApplyLUT16; output_scale = 2^-15
      * covers (-1, 1).
      */
-    inline void buildQTanhLUT16(double input_scale, int32_t input_zero_point, double output_scale,
+    inline bool buildQTanhLUT16(double input_scale, int32_t input_zero_point, double output_scale,
                                 int16_t* lut_out)
     {
-        buildQLUT16(input_scale, input_zero_point, output_scale, detail::tanhTransform, lut_out);
+        return buildQLUT16(input_scale, input_zero_point, output_scale, detail::tanhTransform, lut_out);
     }
 
     /**
@@ -701,19 +717,25 @@ namespace tinymind {
      * qSigmoidInt16's (multiplier, shift) for an int16 input of scale
      * input_scale (zero point 0), as TFLite Micro prepares its int16
      * LOGISTIC. Pass the tensor's float32 scale.
+     *
+     * Returns false for a scale that isUsableScale() refuses.
      */
-    inline void buildQSigmoidInt16Params(float input_scale, int32_t& multiplier, int32_t& shift)
+    inline bool buildQSigmoidInt16Params(float input_scale, int32_t& multiplier, int32_t& shift)
     {
         detail::sigmoidInt16Params(input_scale, 0, multiplier, shift);
+        return isUsableScale(input_scale);
     }
 
     /**
      * qTanhInt16's (multiplier, shift) for an int16 input of scale
      * input_scale (zero point 0), as TFLite Micro prepares its int16 TANH.
+     *
+     * Returns false for a scale that isUsableScale() refuses.
      */
-    inline void buildQTanhInt16Params(float input_scale, int32_t& multiplier, int32_t& shift)
+    inline bool buildQTanhInt16Params(float input_scale, int32_t& multiplier, int32_t& shift)
     {
         detail::sigmoidInt16Params(input_scale, 1, multiplier, shift);
+        return isUsableScale(input_scale);
     }
 
 } // namespace tinymind
