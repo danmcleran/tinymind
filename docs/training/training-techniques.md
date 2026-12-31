@@ -118,11 +118,13 @@ RMSprop maintains only the second moment (running average of squared gradients) 
 ```cpp
 template<typename ValueType,
          int DecayInt = 0, unsigned long long DecayFrac = QFractionLsbs<ValueType, 9, 10>::value,
-         int EpsilonInt = 0, unsigned long long EpsilonFrac = QFractionLsbs<ValueType, 1, 100000000>::value>
+         int EpsilonInt = 0, unsigned long long EpsilonFrac = QAdamEpsilonLsbs<ValueType, 100>::value>
 struct RmsPropOptimizer
 ```
 
-The defaults are decay = 0.9 and epsilon = 1e-8, rounded to the format (epsilon becomes one LSB). RMSprop's step is about the learning rate per parameter whatever the gradient's scale, so it needs a smaller learning rate than SGD (0.01 rather than SGD's default 0.15). Use `RmsPropOptimizerFloat` for `float`/`double`.
+The fixed-point defaults are decay = 0.9 and the same epsilon as Adam's: 0.039 in Q16.16, 1.5e-4 in Q32.32. The textbook epsilon of 1e-8, which `RmsPropOptimizerFloat` uses, rounds to one LSB in Q16.16, and the squares of small gradients round to zero, so one LSB was then all that limited the step. A Q16.16 network with the default `TruncatePolicy` did not learn that way: over 10 seeds and learning rates from 0.003 to 0.03, a 2-12-2 network stayed at a median accuracy of 52 to 69 % on two tasks (points inside a circle, and points in opposite quadrants) where the current default reaches 93 to 97 %. Up to v29.4 the default epsilon was 1e-8 rounded to the format; to get it back, pass `0, QFractionLsbs<ValueType, 1, 100000000>::value` as the last two parameters. Prefer Q16.16 or wider: Q8.8 with `TruncatePolicy` did not learn these tasks with any epsilon tried.
+
+RMSprop's step is about the learning rate per parameter whatever the gradient's scale, so it needs a smaller learning rate than SGD (0.01 rather than SGD's default 0.15). Use `RmsPropOptimizerFloat` for `float`/`double`.
 
 # Gradient Clipping
 
