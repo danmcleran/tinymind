@@ -17,6 +17,15 @@ This is a sensor-node pipeline that learns what normal vibration looks like on t
 - The score is the weighted distance to the nearest centroid, divided by that cluster's radius, in Q8. The alarm threshold is 1.25 times the largest score seen over a further 60 s of normal running.
 - Three comparison detectors are scored on the same features: the same trainer with the weights off (a plain Euclidean distance), and two Gaussians fitted on the host to the learning frames, one diagonal (`QDiagGaussianAnomaly`) and one with a full covariance matrix (`QGaussianAnomaly`).
 
+## Check the sensor first
+
+The example's sensor always works. On a real device, keep the windows of a faulty sensor away from the trainer and the score:
+
+- **Stuck.** The standard deviation of the raw window, from `QTimeStats` in `cpp/qfeatures.hpp`, is near 0. It is seldom exactly 0, because the converter still adds a little noise. Measure a healthy sensor at rest, and set a minimum below its standard deviation and above the converter's noise alone. If the two are about the same, this check cannot tell a stuck sensor from one at rest.
+- **Saturated.** Count the samples at the sensor's limits, such as 0 and 4095 for a 12-bit converter. The library does not know these limits.
+
+A stuck sensor does the most harm while the trainer learns. A feature that barely moves then gets a weight of up to 256, so its normal values score as anomalies once the sensor works again. In a small simulation with four features of equal spread, one of them stuck during learning and calibration, a threshold that 0.1% of the samples passed while it was stuck was passed by 85% of the normal samples afterwards. The model stays that way until `reset()` and a new learning phase.
+
 ## Build and run
 
 ```bash

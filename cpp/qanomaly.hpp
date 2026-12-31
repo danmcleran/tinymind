@@ -206,6 +206,15 @@ namespace tinymind {
      * learning. setFeatureWeighting(false) before calibrating gives the plain
      * Euclidean distance instead.
      *
+     * Learn and calibrate only on windows of a working sensor (qfeatures.hpp
+     * describes a check). A feature that barely moves during learning, as from
+     * a stuck sensor, gets a weight of up to 256 (65535 in Q8), and once the
+     * sensor works again its normal values score as anomalies. The model stays
+     * that way until reset() and a new learning phase. A healthy feature that
+     * keeps one int8 value throughout learning gets the same weight, so a
+     * change of one step in it can raise an alarm: map it to int8 with a finer
+     * scale, or leave it out.
+     *
      * model() then gives the QKMeansAnomaly (it points into this object). A
      * cluster that no calibration sample reached is left out of the score.
      *
