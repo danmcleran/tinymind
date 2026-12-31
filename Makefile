@@ -496,12 +496,13 @@ check-clang-avx2 :
 
 # The int8 path with TINYMIND_SINGLE_ROUNDING=1 (cpp/qaffine.hpp), which every
 # other target leaves at 0: the quantization suite, scalar and with the AVX2
-# backend, under ASan and UBSan. The two run side by side. Needs an x86 host with
-# AVX2.
+# backend, under ASan and UBSan; the exhaustive suite; and a generated model whose
+# outputs must equal those of a TFLite Micro that rounds once. They run side by
+# side. Needs an x86 host with AVX2.
 SINGLE_ROUNDING_CC = g++ -fsanitize=address,undefined -fno-sanitize-recover=all
 check-single-rounding :
-	@$(MAKE) -j2 single-rounding-scalar single-rounding-avx2
-	@echo "check-single-rounding: the quantization suite passes with single rounding"
+	@$(MAKE) -j$(PAR_JOBS) single-rounding-scalar single-rounding-avx2 single-rounding-exhaustive single-rounding-model
+	@echo "check-single-rounding: the int8 path passes with single rounding"
 
 single-rounding-scalar :
 	@$(MAKE) -C unit_test/quantization single SINGLE_NAME=single CC="$(SINGLE_ROUNDING_CC)"
@@ -509,6 +510,13 @@ single-rounding-scalar :
 single-rounding-avx2 :
 	@$(MAKE) -C unit_test/quantization single SINGLE_NAME=single_avx2 CC="$(SINGLE_ROUNDING_CC)" \
 	  ARCH="-mavx2 -DTINYMIND_ENABLE_SIMD_AVX2=1"
+
+single-rounding-exhaustive :
+	@$(MAKE) -C unit_test/exhaustive CC="g++ -DTINYMIND_SINGLE_ROUNDING=1" OUT=./output/exhaustive_single
+	@cd unit_test/exhaustive/output && ./exhaustive_single
+
+single-rounding-model :
+	@$(MAKE) -C examples/tflite_digits_int8 single CC="$(SINGLE_ROUNDING_CC)"
 
 # Arm A-profile SIMD backends (CI job on the ubuntu-24.04-arm runner; needs an
 # aarch64 Linux host, and qemu-aarch64 for the SVE vector-length sweep). No
@@ -1107,7 +1115,7 @@ check-ci-image :
 .PHONY : check-ci-image check-host-tools
 .PHONY : sanitize cppcheck misra tidy analyze coverage-check header-selfcheck warnings-strict check-cxx14 check-gcc-opt \
          check-clang check-clang-avx2 check-clang-integration check-clang-examples \
-         check-single-rounding single-rounding-scalar single-rounding-avx2 \
+         check-single-rounding single-rounding-scalar single-rounding-avx2 single-rounding-exhaustive single-rounding-model \
          check-msan check-msan-libcxx oracle-soak \
          check-simd-arm check-simd-arm-neon check-simd-arm-dotprod check-simd-arm-clang check-simd-arm-sve check-simd-arm-sve-native \
          check-simd-arm-sve-qemu

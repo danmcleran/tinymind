@@ -31,6 +31,9 @@
 // Built with TINYMIND_ENABLE_FLOAT=0 and TINYMIND_ENABLE_STD=0: the generated
 // model needs no float and no standard library.
 //
+// With TINYMIND_SINGLE_ROUNDING=1 (`make single`) the outputs are checked
+// against a TFLM that rounds its rescaling once instead.
+//
 //   ./tflite_digits_int8            accuracy, agreement with TFLM, CSVs
 //   ./tflite_digits_int8 --golden   int8 outputs of the first 16 test digits
 //   ./tflite_digits_int8 --bench    inference time, as CSV
@@ -42,6 +45,9 @@
 
 #include "model.hpp"
 #include "reference.hpp"
+#if TINYMIND_SINGLE_ROUNDING
+#include "reference_single_rounding.hpp"
+#endif
 
 namespace
 {
@@ -55,6 +61,20 @@ namespace
     int8_t images[digits::kTestCount][digits::kModelInputSize];
     uint8_t pixels[digits::kTestCount][digits::kModelInputSize];
     int labels[digits::kTestCount];
+
+    int8_t tflmOutputs[digits::kTestCount * digits::kModelOutputSize];
+
+    // TFLM's outputs, from a build that rounds the way this one does.
+    void loadTflmOutputs()
+    {
+        std::memcpy(tflmOutputs, digits::kTflmOutput, sizeof(tflmOutputs));
+#if TINYMIND_SINGLE_ROUNDING
+        for (std::size_t i = 0; i < digits::kSingleRoundingCount; ++i)
+        {
+            tflmOutputs[digits::kSingleRoundingOutput[i].index] = digits::kSingleRoundingOutput[i].value;
+        }
+#endif
+    }
 
     bool loadTestSet()
     {
@@ -170,6 +190,7 @@ int main(int argc, char* argv[])
     }
     std::fprintf(results, "\n");
 
+    loadTflmOutputs();
     std::size_t correct = 0;
     std::size_t correctTflm = 0;
     std::size_t correctKeras = 0;
@@ -180,7 +201,7 @@ int main(int argc, char* argv[])
     for (std::size_t n = 0; n < digits::kTestCount; ++n)
     {
         digits::forward(images[n], outputs, arena);
-        const int8_t* tflm = &digits::kTflmOutput[n * digits::kModelOutputSize];
+        const int8_t* tflm = &tflmOutputs[n * digits::kModelOutputSize];
         std::size_t differing = 0;
         for (std::size_t c = 0; c < digits::kModelOutputSize; ++c)
         {

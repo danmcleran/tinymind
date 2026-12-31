@@ -48,7 +48,9 @@ unequal strides (catches KH/KW and stride order), a depthwise convolution
 a wrong flattening order), and a softmax and a sigmoid at the output.
 """
 
+import importlib.metadata
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -85,6 +87,37 @@ except ImportError:  # pragma: no cover - exercised only without the dep
     HAVE_TF_KERAS = False
 
 GXX = shutil.which("g++")
+
+# How the installed TFLite Micro rounds: builds from 2026-12-16 on round their
+# int32 rescaling once (tflite-micro #3933), and the generated models are then
+# compiled with tinymind's single rounding.
+TFLM_FIRST_SINGLE = 20261216
+
+
+def tflm_rounds_once():
+    """From the package's version, 0.dev<yyyymmddhhmmss>."""
+    digits = re.fullmatch(r"0\.dev(\d{8})\d*", importlib.metadata.version("tflite-micro"))
+    if digits is None:
+        raise RuntimeError("cannot tell from its version how this tflite-micro rounds")
+    return int(digits[1]) >= TFLM_FIRST_SINGLE
+
+
+SINGLE = HAVE_STACK and tflm_rounds_once()
+ROUNDING_FLAG = f"-DTINYMIND_SINGLE_ROUNDING={int(SINGLE)}"
+
+
+# TensorFlow Lite's own kernels round twice (as of TensorFlow 2.22.1).
+DOUBLE_FLAG = "-DTINYMIND_SINGLE_ROUNDING=0"
+
+
+def rounded_lut(layer):
+    """The table a build with ROUNDING_FLAG uses."""
+    return layer.lut_single if SINGLE and layer.lut_single is not None else layer.lut
+
+
+def rescale(x, multiplier, shift):
+    """MultiplyByQuantizedMultiplier as the installed TFLite Micro rounds."""
+    return tt.multiply_by_quantized_multiplier(x, multiplier, shift, SINGLE)
 
 
 # ----------------------------------------------------------------------------
@@ -269,7 +302,7 @@ int main()
 """
 
 
-def build_model(blob, workdir, tag, edit=None, **kwargs):
+def build_model(blob, workdir, tag, edit=None, rounding=ROUNDING_FLAG, stderr=None, **kwargs):
     path = os.path.join(workdir, f"{tag}.tflite")
     with open(path, "wb") as f:
         f.write(blob)
@@ -304,9 +337,9 @@ def build_model(blob, workdir, tag, edit=None, **kwargs):
         f.write(driver)
     exe = os.path.join(workdir, f"{tag}_driver")
     subprocess.run([GXX, "-std=c++14", "-O1", "-Wall", "-Wextra", "-Werror", "-Wpedantic",
-                    "-DTINYMIND_ENABLE_QUANTIZATION=1", "-DTINYMIND_ENABLE_FLOAT=0", "-DTINYMIND_ENABLE_STD=0",
+                    "-DTINYMIND_ENABLE_QUANTIZATION=1", rounding, "-DTINYMIND_ENABLE_FLOAT=0", "-DTINYMIND_ENABLE_STD=0",
                     "-I" + os.path.join(REPO, "cpp"), "-I" + os.path.join(REPO, "cpp", "include"),
-                    "-I" + os.path.join(REPO, "include"), "-I" + workdir, src, "-o", exe], check=True)
+                    "-I" + os.path.join(REPO, "include"), "-I" + workdir, src, "-o", exe], check=True, stderr=stderr)
     return exe, layers, gen
 
 
@@ -416,7 +449,7 @@ def build_stream(blob, workdir, tag):
                 .replace("@STREAM@", os.path.basename(streamed)).replace("@NS@", tag))
     exe = os.path.join(workdir, f"{tag}_stream_driver")
     subprocess.run([GXX, "-std=c++14", "-O1", "-Wall", "-Wextra", "-Werror", "-Wpedantic",
-                    "-DTINYMIND_ENABLE_QUANTIZATION=1", "-DTINYMIND_ENABLE_FLOAT=0", "-DTINYMIND_ENABLE_STD=0",
+                    "-DTINYMIND_ENABLE_QUANTIZATION=1", ROUNDING_FLAG, "-DTINYMIND_ENABLE_FLOAT=0", "-DTINYMIND_ENABLE_STD=0",
                     "-I" + os.path.join(REPO, "cpp"), "-I" + os.path.join(REPO, "cpp", "include"),
                     "-I" + workdir, src, "-o", exe], check=True)
     return exe, gen_w, gen_s
@@ -536,7 +569,7 @@ def build_state_model(blob, workdir, tag, **kwargs):
         f.write(driver)
     exe = os.path.join(workdir, f"{tag}_driver")
     subprocess.run([GXX, "-std=c++14", "-O1", "-Wall", "-Wextra", "-Werror", "-Wpedantic",
-                    "-DTINYMIND_ENABLE_QUANTIZATION=1", "-DTINYMIND_ENABLE_FLOAT=0", "-DTINYMIND_ENABLE_STD=0",
+                    "-DTINYMIND_ENABLE_QUANTIZATION=1", ROUNDING_FLAG, "-DTINYMIND_ENABLE_FLOAT=0", "-DTINYMIND_ENABLE_STD=0",
                     "-I" + os.path.join(REPO, "cpp"), "-I" + os.path.join(REPO, "cpp", "include"),
                     "-I" + workdir, src, "-o", exe], check=True)
     return exe, layers, gen
@@ -578,7 +611,7 @@ def stream_reference(layers, frames, wraps):
         if layer.bias is not None:
             sums = sums + np.asarray(layer.bias, dtype=np.int64)
         many = len(layer.multipliers) > 1
-        x = np.array([[min(layer.act_max, max(layer.act_min, layer.output_zp + tt.multiply_by_quantized_multiplier(
+        x = np.array([[min(layer.act_max, max(layer.act_min, layer.output_zp + rescale(
             int(v), layer.multipliers[o * many], -layer.shifts[o * many]))) for o, v in enumerate(row)] for row in sums])
     return x
 
@@ -600,10 +633,10 @@ def svdf_reference(layer, frames, wraps):
     for x in frames:
         state[:, :-1] = state[:, 1:].copy()
         for f, total in enumerate(wf @ (np.asarray(x, dtype=np.int64).reshape(-1) - layer.input_zp)):
-            v = tt.multiply_by_quantized_multiplier(int(total), g["FeatureMultiplier"], -g["FeatureShift"])
+            v = rescale(int(total), g["FeatureMultiplier"], -g["FeatureShift"])
             state[f, -1] = fit(zp + min(lim - 1, max(-lim, v)), lim)
         sums = (wt * (state - zp)).sum(axis=1).reshape(g["NumUnits"], -1).sum(axis=1) + np.asarray(layer.bias, np.int64)
-        outs.append([min(127, max(-128, layer.output_zp + tt.multiply_by_quantized_multiplier(
+        outs.append([min(127, max(-128, layer.output_zp + rescale(
             fit(int(t), 1 << 31), layer.multipliers[0], -layer.shifts[0]))) for t in sums])
     return np.array(outs)
 
@@ -1232,6 +1265,28 @@ class ArithmeticMirrors(unittest.TestCase):
         for x, want in ((5, 2), (6, 2), (7, 2), (-5, -1), (-6, -2), (-7, -2), (1000, 250)):
             self.assertEqual(tt.multiply_by_quantized_multiplier(x, q, s), want, x)
 
+    def test_single_rounding(self):
+        # Once: round(5 * 0.25) = 1, and -1.5 rounds up to -1.
+        q, s = tt.quantize_multiplier_tflite(0.25)
+        for x, want in ((5, 1), (6, 2), (7, 2), (-5, -1), (-6, -1), (-7, -2), (1000, 250)):
+            self.assertEqual(tt.multiply_by_quantized_multiplier(x, q, s, True), want, x)
+        for real in (0.5, 0.75, 1.0, 3.7):   # no right shift: both agree
+            q, s = tt.quantize_multiplier_tflite(real)
+            for x in range(-300, 301):
+                self.assertEqual(tt.multiply_by_quantized_multiplier(x, q, s, True),
+                                 tt.multiply_by_quantized_multiplier(x, q, s), (real, x))
+
+    def test_constants_that_depend_on_the_rounding(self):
+        cg = tt.cg
+        self.assertEqual(cg.softmax_params(0.1), cg.softmax_params(0.1, single=True))
+        # An input scale of 20 is past the single form's cap only, 40 past both.
+        self.assertEqual(cg.softmax_params(20.0), (5 << 28, 31, 0))
+        self.assertEqual(cg.softmax_params(40.0), (tt.INT32_MAX, 31, 0))
+        for scale in (20.0, 40.0):
+            self.assertEqual(cg.softmax_params(scale, single=True), (tt.INT32_MAX - 1, 30, -1))
+        self.assertEqual(cg.per_rounding("a\n", "a\n"), "a\n")
+        self.assertEqual(cg.per_rounding("a\n", "b\n"), "#if TINYMIND_SINGLE_ROUNDING\nb\n#else\na\n#endif\n")
+
     def test_activation_range(self):
         self.assertEqual(tt.activation_range(fb.ACT_NONE, 0.1, 3, "t"), (-128, 127))
         self.assertEqual(tt.activation_range(fb.ACT_RELU, 0.1, 3, "t"), (3, 127))
@@ -1389,7 +1444,7 @@ class ExhaustiveOps(unittest.TestCase):
                 layers = tt.parse_tflite_model(blob)
                 self.assertEqual([l.op_type for l in layers], ["LeakyRelu"])
                 want = tflm_run(blob, q).reshape(-1).astype(int).tolist()
-                self.assertEqual(layers[0].lut, want, (alpha, spread, layers[0].input_scale, layers[0].input_zp))
+                self.assertEqual(rounded_lut(layers[0]), want, (alpha, spread, layers[0].input_scale, layers[0].input_zp))
                 self.assertGreater(len(set(want)), 16)
                 cases += 1
         self.assertEqual(cases, 20)
@@ -1473,8 +1528,9 @@ class ExhaustiveOps(unittest.TestCase):
             for _ in range(200000):
                 si = f(10 ** rng.uniform(-3, 0))
                 so = f(si * f(10 ** rng.uniform(-0.5, 0.3)))
-                single = tt.leaky_relu_table(zi, zo, qm(float(f(f(si * a) / so))), qm(float(f(si / so))))
-                double = tt.leaky_relu_table(zi, zo, qm(float(si) * float(a) / float(so)), qm(float(si) / float(so)))
+                single = tt.leaky_relu_table(zi, zo, qm(float(f(f(si * a) / so))), qm(float(f(si / so))), SINGLE)
+                double = tt.leaky_relu_table(zi, zo, qm(float(si) * float(a) / float(so)),
+                                             qm(float(si) / float(so)), SINGLE)
                 for side, ks in (("identity", range(zi + 128, 256)), ("alpha", range(0, zi + 128))):
                     if side not in found and any(single[k] != double[k] for k in ks):
                         found[side] = (si, so, single, double)
@@ -1485,7 +1541,7 @@ class ExhaustiveOps(unittest.TestCase):
                 blob[offsets[0]:offsets[0] + 4] = struct.pack("<f", float(si))
                 blob[offsets[1]:offsets[1] + 4] = struct.pack("<f", float(so))
                 layers = tt.parse_tflite_model(bytes(blob))
-                self.assertEqual(layers[0].lut, double)
+                self.assertEqual(rounded_lut(layers[0]), double)
                 want = tflm_run(bytes(blob), q).reshape(-1).astype(int).tolist()
                 self.assertEqual(want, double, (alpha, side, float(si), float(so)))
                 self.assertNotEqual(want, single, (alpha, side))
@@ -1540,7 +1596,7 @@ class ExhaustiveOps(unittest.TestCase):
                     q = rng.integers(-128, 128, size=(1,) + shape).astype(np.int8)
                     want = tflm_run(blob, q).reshape(-1).astype(int)
                     acc = (q.reshape(-1, shape[2]).astype(np.int64) - lay.input_zp).sum(axis=0)
-                    got = [max(-128, min(127, tt.multiply_by_quantized_multiplier(
+                    got = [max(-128, min(127, rescale(
                         int(a), lay.multipliers[0], -lay.shifts[0]) + lay.output_zp)) for a in acc]
                     self.assertEqual(got, want.tolist(), (shape, spread))
 
@@ -1694,7 +1750,7 @@ int main()
             with open(src, "w") as f:
                 f.write(main)
             subprocess.run([GXX, "-std=c++14", "-O1", "-Wall", "-Wextra", "-Werror", "-fsanitize=undefined",
-                            "-fno-sanitize-recover=all", "-DTINYMIND_ENABLE_QUANTIZATION=1", "-I",
+                            "-fno-sanitize-recover=all", "-DTINYMIND_ENABLE_QUANTIZATION=1", ROUNDING_FLAG, "-I",
                             os.path.join(REPO, "cpp"), "-I", os.path.join(REPO, "cpp", "include"), src, "-o", exe],
                            check=True)
             out = subprocess.run([exe], check=True, capture_output=True, text=True).stdout
@@ -1770,7 +1826,7 @@ int main()
             with open(src, "w") as f:
                 f.write(self.DRIVER + main)
             subprocess.run([GXX, "-std=c++14", "-O1", "-Wall", "-Wextra", "-Werror", "-fsanitize=undefined",
-                            "-fno-sanitize-recover=all", "-DTINYMIND_ENABLE_QUANTIZATION=1", "-I",
+                            "-fno-sanitize-recover=all", "-DTINYMIND_ENABLE_QUANTIZATION=1", ROUNDING_FLAG, "-I",
                             os.path.join(REPO, "cpp"), "-I", os.path.join(REPO, "cpp", "include"), src, "-o", exe],
                            check=True)
             out = subprocess.run([exe], check=True, capture_output=True, text=True).stdout
@@ -1857,7 +1913,7 @@ class EndToEnd(unittest.TestCase):
                 f.write(FOMO_DRIVER.replace("@HEADER@", "fomo_model.hpp").replace("@NS@", "fomo"))
             dec = os.path.join(d, "fomo_decode")
             subprocess.run([GXX, "-std=c++14", "-O1", "-Wall", "-Wextra", "-Werror", "-Wpedantic",
-                            "-DTINYMIND_ENABLE_QUANTIZATION=1", "-DTINYMIND_ENABLE_FLOAT=0",
+                            "-DTINYMIND_ENABLE_QUANTIZATION=1", ROUNDING_FLAG, "-DTINYMIND_ENABLE_FLOAT=0",
                             "-DTINYMIND_ENABLE_STD=0", "-I" + os.path.join(REPO, "cpp"),
                             "-I" + os.path.join(REPO, "cpp", "include"), "-I" + d, src, "-o", dec], check=True)
             stdin = "".join(" ".join(str(int(v)) for v in row) + "\n" for row in want)
@@ -2002,9 +2058,9 @@ class EndToEnd(unittest.TestCase):
         qs = random_inputs(blob, 32, 17)
         want = tflite_reference_int8_outputs(blob, qs)
         with tempfile.TemporaryDirectory() as d:
-            exe, layers, _ = build_model(blob, d, "gelu")
+            exe, layers, _ = build_model(blob, d, "gelu", rounding=DOUBLE_FLAG)
             got = run_exe(exe, qs)
-            exe_b, _, _ = build_model(blob, d, "gelublob", weights_blob=True)
+            exe_b, _, _ = build_model(blob, d, "gelublob", rounding=DOUBLE_FLAG, weights_blob=True)
             got_b = run_exe(exe_b, qs)
         self.assertEqual([l.op_type for l in layers if l.op_type == "Gelu"], ["Gelu", "Gelu"])
         np.testing.assert_array_equal(got, want)
@@ -2027,6 +2083,13 @@ class EndToEnd(unittest.TestCase):
         qs = random_inputs(blob, 16, 21)
         want = tflm_int8_outputs(blob, qs, False)
         with tempfile.TemporaryDirectory() as d:
+            if SINGLE:
+                # Its LEAKY_RELU table depends on the rounding, and a blob
+                # holds the double one: the build is refused.
+                with self.assertRaises(subprocess.CalledProcessError) as refused:
+                    build_model(blob, d, "eltblob", weights_blob=True, stderr=subprocess.PIPE)
+                self.assertIn(b"holds constants for double rounding", refused.exception.stderr)
+                return
             exe, _, _ = build_model(blob, d, "eltblob", weights_blob=True)
             got = run_exe(exe, qs)
         np.testing.assert_array_equal(got, want)
@@ -2207,9 +2270,9 @@ class EndToEnd(unittest.TestCase):
         qs = random_inputs(blob, 24, 14)
         want = tflite_reference_int8_outputs(blob, qs)
         with tempfile.TemporaryDirectory() as d:
-            exe, layers, _ = build_model(blob, d, "dg")
+            exe, layers, _ = build_model(blob, d, "dg", rounding=DOUBLE_FLAG)
             got = run_exe(exe, qs)
-            exe_b, _, _ = build_model(blob, d, "dgblob", weights_blob=True)
+            exe_b, _, _ = build_model(blob, d, "dgblob", rounding=DOUBLE_FLAG, weights_blob=True)
             got_b = run_exe(exe_b, qs)
         np.testing.assert_array_equal(got, want)
         np.testing.assert_array_equal(got_b, want)
@@ -2299,7 +2362,7 @@ class EndToEnd(unittest.TestCase):
             with tempfile.TemporaryDirectory() as d:
                 with self.assertRaises(subprocess.CalledProcessError):
                     build_model(blob, d, "band", overlap="all")
-                done = subprocess.run([GXX, "-std=c++14", "-fsyntax-only", "-DTINYMIND_ENABLE_QUANTIZATION=1",
+                done = subprocess.run([GXX, "-std=c++14", "-fsyntax-only", "-DTINYMIND_ENABLE_QUANTIZATION=1", ROUNDING_FLAG,
                                        "-I" + os.path.join(REPO, "cpp"), "-I" + os.path.join(REPO, "cpp", "include"),
                                        "-I" + os.path.join(REPO, "include"), "-I" + d,
                                        os.path.join(d, "band_driver.cpp")], capture_output=True, text=True)
@@ -2320,7 +2383,7 @@ class EndToEnd(unittest.TestCase):
             with tempfile.TemporaryDirectory() as d:
                 with self.assertRaises(subprocess.CalledProcessError):
                     build_model(blob, d, "gap")
-                done = subprocess.run([GXX, "-std=c++14", "-fsyntax-only", "-DTINYMIND_ENABLE_QUANTIZATION=1",
+                done = subprocess.run([GXX, "-std=c++14", "-fsyntax-only", "-DTINYMIND_ENABLE_QUANTIZATION=1", ROUNDING_FLAG,
                                        "-I" + os.path.join(REPO, "cpp"), "-I" + os.path.join(REPO, "cpp", "include"),
                                        "-I" + os.path.join(REPO, "include"), "-I" + d,
                                        os.path.join(d, "gap_driver.cpp")], capture_output=True, text=True)
@@ -2386,7 +2449,7 @@ class Stateful(unittest.TestCase):
         single = tt.quantize_multiplier_tflite(float(f32(ss) * f32(st) / f32(sy)))
         double = tt.quantize_multiplier_tflite(ss * st / sy)
         self.assertNotEqual(single, double)
-        mb = tt.multiply_by_quantized_multiplier
+        mb = rescale
         b = next(b for b in range(1, 1 << 24) if mb(b, *single) != mb(b, *double))
         self.assertLess(abs(mb(b, *double)) + 20, 128)
 
@@ -2770,7 +2833,7 @@ class UncertaintyScores(unittest.TestCase):
                 f.write(UNCERTAINTY_DRIVER.replace("@HEADER@", f"{tag}_model.hpp").replace("@NS@", tag))
             exe = os.path.join(d, "unc_driver")
             subprocess.run([GXX, "-std=c++14", "-O1", "-Wall", "-Wextra", "-Werror", "-Wpedantic",
-                            "-DTINYMIND_ENABLE_QUANTIZATION=1", "-DTINYMIND_ENABLE_FLOAT=0",
+                            "-DTINYMIND_ENABLE_QUANTIZATION=1", ROUNDING_FLAG, "-DTINYMIND_ENABLE_FLOAT=0",
                             "-DTINYMIND_ENABLE_STD=0", "-I" + os.path.join(REPO, "cpp"),
                             "-I" + os.path.join(REPO, "cpp", "include"), "-I" + os.path.join(REPO, "include"),
                             "-I" + d, src, "-o", exe], check=True)
@@ -2829,7 +2892,7 @@ class ReconstructionErrors(unittest.TestCase):
                 f.write(driver.replace("@HEADER@", f"{tag}_model.hpp").replace("@NS@", tag))
             exe = os.path.join(d, "rec_driver")
             subprocess.run([GXX, "-std=c++14", "-O1", "-Wall", "-Wextra", "-Werror", "-Wpedantic",
-                            "-DTINYMIND_ENABLE_QUANTIZATION=1", "-DTINYMIND_ENABLE_FLOAT=0",
+                            "-DTINYMIND_ENABLE_QUANTIZATION=1", ROUNDING_FLAG, "-DTINYMIND_ENABLE_FLOAT=0",
                             "-DTINYMIND_ENABLE_STD=0", "-I" + os.path.join(REPO, "cpp"),
                             "-I" + os.path.join(REPO, "cpp", "include"), "-I" + os.path.join(REPO, "include"),
                             "-I" + d, src, "-o", exe], check=True)
@@ -3281,7 +3344,7 @@ class Detection(unittest.TestCase):
                 f.write(DETECTION_DRIVER.replace("@HEADER@", os.path.basename(header)).replace("@NS@", tag))
             exe = os.path.join(d, f"{tag}_driver")
             subprocess.run([GXX, "-std=c++14", "-O1", "-Wall", "-Wextra", "-Werror", "-Wpedantic",
-                            "-DTINYMIND_ENABLE_QUANTIZATION=1", "-DTINYMIND_ENABLE_FLOAT=0",
+                            "-DTINYMIND_ENABLE_QUANTIZATION=1", ROUNDING_FLAG, "-DTINYMIND_ENABLE_FLOAT=0",
                             "-DTINYMIND_ENABLE_STD=0", "-I" + os.path.join(REPO, "cpp"),
                             "-I" + os.path.join(REPO, "cpp", "include"), "-I" + os.path.join(REPO, "include"),
                             "-I" + d, src, "-o", exe], check=True)
@@ -3398,7 +3461,7 @@ class Training(unittest.TestCase):
                 f.write(TRAIN_CLI_DRIVER)
             exe = os.path.join(d, "train")
             subprocess.run([GXX, "-std=c++14", "-O1", "-Wall", "-Wextra", "-Werror", "-Wpedantic",
-                            "-DTINYMIND_ENABLE_QUANTIZATION=1", "-DTINYMIND_ENABLE_FLOAT=1",
+                            "-DTINYMIND_ENABLE_QUANTIZATION=1", ROUNDING_FLAG, "-DTINYMIND_ENABLE_FLOAT=1",
                             "-I", d, "-I", os.path.join(REPO, "cpp"), "-I", os.path.join(REPO, "cpp", "include"),
                             src, "-o", exe], check=True)
             before, after = (int(v) for v in subprocess.run([exe], capture_output=True, text=True,
@@ -3487,7 +3550,7 @@ class Adaptation(unittest.TestCase):
                 f.write(ADAPT_CLI_DRIVER)
             exe = os.path.join(d, "adapt")
             subprocess.run([GXX, "-std=c++14", "-O1", "-Wall", "-Wextra", "-Werror", "-Wpedantic",
-                            "-DTINYMIND_ENABLE_QUANTIZATION=1",
+                            "-DTINYMIND_ENABLE_QUANTIZATION=1", ROUNDING_FLAG,
                             "-I", d, "-I", os.path.join(REPO, "cpp"), "-I", os.path.join(REPO, "cpp", "include"),
                             src, "-o", exe], check=True)
             agree = int(subprocess.run([exe], capture_output=True, text=True, check=True).stdout)

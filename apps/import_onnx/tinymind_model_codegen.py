@@ -561,12 +561,14 @@ def _reconstruction_maps(layers) -> tuple:
     return in_map, None
 
 
-def softmax_params(input_scale: float, beta: float = 1.0) -> tuple[int, int, int]:
+def softmax_params(input_scale: float, beta: float = 1.0, single: bool = False) -> tuple[int, int, int]:
     """Mirror qcalibration.hpp::buildQSoftmaxFixedPointParams for a float
-    input scale; returns (input_multiplier, input_left_shift, diff_min)."""
+    input scale; returns (input_multiplier, input_left_shift, diff_min).
+    single: as it computes them with TINYMIND_SINGLE_ROUNDING=1. The two
+    differ only at the cap, for beta * input_scale of 16 and up."""
     integer_bits = 5
     real = beta * _f32(input_scale) * float(1 << (31 - integer_bits))
-    real = min(real, float((1 << 31) - 1))
+    real = min(real, float((1 << (30 if single else 31)) - 1))
     mult, shift = ti.quantize_multiplier(real)
     left = -shift
     max_rescaled = float((1 << integer_bits) - 1) * float(1 << (31 - integer_bits)) / float(1 << left)
@@ -582,6 +584,14 @@ def softmax16_params(input_scale: float, beta: float = 1.0) -> tuple[int, int]:
 
 
 SOFTMAX16_OUTPUT_SCALE = 1.0 / 32768.0
+
+
+def per_rounding(double: str, single: str) -> str:
+    """C++ for a constant that depends on how int32 rescaling rounds
+    (TINYMIND_SINGLE_ROUNDING); the plain text where it does not."""
+    if double == single:
+        return double
+    return f"#if TINYMIND_SINGLE_ROUNDING\n{single}#else\n{double}#endif\n"
 
 
 def activation_lut(kind: str, in_scale: float, in_zp: int, out_scale: float, out_zp: int) -> list:
@@ -3460,6 +3470,17 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
     p.append("#if !TINYMIND_ENABLE_QUANTIZATION\n"
              "#error \"a generated tinymind model needs TINYMIND_ENABLE_QUANTIZATION=1\"\n"
              "#endif\n\n")
+    if weights_blob:
+        fixed = [layer.name for layer in layers if layer.lut_single is not None or (
+            layer.op_type == "Softmax" and layer.activation_bits == 8
+            and softmax_params(layer.input_scale, layer.beta)
+            != softmax_params(layer.input_scale, layer.beta, single=True))]
+        if fixed:
+            # A blob holds one set of constants, those of the default.
+            p.append("#if TINYMIND_SINGLE_ROUNDING\n"
+                     f"#error \"this model's weight blob holds constants for double rounding ({ti.sanitize(fixed[0])}): "
+                     "generate it without a blob, or build with TINYMIND_SINGLE_ROUNDING=0\"\n"
+                     "#endif\n\n")
 
     p.append(f"namespace {namespace} {{\n")
     if nested_namespace:
@@ -3859,7 +3880,10 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
             mult, left, diff = softmax_params(layer.input_scale, layer.beta)
             rows = softmax_rows(layer)
             p.append(f"        typedef tinymind::QSoftmaxFixedPoint1D<{rows}, {n // rows}> {nm}_type;\n")
-            p.append(f"        constexpr {nm}_type {nm}_layer = {{{mult}, {left}, {diff}}};\n")
+            p.append(per_rounding(
+                f"        constexpr {nm}_type {nm}_layer = {{{mult}, {left}, {diff}}};\n",
+                "        constexpr {}_type {}_layer = {{{}, {}, {}}};\n".format(
+                    nm, nm, *softmax_params(layer.input_scale, layer.beta, single=True))))
             body.append(f"        model_detail::{nm}_layer.forward({src}, {dst});\n")
         elif layer.op_type == "Mul":
             p.append(f"        typedef tinymind::QMulBroadcast<int8_t, int8_t, int8_t, {g['Size']}, "
@@ -3956,14 +3980,17 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
         elif layer.op_type in LUT_OPS:
             if layer.lut is not None:
                 lut = [int(v) for v in layer.lut]
-                if len(lut) != 256 or any(v < -128 or v > 127 for v in lut):
-                    raise ValueError(f"{layer.name}: a lookup table needs 256 int8 entries")
             else:
                 lut = activation_lut(layer.op_type, layer.input_scale, layer.input_zp,
                                      layer.output_scale, layer.output_zp)
-            rows = [", ".join(f"{v:4d}" for v in lut[r:r + 16]) for r in range(0, 256, 16)]
-            p.append(f"        constexpr int8_t {nm}_lut[256] = {{\n            "
-                     + ",\n            ".join(rows) + "\n        };\n")
+            tables = []
+            for values in (lut, lut if layer.lut_single is None else [int(v) for v in layer.lut_single]):
+                if len(values) != 256 or any(v < -128 or v > 127 for v in values):
+                    raise ValueError(f"{layer.name}: a lookup table needs 256 int8 entries")
+                rows = [", ".join(f"{v:4d}" for v in values[r:r + 16]) for r in range(0, 256, 16)]
+                tables.append(f"        constexpr int8_t {nm}_lut[256] = {{\n            "
+                              + ",\n            ".join(rows) + "\n        };\n")
+            p.append(per_rounding(*tables))
             body.append(f"        for (std::size_t j = 0; j < {n}; ++j)\n        {{\n"
                         f"            {dst}[j] = tinymind::qApplyLUT({src}[j], model_detail::{nm}_lut);\n"
                         f"        }}\n")

@@ -41,7 +41,7 @@ activation arena:               1536 bytes (unshared 2460, busiest layer 1536)
 weights:                        1520 bytes
 ```
 
-All 17,970 outputs equal TFLM's. The activations fit in 1,536 bytes, against 2,460 with one buffer per output, and 1,536 bytes is the minimum: that many are live during the busiest layer.
+All 17,970 outputs equal TFLM's. They also do when both sides round an int32 rescale once instead of twice, TFLM's default since 2026-12-16: `make single` builds the same generated model with `TINYMIND_SINGLE_ROUNDING=1` and checks it against such a TFLM. The activations fit in 1,536 bytes, against 2,460 with one buffer per output, and 1,536 bytes is the minimum: that many are live during the busiest layer.
 
 ![Generated TFLite model memory plan]({{ site.baseurl }}/assets/plots/tflite_digits_int8.png)
 

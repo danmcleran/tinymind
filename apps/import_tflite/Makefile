@@ -4,8 +4,9 @@
 #
 #   python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 #
-# requirements.txt pins tflite-micro: later builds round int8 rescaling once,
-# where tinymind rounds twice (see "Rounding" in README.md).
+# requirements.txt pins the last tflite-micro that rounds int8 rescaling twice.
+# requirements-single-rounding.txt pins the first that rounds once; use a second
+# venv for it. The tests build the models to match (see "Rounding" in README.md).
 #
 # tf_keras (Keras 2, matching the tensorflow version) builds the LSTM models:
 # TFLiteConverter fuses only a Keras 2 LSTM; the LSTM tests are skipped
