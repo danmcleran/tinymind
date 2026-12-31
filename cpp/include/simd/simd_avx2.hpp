@@ -119,7 +119,10 @@ namespace tinymind { namespace simd { namespace avx2 {
      * nudgeHigh * 2^32 + 2^30 - neg * 2^31, so each lane adds a constant
      * and, when its accumulator is negative, -2^31. The sign is taken from
      * the accumulator, not the product, so a zero multiplier is exact too.
+     *
+     * RoundOnce is SingleRounding's form, whose nudge is nudgeHigh * 2^32.
      */
+    template<bool RoundOnce = false>
     struct FastRequantizer8
     {
         __m256i multiplier;
@@ -137,7 +140,7 @@ namespace tinymind { namespace simd { namespace avx2 {
             for (std::size_t i = 0; i < 8; ++i)
             {
                 base[i] = static_cast<int64_t>((static_cast<uint64_t>(nudgeHigh[i]) << 32) |
-                                               static_cast<uint64_t>(0x40000000u));
+                                               static_cast<uint64_t>(RoundOnce ? 0u : 0x40000000u));
             }
             multiplier = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(multipliers));
             multiplierOdd = _mm256_srli_epi64(multiplier, 32);
@@ -157,8 +160,16 @@ namespace tinymind { namespace simd { namespace avx2 {
             const __m256i signOdd = _mm256_shuffle_epi32(sign, _MM_SHUFFLE(3, 3, 1, 1));
             __m256i even = _mm256_mul_epi32(acc, multiplier);
             __m256i odd = _mm256_mul_epi32(_mm256_srli_epi64(acc, 32), multiplierOdd);
-            even = _mm256_add_epi64(_mm256_add_epi64(even, baseEven), _mm256_and_si256(signEven, minusHalf));
-            odd = _mm256_add_epi64(_mm256_add_epi64(odd, baseOdd), _mm256_and_si256(signOdd, minusHalf));
+            if (RoundOnce)
+            {
+                even = _mm256_add_epi64(even, baseEven);
+                odd = _mm256_add_epi64(odd, baseOdd);
+            }
+            else
+            {
+                even = _mm256_add_epi64(_mm256_add_epi64(even, baseEven), _mm256_and_si256(signEven, minusHalf));
+                odd = _mm256_add_epi64(_mm256_add_epi64(odd, baseOdd), _mm256_and_si256(signOdd, minusHalf));
+            }
             // The high word of each 64-bit sum, back in its own lane.
             __m256i r = _mm256_blend_epi32(_mm256_srli_epi64(even, 32), odd, 0xAA);
             r = _mm256_srav_epi32(r, shift);
@@ -206,9 +217,10 @@ namespace tinymind { namespace simd { namespace avx2 {
      * the zero point folded in. Output ow of filter f goes to
      * out[ow * outStride + f], for the first lanes filters.
      */
-    template<std::size_t KH, std::size_t KW, std::size_t StrideW, std::size_t RowStride, std::size_t OutputWidth>
+    template<std::size_t KH, std::size_t KW, std::size_t StrideW, std::size_t RowStride, std::size_t OutputWidth,
+             bool RoundOnce>
     inline void singleChannelConvRow8(const int32_t* pairs, const __m256i* weights, __m256i bias,
-                                      const FastRequantizer8& rq, int8_t* out, std::size_t outStride,
+                                      const FastRequantizer8<RoundOnce>& rq, int8_t* out, std::size_t outStride,
                                       std::size_t lanes)
     {
         constexpr std::size_t Pairs = (KW + 1) / 2;

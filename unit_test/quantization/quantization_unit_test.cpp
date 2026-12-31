@@ -433,7 +433,7 @@ BOOST_AUTO_TEST_CASE(fused_requantize_matches_two_step_rounding)
     for (int i = 0; i < 200000; ++i)
     {
         s ^= s << 13; s ^= s >> 17; s ^= s << 5;
-        Requantizer<int32_t, int8_t> rq;
+        Requantizer<int32_t, int8_t, tinymind::DoubleRounding> rq;
         rq.multiplier = static_cast<int32_t>(s);
         s ^= s << 13; s ^= s >> 17; s ^= s << 5;
         rq.shift = static_cast<int32_t>(s % 40u) - 8;
@@ -4680,9 +4680,13 @@ BOOST_AUTO_TEST_CASE(qsoftmax_fixedpoint_params_match_tflite_micro)
         int32_t leftShift = 0;
         int32_t diffMin = 0;
         tinymind::buildQSoftmaxFixedPointParams(g.input_scale, g.beta, multiplier, leftShift, diffMin);
-        BOOST_TEST(multiplier == g.multiplier);
-        BOOST_TEST(leftShift == g.left_shift);
-        BOOST_TEST(diffMin == g.diff_min);
+        // The goldens come from a double-rounding build. A single-rounding one
+        // caps the multiplier at 2^30 - 1 instead of 2^31 - 1, which one of
+        // them reaches.
+        const bool capped = tinymind::DefaultRounding::once && (g.left_shift > 30);
+        BOOST_TEST(multiplier == (capped ? INT32_MAX - 1 : g.multiplier));
+        BOOST_TEST(leftShift == (capped ? 30 : g.left_shift));
+        BOOST_TEST(diffMin == (capped ? -1 : g.diff_min));
     }
 }
 
@@ -9801,6 +9805,7 @@ BOOST_AUTO_TEST_CASE(qstatic_gbdt_policies_match_qgbdt)
 #include "qbroadcast_concat_tests.hpp"
 #include "qelementwise_tests.hpp"
 #include "qresize_tests.hpp"
+#include "qsinglerounding_tests.hpp"
 #include "qlayout_tests.hpp"
 #include "qlstmsequence_tests.hpp"
 #include "qsvdf_tests.hpp"

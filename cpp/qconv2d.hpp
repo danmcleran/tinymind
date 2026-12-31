@@ -674,7 +674,7 @@ namespace tinymind {
             typedef SingleChannelRows<H_, W_, KH_, StrideH_, PadTop_, PadLeft_, PadRight_,
                                       ((PadTop_ | PadBottom_ | PadLeft_ | PadRight_) != 0)> Rows;
 
-            simd::avx2::FastRequantizer8 rq8[Groups];
+            simd::avx2::FastRequantizer8<DefaultRounding::once> rq8[Groups];
             __m256i bias8[Groups];
             __m256i w8[Groups * Vectors];
             for (std::size_t g = 0; g < Groups; ++g)

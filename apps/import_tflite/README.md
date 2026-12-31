@@ -43,7 +43,10 @@ present). The same build option also changes how TFLM rounds `RESIZE_BILINEAR`
 and caps the int8 softmax's input multiplier. 16x8 models can differ too, in
 `ADD` and in layers with int32 biases; the int64 rescaling of the other 16x8
 layers is the same in both builds. The audio front end is not affected: its
-tests pass against both. TensorFlow Lite's own reference kernels still round
+tests pass against both. The C++ library has the single form too
+(`TINYMIND_SINGLE_ROUNDING=1`, see the int8 quantization page), but this
+importer does not support it yet: it derives its constants for double rounding.
+TensorFlow Lite's own reference kernels still round
 twice as of TensorFlow 2.22.1.
 
 ## Usage

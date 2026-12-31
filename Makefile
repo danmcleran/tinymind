@@ -494,6 +494,22 @@ check-clang-avx2 :
 	done
 	@echo "check-clang-avx2: AVX2 intrinsics build and pass with $(CLANG_CXX)"
 
+# The int8 path with TINYMIND_SINGLE_ROUNDING=1 (cpp/qaffine.hpp), which every
+# other target leaves at 0: the quantization suite, scalar and with the AVX2
+# backend, under ASan and UBSan. The two run side by side. Needs an x86 host with
+# AVX2.
+SINGLE_ROUNDING_CC = g++ -fsanitize=address,undefined -fno-sanitize-recover=all
+check-single-rounding :
+	@$(MAKE) -j2 single-rounding-scalar single-rounding-avx2
+	@echo "check-single-rounding: the quantization suite passes with single rounding"
+
+single-rounding-scalar :
+	@$(MAKE) -C unit_test/quantization single SINGLE_NAME=single CC="$(SINGLE_ROUNDING_CC)"
+
+single-rounding-avx2 :
+	@$(MAKE) -C unit_test/quantization single SINGLE_NAME=single_avx2 CC="$(SINGLE_ROUNDING_CC)" \
+	  ARCH="-mavx2 -DTINYMIND_ENABLE_SIMD_AVX2=1"
+
 # Arm A-profile SIMD backends (CI job on the ubuntu-24.04-arm runner; needs an
 # aarch64 Linux host, and qemu-aarch64 for the SVE vector-length sweep). No
 # x86 host can execute these backends, so without this they never run.
@@ -1091,6 +1107,7 @@ check-ci-image :
 .PHONY : check-ci-image check-host-tools
 .PHONY : sanitize cppcheck misra tidy analyze coverage-check header-selfcheck warnings-strict check-cxx14 check-gcc-opt \
          check-clang check-clang-avx2 check-clang-integration check-clang-examples \
+         check-single-rounding single-rounding-scalar single-rounding-avx2 \
          check-msan check-msan-libcxx oracle-soak \
          check-simd-arm check-simd-arm-neon check-simd-arm-dotprod check-simd-arm-clang check-simd-arm-sve check-simd-arm-sve-native \
          check-simd-arm-sve-qemu
