@@ -157,7 +157,8 @@ namespace tinymind {
         if (fmax < 0.0f) fmax = 0.0f;
 
         const float qrange = static_cast<float>(static_cast<int64_t>(qmax) - qmin);
-        if (fmax == fmin || qrange == 0.0f)
+        // A NaN goes on, into the scale, whatever the integer range.
+        if (fmax == fmin || (qrange == 0.0f && !std::isnan(fmin) && !std::isnan(fmax)))
         {
             out.scale = 1.0f;
             out.zero_point = qmin;
@@ -204,7 +205,7 @@ namespace tinymind {
             return out;
         }
 
-        if (absmax == 0.0f || qmax_signed == 0)
+        if (absmax == 0.0f || (qmax_signed == 0 && !std::isnan(absmax)))
         {
             out.scale = 1.0f;
             return out;
@@ -300,7 +301,7 @@ namespace tinymind {
             {
                 scales_out[c] = std::numeric_limits<float>::quiet_NaN();
             }
-            else if (absmax == 0.0f || qmax_signed == 0)
+            else if (absmax == 0.0f || (qmax_signed == 0 && !std::isnan(absmax)))
             {
                 scales_out[c] = 1.0f;
             }
