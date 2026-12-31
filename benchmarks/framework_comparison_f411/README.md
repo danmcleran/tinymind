@@ -14,6 +14,10 @@ emlearn 0.23.2 · TensorFlow 2.21 (converter only) · scikit-learn 1.9.1.
 v29.0 added checks to every int8 weight layer that make the small MLP 6% to 9% slower and the CNNs up to
 2%. The tables below are from before them; the new timings are at the top of the write-up.
 
+`ROUNDING=single` builds the tinymind images with `TINYMIND_SINGLE_ROUNDING=1` (`make ROUNDING=single
+LEVEL=O3 run`, any board and suite) in build directories and results files of their own. The cycles of
+both kinds are in the write-up, under "Double and single rounding".
+
 A second board, a Cortex-M0+ NUCLEO-L031K6 with 32 KB of flash, runs the same comparison; see
 [Cortex-M0+: NUCLEO-L031K6](#cortex-m0-nucleo-l031k6). A third, a Cortex-M7 NUCLEO-H753ZI, runs every
 F411 suite; see [Cortex-M7: NUCLEO-H753ZI](#cortex-m7-nucleo-h753zi).

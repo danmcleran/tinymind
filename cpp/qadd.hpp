@@ -132,7 +132,7 @@ namespace tinymind {
             int32_t apply(int32_t q) const
             {
                 const int32_t x2 = (q - zero_point) * leftScale2;
-                if (Rounding_::once)
+                if (detail::RoundsOnce<Rounding_>::value)
                 {
                     // negativeStep is 0 for e == 0 and 1 otherwise.
                     const uint64_t half = (static_cast<uint64_t>(nudgeHigh) << 32) | ((negativeStep ^ 1u) << 31);
@@ -295,7 +295,7 @@ namespace tinymind {
             int32_t apply(int32_t q) const
             {
                 const int32_t x2 = static_cast<int32_t>(static_cast<uint32_t>(q) << leftShift2);
-                if (Rounding_::once)
+                if (detail::RoundsOnce<Rounding_>::value)
                 {
                     const uint64_t product = static_cast<uint64_t>(
                         static_cast<int64_t>(x2) * static_cast<int64_t>(multiplier));

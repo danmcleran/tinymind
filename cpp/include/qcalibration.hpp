@@ -614,7 +614,7 @@ namespace tinymind {
         const int inputIntegerBits = 5;
         // TFLite Micro's cap, which depends on how it rounds.
         const double maxRealMultiplier =
-            static_cast<double>((static_cast<int64_t>(1) << (DefaultRounding::once ? 30 : 31)) - 1);
+            static_cast<double>((static_cast<int64_t>(1) << (detail::RoundsOnce<DefaultRounding>::value ? 30 : 31)) - 1);
         double realMultiplier = beta * input_scale *
             static_cast<double>(static_cast<int64_t>(1) << (31 - inputIntegerBits));
         if (realMultiplier > maxRealMultiplier)

@@ -13,10 +13,23 @@ PATH=$PWD/../arm_dsp_dot/tools:$PWD/../arm_dsp_dot/.venv/bin:$PATH make -j16
 ```
 
 Bitwuzla setup is described in [`../arm_dsp_dot/README.md`](../arm_dsp_dot/README.md).
-The 390 proofs take about 11 CPU-hours of solver time (50 minutes at `-j16`
-on a 16-core desktop; the int32-storage jobs are the slowest, up to 20
-minutes each; the 32 `addin` jobs add about 22 CPU-minutes). Each must print `PROVED`, then every planted defect must print
+The 622 proofs take 73 minutes at `-j12` on a 16-core desktop that was running
+other builds as well; the int32-storage jobs are the slowest. Each must print `PROVED`, then every planted defect must print
 `CAUGHT`. That cost is why it is opt-in rather than a CI gate.
+
+`make quick` runs eight jobs and two planted defects in about a minute, and CI
+runs it (`make ci`); the full set is run by hand.
+
+## Both rounding kinds
+
+`qaffine.hpp` rounds an int32 rescale twice (`DoubleRounding`, the default) or
+once (`SingleRounding`, `TINYMIND_SINGLE_ROUNDING=1`). The jobs below prove the
+default. Each `apply`, `mbqm` and `addin` job has a twin whose name starts with
+`single_`, built with the option on. For a right shift its reference is
+`floor((x * multiplier + 2^(30 + shift)) / 2^(31 + shift))` in int64, one
+rounding with ties up; without a right shift it is the same reference as the
+default's. The `single_` jobs take every shift from 1 to 31 and nine outside that
+range, where both kinds run the same function.
 
 ## What is proved
 
@@ -30,7 +43,7 @@ past each end (up to -1000 and 1000), in its own job.
 | `apply_<type>_<shift>` | `Requantizer<int32_t, T>::apply` has no signed overflow and no undefined shift, and returns the reference result, for `T` = `int8_t`, `uint8_t`, `int16_t`, `int32_t` (284 jobs). For shifts from -32 to 31 the same holds of the private `applyInRange`, which the weight layers call after testing the shift |
 | `mbqm_<shift>` | `multiplyByQuantizedMultiplier`, which QAdd, QGRU, QSSM, QCfC and others call directly, likewise against the reference before the zero point (71 jobs) |
 | `addin_<shift>` | `QAdd`'s `detail::FastAddInput::apply` has no signed overflow and no undefined shift, and equals the reference rescaling of `(q - zp) << left_shift` (the saturating left shift cannot trigger inside the bound), for every `q` and zero point with `abs(q - zp) << (left_shift + 1) <= 2^30`, every `left_shift` 0..29 and every multiplier >= 0 (32 jobs, shifts 0..31). The reference writes the product `x * m` as `(2x * m) / 2`, exact for an even operand, so that it shares the library's multiply |
-| `kernels` | The two 64-bit multiplies cannot overflow for any int32 operands, and `saturatingRoundingDoublingHighMul` equals gemmlowp's definition |
+| `kernels` | The 64-bit multiplies, `SingleRounding`'s included, cannot overflow for any int32 operands, and `saturatingRoundingDoublingHighMul` equals gemmlowp's definition |
 | `lshift` | The reference's left shift, written in the library's shape (see below), equals `acc * 2^left` computed in uint64 and saturated to int32, for every accumulator and every left shift 0..40 |
 | `cases` | Every accumulator and multiplier belongs to one of the 19 cases that a split job runs (see below) |
 
@@ -105,6 +118,9 @@ verdict at all.
 | `left_limit` | the saturating left shift's overflow limit off by one bit |
 | `addin_nudge` | `FastAddInput`'s rounding nudge one short of 2^31 in its low word |
 | `addin_negative` | `FastAddInput`'s `[x < 0]` term applied at shift 0, where there is no second rounding |
+| `single_half` | the low word of `SingleRounding`'s rounding term lost, which at shift 1 is all of it |
+| `single_twice` | the one-rounding path running `DoubleRounding`'s kernel with the option on |
+| `single_addin` | the low word of `FastAddInput`'s single-rounding term lost at shift 0 |
 
 ## Scope and trusted base
 
