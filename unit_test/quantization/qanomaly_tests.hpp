@@ -291,6 +291,63 @@ BOOST_AUTO_TEST_CASE(qanomaly_gaussian_tables_out_of_range)
     }
 }
 
+// A feature that keeps one int8 value while the trainer learns counts as
+// varying by the rounding to int8, 1/12 LSB^2, and not as varying by nothing.
+// Otherwise it got the largest weight, and one step in it raised an alarm.
+BOOST_AUTO_TEST_CASE(qanomaly_kmeans_constant_feature_weight)
+{
+    // Feature 0 is constant; the others alternate by +-swing, so their
+    // variance is swing^2 and the mean over the four is about 3/4 of it.
+    const int swings[3] = {1, 2, 10};
+    uint16_t weights[3];
+    for (int s = 0; s < 3; ++s)
+    {
+        tinymind::QKMeansAnomalyTrainer<4, 1> trainer;
+        for (int phase = 0; phase < 2; ++phase)
+        {
+            for (int i = 0; i < 2000; ++i)
+            {
+                const int8_t v = static_cast<int8_t>((i % 2 == 0) ? swings[s] : -swings[s]);
+                const int8_t x[4] = {10, v, v, v};
+                if (phase == 0)
+                {
+                    trainer.learn(x);
+                }
+                else
+                {
+                    trainer.calibrate(x);
+                }
+            }
+        }
+        weights[s] = trainer.featureWeight(0);
+        const int8_t oneStep[4] = {11, static_cast<int8_t>(swings[s]), static_cast<int8_t>(swings[s]),
+                                   static_cast<int8_t>(swings[s])};
+        const int8_t fiveSteps[4] = {15, oneStep[1], oneStep[2], oneStep[3]};
+        // A normal sample scores 256; one step in the constant feature adds
+        // at most 12 / 3 of that, and five steps 25 times as much.
+        const tinymind::QKMeansAnomaly<4, 1> model = trainer.model();
+        BOOST_TEST(model.score(oneStep) <= 256 * 5 + 16, "swing " << swings[s] << " scores " << model.score(oneStep));
+        BOOST_TEST(model.score(fiveSteps) > model.score(oneStep));
+    }
+    // 256 * (3 v + 1/12) / 4 / (1/12) for v = 1 and 4, and the cap for 100.
+    BOOST_TEST(std::abs(weights[0] - 2368) <= 30);
+    BOOST_TEST(std::abs(weights[1] - 9280) <= 100);
+    BOOST_TEST(weights[2] == 65535u);
+
+    // Nothing varies: every feature counts the same.
+    tinymind::QKMeansAnomalyTrainer<4, 1> still;
+    const int8_t same[4] = {1, 2, 3, 4};
+    for (int i = 0; i < 100; ++i)
+    {
+        still.learn(same);
+    }
+    still.calibrate(same);
+    for (std::size_t f = 0; f < 4; ++f)
+    {
+        BOOST_TEST(still.featureWeight(f) == 256u);
+    }
+}
+
 BOOST_AUTO_TEST_CASE(qanomaly_kmeans_feature_weighting)
 {
     // One cluster; feature 0 swings widely in normal data, feature 1 barely

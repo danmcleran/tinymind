@@ -77,6 +77,13 @@
  * stddev, crest, skewness and kurtosis 0 (scipy returns NaN for the last
  * two).
  *
+ * stddev also shows a stuck sensor, whose windows every layer computes on
+ * without complaint. It is then near 0, but seldom exactly 0, because the
+ * converter still adds a little noise. So compare it with a minimum: measure
+ * a healthy sensor at rest, and set the minimum below its stddev and above
+ * the noise of the converter alone. If the two are about the same, this
+ * check cannot tell a stuck sensor from one at rest.
+ *
  * QBandEnergies<N, NumBands> takes one frame through a window and QRFFT1D,
  * then reports, in Q(LogFracBits) natural-log units like
  * QLogMelSpectrogram:
