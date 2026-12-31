@@ -53,11 +53,21 @@ namespace tinymind {
      * Each constant is an (IntegerPart, FractionalPart) pair for the
      * QValue(int, fraction) constructor; FractionalPart is a raw count of
      * LSBs in ValueType's own format. The defaults are computed for
-     * ValueType's format by QFractionLsbs (cpp/include/tinymind_traits.hpp):
-     *   decay = 0.9, epsilon = 1e-8
-     * each rounded to the format and kept inside (0, 1): in Q8.8,
-     * decay = 230/256 and epsilon = 1/256; in Q16.16, decay = 58982/65536
-     * and epsilon = 1/65536. For floating-point, use RmsPropOptimizerFloat.
+     * ValueType's format, each rounded to it and kept inside (0, 1):
+     *   decay = 0.9, epsilon = sqrt(100 * LSB), the default of AdamOptimizer
+     * In Q16.16 that is decay = 58982/65536 and epsilon = 2560/65536
+     * (0.039); in Q8.8, decay = 230/256 and epsilon = 160/256; in Q32.32,
+     * epsilon is 1.5e-4. For floating-point, use RmsPropOptimizerFloat.
+     *
+     * Epsilon is not the floating-point textbook value (1e-8, which
+     * RmsPropOptimizerFloat uses), because the second moment underflows in
+     * fixed point: the squares of small gradients round to zero, and the
+     * step lr * g / (sqrt(v) + epsilon) is then limited only by epsilon. With
+     * epsilon at one LSB, a Q16.16 network with the default TruncatePolicy
+     * did not learn: a 2-12-2 network stayed at a median accuracy of 52 to
+     * 69 % on two tasks where this default reaches 93 to 97 % (10 seeds,
+     * learning rates 0.003 to 0.03). Pass explicit constants to override, e.g.
+     * RmsPropOptimizer<Q, 0, QFractionLsbs<Q, 9, 10>::value, 0, QAdamEpsilonLsbs<Q, 10>::value>.
      *
      * Update rule:
      *   v = decay * v + (1 - decay) * gradient^2
@@ -65,7 +75,7 @@ namespace tinymind {
      */
     template<typename ValueType,
              int DecayInt = 0, unsigned long long DecayFrac = QFractionLsbs<ValueType, 9, 10>::value,
-             int EpsilonInt = 0, unsigned long long EpsilonFrac = QFractionLsbs<ValueType, 1, 100000000>::value>
+             int EpsilonInt = 0, unsigned long long EpsilonFrac = QAdamEpsilonLsbs<ValueType, 100>::value>
     struct RmsPropOptimizer
     {
         // Reuse the Adam dispatch path in BackPropagationParent.

@@ -724,9 +724,9 @@ struct RmsPropTF : public BaseTF
 
 typedef tinymind::MultilayerPerceptron<double, 2, 1, 5, 1, RmsPropTF> Network;
 
-// Fixed-point RMSprop (defaults: decay 0.9, epsilon one LSB, in any Q format;
-// in Q8.8 that is decay = 230/256, epsilon = 1/256)
-typedef tinymind::QValue<8, 8, true> QType;
+// Fixed-point RMSprop (defaults: decay 0.9 and Adam's epsilon, computed for
+// the Q format; in Q16.16 that is decay = 58982/65536, epsilon = 2560/65536)
+typedef tinymind::QValue<16, 16, true> QType;
 typedef tinymind::FixedPointTransferFunctions<
     QType, RandomNumberGenerator<QType>,
     tinymind::TanhActivationPolicy<QType>,

@@ -35,6 +35,7 @@
 
 #include <functional>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -552,6 +553,10 @@ BOOST_AUTO_TEST_CASE(test_case_fixed_point_defaults_are_format_correct)
     BOOST_TEST(tinymind::detail::adamEpsilonLsbs(100, 64) == 42949672960ULL);
     BOOST_TEST(tinymind::detail::adamEpsilonLsbs(100, 63) == tinymind::detail::isqrtRounded(200) << 31);
     BOOST_TEST(std::fabs(optimizer_tests::toDouble(tinymind::RmsPropOptimizer<Q16>::decay()) - 0.9) < 1e-4);
+    // RMSprop has Adam's epsilon. It was one LSB, which does not learn.
+    BOOST_TEST(tinymind::RmsPropOptimizer<Q16>::epsilon().getValue() == 2560);
+    BOOST_TEST(tinymind::RmsPropOptimizer<Q8>::epsilon().getValue() == 160);
+    BOOST_TEST(tinymind::RmsPropOptimizer<Q32>::epsilon().getValue() == 655360);
 
     // L2WeightDecay default lambda = 0.001: w * (1 - lr * lambda) with lr = 1.
     const Q16 w(1, 0);
@@ -651,6 +656,81 @@ BOOST_AUTO_TEST_CASE(test_case_fixed_point_adam_defaults_track_float_reference)
         BOOST_TEST_INFO("Q16.16 Adam group " << entry.first << ": worst |library - reference| / lr = " << entry.second);
         BOOST_TEST(entry.second < 0.4);
     }
+}
+
+// Comparing the update with the textbook rule says nothing about a default that
+// is a poor choice, so this trains with the defaults and asks for an accuracy.
+// The tasks need the hidden layer (points inside a circle, points in opposite
+// quadrants), and TruncatePolicy is the rounding under which one LSB of epsilon
+// failed: the worst of these runs was then at chance.
+namespace optimizer_learning_tests
+{
+    template<typename Optimizer>
+    static double lowestAccuracy(const double learningRate)
+    {
+        typedef tinymind::QValue<16, 16, true> Q16;
+        typedef tinymind::FixedPointTransferFunctions<
+            Q16,
+            UniformRealRandomNumberGenerator<Q16>,
+            tinymind::TanhActivationPolicy<Q16>,
+            tinymind::SigmoidActivationPolicy<Q16>,
+            2,
+            tinymind::DefaultNetworkInitializer<Q16>,
+            tinymind::MeanSquaredErrorCalculator<Q16, 2>,
+            tinymind::ZeroToleranceCalculator<Q16>,
+            tinymind::NullGradientClippingPolicy<Q16>,
+            tinymind::NullWeightDecayPolicy<Q16>,
+            tinymind::FixedLearningRatePolicy<Q16>,
+            Optimizer> TF;
+        typedef tinymind::MultilayerPerceptron<Q16, 2, 1, 12, 2, TF> NetworkType;
+        static const int TrainingSteps = 15000;
+        static const int TestPoints = 2000;
+
+        double lowest = 100.0;
+        for (unsigned seed = 1; seed <= 2; ++seed)
+        {
+            for (int task = 0; task < 2; ++task)
+            {
+                UniformRealRandomNumberGenerator<Q16>::seed(seed);
+                PortableUniformReal points(-1.0, 1.0, seed + 100);
+                std::unique_ptr<NetworkType> nn(new NetworkType());
+                nn->setLearningRate(::optimizer_tests::fromDouble<Q16>(learningRate));
+                int correct = 0;
+                for (int i = 0; i < TrainingSteps + TestPoints; ++i)
+                {
+                    const double x = points();
+                    const double y = points();
+                    const bool inside = (task == 0) ? (x * x + y * y < 0.48) : (x * y > 0.0);
+                    const Q16 input[2] = {::optimizer_tests::fromDouble<Q16>(x), ::optimizer_tests::fromDouble<Q16>(y)};
+                    nn->feedForward(&input[0]);
+                    if (i < TrainingSteps)
+                    {
+                        const Q16 target[2] = {Q16(inside ? 0 : 1, 0), Q16(inside ? 1 : 0, 0)};
+                        nn->trainNetwork(&target[0]);
+                    }
+                    else
+                    {
+                        Q16 output[2];
+                        nn->getLearnedValues(&output[0]);
+                        correct += ((output[1] > output[0]) == inside) ? 1 : 0;
+                    }
+                }
+                lowest = std::min(lowest, 100.0 * correct / TestPoints);
+            }
+        }
+        UniformRealRandomNumberGenerator<Q16>::seed(RANDOM_SEED);
+        return lowest;
+    }
+}
+
+BOOST_AUTO_TEST_CASE(test_case_fixed_point_optimizer_defaults_learn)
+{
+    typedef tinymind::QValue<16, 16, true> Q16;
+    const double rmsprop = optimizer_learning_tests::lowestAccuracy<tinymind::RmsPropOptimizer<Q16>>(0.01);
+    const double adam = optimizer_learning_tests::lowestAccuracy<tinymind::AdamOptimizer<Q16>>(0.01);
+    BOOST_TEST_MESSAGE("lowest accuracy: RMSprop " << rmsprop << " %, Adam " << adam << " %");
+    BOOST_TEST(rmsprop > 90.0);
+    BOOST_TEST(adam > 90.0);
 }
 
 // With BatchSize > 1 the weights move once per batch, so Adam's timestep
