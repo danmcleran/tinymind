@@ -30,6 +30,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace qlearn_correctness
 {
@@ -290,6 +291,92 @@ BOOST_AUTO_TEST_CASE(test_qlearn_update_uses_the_experience_state)
     BOOST_TEST(learner.getQValue(1, 4) == zero);
     BOOST_TEST(learner.getQValue(1, 3) == zero);
     BOOST_TEST(learner.getState() == static_cast<state_t>(4));
+}
+
+BOOST_AUTO_TEST_CASE(test_qlearn_new_state_out_of_range)
+{
+    // The transition ends the episode: the reward alone is learned, and the
+    // learner has no state afterwards. One state less is a valid one.
+    using namespace qlearn_correctness;
+    const QValueType zero(0, 0);
+    const state_t outOfRange[] = {NUMBER_OF_STATES, static_cast<state_t>(NUMBER_OF_STATES + 1), 255};
+    const state_t noState = std::numeric_limits<state_t>::max();
+
+    for (const state_t newState : outOfRange)
+    {
+        QLearnerType learner(learningRate, discountFactor, 0);
+        initializeRewardMatrix(learner);
+        learner.setState(1);
+
+        typename QLearnerType::experience_t experience;
+        experience.state = 3;
+        experience.action = 4;
+        experience.reward = QValueType(10, 0);
+        experience.newState = newState;
+        learner.updateFromExperience(experience);
+        BOOST_TEST(learner.getState() == noState);
+        BOOST_TEST(learner.getQValue(3, 4) == learningRate * QValueType(10, 0));
+
+        experience.newState = NUMBER_OF_STATES - 1;
+        learner.updateFromExperience(experience);
+        BOOST_TEST(learner.getState() == static_cast<state_t>(NUMBER_OF_STATES - 1));
+
+        // The same without learning, which only follows the state.
+        learner.getEnvironment().setLearningRate(zero);
+        experience.newState = newState;
+        learner.updateFromExperience(experience);
+        BOOST_TEST(learner.getState() == noState);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(test_dqn_state_or_action_out_of_range)
+{
+    // The network policy has one output per action and one input pattern per
+    // state: an index past them has the value 0 and changes nothing.
+    static DQNQLearnerType learner(learningRate, discountFactor, 0);
+    static QValuePolicyType policy;
+    const QValueType zero(0, 0);
+
+    initializeRewardMatrix(learner);
+    learner.setQValue(0, 1, QValueType(1, 0));
+
+    QValueType before[NUMBER_OF_STATES][NUMBER_OF_ACTIONS];
+    for (state_t state = 0; state < NUMBER_OF_STATES; ++state)
+    {
+        for (action_t action = 0; action < NUMBER_OF_ACTIONS; ++action)
+        {
+            before[state][action] = learner.getQValue(state, action);
+        }
+    }
+
+    const unsigned bad[][2] = {{NUMBER_OF_STATES, 0}, {255, 0}, {0, NUMBER_OF_ACTIONS}, {0, 255}, {255, 255}};
+    for (const unsigned (&b)[2] : bad)
+    {
+        const state_t state = static_cast<state_t>(b[0]);
+        const action_t action = static_cast<action_t>(b[1]);
+        BOOST_TEST(learner.getQValue(state, action) == zero);
+        BOOST_TEST(policy.getFutureQValue(state, action) == zero);
+        learner.setQValue(state, action, QValueType(100, 0));
+
+        // takeAction gives InvalidAction (255) in a state without valid actions.
+        typename DQNQLearnerType::experience_t experience;
+        experience.state = state;
+        experience.action = action;
+        experience.reward = QValueType(100, 0);
+        experience.newState = 2;
+        learner.updateFromExperience(experience);
+        BOOST_TEST(learner.getState() == static_cast<state_t>(2));
+    }
+
+    size_t changed = 0;
+    for (state_t state = 0; state < NUMBER_OF_STATES; ++state)
+    {
+        for (action_t action = 0; action < NUMBER_OF_ACTIONS; ++action)
+        {
+            changed += (before[state][action] == learner.getQValue(state, action)) ? 0u : 1u;
+        }
+    }
+    BOOST_TEST(changed == 0u);
 }
 
 BOOST_AUTO_TEST_CASE(test_qlearn_random_action_probability_is_p_percent)
