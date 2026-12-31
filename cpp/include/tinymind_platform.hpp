@@ -154,11 +154,11 @@
  *                                an int32 value with a right shift. 0 (the
  *                                default): twice, as TensorFlow Lite Micro
  *                                did until December 2026. 1: once, as it
- *                                does by default since then. An output can
- *                                differ by one step between the two. Set it
- *                                for the whole program: files built with
- *                                different settings must not be linked
- *                                together. See qaffine.hpp.
+ *                                does by default since then. One rescale
+ *                                differs by at most one step between the
+ *                                two. Set it for the whole program: files
+ *                                built with different settings must not be
+ *                                linked together. See qaffine.hpp.
  *
  * TINYMIND_ENABLE_FP16        - Half-precision storage tier (fp16 + bf16).
  *                                Provides software IEEE-754 binary16 and

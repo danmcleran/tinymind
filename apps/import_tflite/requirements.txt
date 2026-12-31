@@ -5,6 +5,6 @@ tensorflow
 # Keras 2, matching the tensorflow version: builds the LSTM test models.
 tf_keras
 # The last build before TFLite Micro switched its int8 rescaling to single
-# rounding (tflite-micro #3933). tinymind reproduces the double rounding, so
-# a later build differs from it on some outputs: see "Rounding" in README.md.
+# rounding (tflite-micro #3933); requirements-single-rounding.txt has the first
+# one after it. See "Rounding" in README.md.
 tflite-micro==0.dev20261214014540

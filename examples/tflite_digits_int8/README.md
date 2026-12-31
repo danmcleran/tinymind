@@ -61,6 +61,7 @@ matrix of the generated model on the 1,797 test digits.
 ```bash
 make release
 make run      # accuracy, agreement with TFLM, CSVs in output/
+make single   # the same with TINYMIND_SINGLE_ROUNDING=1 (overwrites the CSVs)
 make bench    # output/tflite_digits_int8_bench.csv: microseconds per inference on the host
 make golden   # output/tflite_digits_int8.golden: int8 outputs of the first 16 test digits
 make plot     # output/tflite_digits_int8.png (needs matplotlib in a venv)
@@ -75,6 +76,17 @@ matched TFLM's, the winning softmax output, and the 64 pixels),
 The model is built with `TINYMIND_ENABLE_FLOAT=0` and
 `TINYMIND_ENABLE_STD=0`; only the driver's file I/O and timer are hosted.
 
+## Rounding once instead of twice
+
+The figures above are for tinymind's default, two roundings per int32 rescale,
+and for a TFLM built the same way. TFLM has rounded once by default since
+2026-12-16. `make single` builds the same generated model with
+`TINYMIND_SINGLE_ROUNDING=1` and checks it against the outputs of such a TFLM:
+again all 17,970 are equal. 568 of them differ from the default's. One rescale
+differs by at most one step, but the difference passes through the later
+layers: after the softmax the largest is 34 of 255 steps.
+`reference_single_rounding.hpp` holds those 568 outputs.
+
 ## Regenerating the model
 
 The `.tflite` model (`models/digits_int8.tflite`), the generated headers and
@@ -86,6 +98,14 @@ retrain and regenerate them, use a virtual environment with `numpy`,
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r ../../apps/import_tflite/requirements.txt
 make regenerate PY=.venv/bin/python
+```
+
+`reference_single_rounding.hpp` comes from a TFLM that rounds once, so it takes
+a second environment. Regenerate it after `reference.hpp`:
+
+```bash
+python3 -m venv .venv1 && .venv1/bin/pip install -r ../../apps/import_tflite/requirements-single-rounding.txt
+make reference-single-rounding PY=.venv1/bin/python
 ```
 
 With TensorFlow 2.21 a second run reproduces the model and every header byte

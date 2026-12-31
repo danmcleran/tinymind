@@ -13,7 +13,7 @@ writes two headers from them:
     `forward(input, output, arena)`.
 
 The generated model computes what TensorFlow Lite for Microcontrollers (TFLM)
-computes, bit for bit, when TFLM is built with double rounding (see
+computes, bit for bit, when both round the same way (see
 [Rounding](#rounding)). Every constant is derived the way TFLM's kernels
 derive it: requantizer multipliers from the float scales in double, the clamps
 of fused activations, MEAN's multiplier with 1/area folded in, and LOGISTIC
@@ -28,26 +28,31 @@ flatbuffer without TensorFlow.
 TFLM rescales an int32 accumulator by a multiplier and a shift. Until
 2026-12-16 it rounded twice by default, once after the multiply and once after
 the shift. [tflite-micro #3933](https://github.com/tensorflow/tflite-micro/pull/3933)
-made it round once. tinymind reproduces the double rounding, so "bit-exact with
-TFLM" in this repository means TFLM built that way:
+made it round once. A generated model can do either; the build decides:
 
-  * the pip package up to `tflite-micro==0.dev20261214014540`, which
-    `requirements.txt` pins;
-  * TFLM's source before that change, or later source built with
-    `TFLITE_SINGLE_ROUNDING=0` (Makefile), `-DTFLM_SINGLE_ROUNDING=OFF`
-    (CMake) or `--//tensorflow/lite/micro:with_single_rounding=False` (Bazel).
+| Build the generated model with | It agrees with |
+|---|---|
+| `TINYMIND_SINGLE_ROUNDING=0` (the default) | the pip package up to `tflite-micro==0.dev20261214014540`; TFLM's source before that change, or later source built with `TFLITE_SINGLE_ROUNDING=0` (Makefile), `-DTFLM_SINGLE_ROUNDING=OFF` (CMake) or `--//tensorflow/lite/micro:with_single_rounding=False` (Bazel) |
+| `TINYMIND_SINGLE_ROUNDING=1` | later pip packages, and TFLM's source since that change with its default options |
 
-Against a TFLM that rounds once, some int8 outputs differ, and 39 of the 90
-tests in `test_import_tflite.py` fail (with the optional MLPerf and TFLM models
-present). The same build option also changes how TFLM rounds `RESIZE_BILINEAR`
-and caps the int8 softmax's input multiplier. 16x8 models can differ too, in
-`ADD` and in layers with int32 biases; the int64 rescaling of the other 16x8
-layers is the same in both builds. The audio front end is not affected: its
-tests pass against both. The C++ library has the single form too
-(`TINYMIND_SINGLE_ROUNDING=1`, see the int8 quantization page), but this
-importer does not support it yet: it derives its constants for double rounding.
-TensorFlow Lite's own reference kernels still round
-twice as of TensorFlow 2.22.1.
+The importer has no option for this. Two generated constants can depend on the
+rounding: the table of a `LEAKY_RELU`, and the multiplier of an int8 softmax
+whose input scale is above 16. Where they do, the generated header holds both
+and picks one with `#if TINYMIND_SINGLE_ROUNDING`. A weight blob holds one set
+of constants, those for double rounding, so a model generated with
+`--weights-blob` that has such a layer refuses to compile with
+`TINYMIND_SINGLE_ROUNDING=1`.
+
+With the wrong setting some int8 outputs differ: one rescale by at most one step,
+a model's output by more once the difference has passed through later layers. 16x8 models can
+differ too, in `ADD` and in layers with int32 biases; the int64 rescaling of the
+other 16x8 layers is the same in both. The audio front end is not affected. TensorFlow Lite's
+own reference kernels still round twice as of TensorFlow 2.22.1.
+
+The tests read the installed `tflite-micro` version and build the generated
+models to match. `requirements.txt` pins the last build that rounds twice and
+`requirements-single-rounding.txt` the first that rounds once; run the tests in
+a venv of each.
 
 ## Usage
 
@@ -212,7 +217,8 @@ frame. `examples/tflite_streaming_int8` and
 apps/import_tflite/
     README.md
     Makefile                  # make test PY=<venv python>
-    requirements.txt          # the tests' packages, with tflite-micro pinned
+    requirements.txt          # the tests' packages, with a tflite-micro that rounds twice
+    requirements-single-rounding.txt  # the same with one that rounds once
     test_import_tflite.py     # tests against TensorFlow's schema reader and TFLM
     tflite_flatbuffer.py      # .tflite flatbuffer reader (numpy only)
     tinymind_import_tflite.py # model -> records -> weights.hpp + model.hpp

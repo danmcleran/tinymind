@@ -24,6 +24,13 @@ release :
 	$(MKDIR)
 	$(CC) -g -O3 $(WARN) -o $(OUT) $(SOURCES) $(INCLUDES) $(DEFINES)
 
+# With TINYMIND_SINGLE_ROUNDING=1, checked against a TFLM that rounds once. It
+# writes the same CSVs as `make run`.
+single :
+	$(MKDIR)
+	$(CC) -g $(WARN) -o $(OUT)_single $(SOURCES) $(INCLUDES) $(DEFINES) -DTINYMIND_SINGLE_ROUNDING=1 $(ARCH)
+	cd ./output && ./tflite_digits_int8_single
+
 run :
 	cd ./output && ./tflite_digits_int8 && cd ../
 
@@ -35,6 +42,10 @@ golden :
 
 regenerate :
 	$(PY) -I train.py
+
+# PY: a venv with apps/import_tflite/requirements-single-rounding.txt.
+reference-single-rounding :
+	$(PY) -I reference_single_rounding.py
 
 plot :
 	python3 plot.py

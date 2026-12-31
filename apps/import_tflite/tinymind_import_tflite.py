@@ -239,10 +239,14 @@ def _srmbpot(x: int, exponent: int) -> int:
     return _wrap32(x << exponent)
 
 
-def multiply_by_quantized_multiplier(x: int, multiplier: int, shift: int) -> int:
-    """TFLM MultiplyByQuantizedMultiplier (int32 x, TFLite shift sign)."""
+def multiply_by_quantized_multiplier(x: int, multiplier: int, shift: int, single: bool = False) -> int:
+    """TFLM MultiplyByQuantizedMultiplier (int32 x, TFLite shift sign). single:
+    as a TFLM built with TFLITE_SINGLE_ROUNDING=1 computes it, one rounding
+    (ties up) for the multiply and the right shift together."""
     left = shift if shift > 0 else 0
     right = -shift if shift < 0 else 0
+    if single and right > 0:
+        return (x * multiplier + (1 << (30 + right))) >> (31 + right)
     return _rdbpot(_srdhm(_wrap32(x * (1 << left)), multiplier), right)
 
 
@@ -467,20 +471,21 @@ def hard_swish_lut(input_scale: float, input_zero_point: int, output_scale: floa
 
 
 def leaky_relu_lut(input_scale: float, input_zero_point: int, output_scale: float, output_zero_point: int,
-                   alpha: float) -> list:
+                   alpha: float, single: bool = False) -> list:
     """TFLM's int8 LEAKY_RELU (reference_ops::QuantizeLeakyRelu with the
     parameters LeakyReluPrepare computes) for every int8 input; entry k is the
     output for input k - 128. The multipliers' ratios are taken in double
     from the float32 scales and alpha, as TFLM has done since tflite-micro
-    #3274 (2026-10-13; it took them in float32 before)."""
+    #3274 (2026-10-13; it took them in float32 before). single: for a TFLM
+    that rounds its rescaling once."""
     f = np.float32
     s_in, s_out, a = float(f(input_scale)), float(f(output_scale)), float(f(alpha))
     return leaky_relu_table(input_zero_point, output_zero_point, quantize_multiplier_tflite(s_in * a / s_out),
-                            quantize_multiplier_tflite(s_in / s_out))
+                            quantize_multiplier_tflite(s_in / s_out), single)
 
 
 def leaky_relu_table(input_zero_point: int, output_zero_point: int, alpha_multiplier: tuple,
-                     identity_multiplier: tuple) -> list:
+                     identity_multiplier: tuple, single: bool = False) -> list:
     """QuantizeLeakyRelu for every int8 input, given the alpha and identity
     (multiplier, shift) pairs: a negative alpha's multiplier is made positive
     and the product negated, as the kernel does."""
@@ -491,9 +496,9 @@ def leaky_relu_table(input_zero_point: int, output_zero_point: int, alpha_multip
     for q in range(-128, 128):
         x = q - input_zero_point
         if x >= 0:
-            out = output_zero_point + multiply_by_quantized_multiplier(x, *identity_multiplier)
+            out = output_zero_point + multiply_by_quantized_multiplier(x, *identity_multiplier, single)
         else:
-            v = multiply_by_quantized_multiplier(x, alpha_mult, alpha_shift)
+            v = multiply_by_quantized_multiplier(x, alpha_mult, alpha_shift, single)
             out = output_zero_point + (-v if negative else v)
         lut.append(max(-128, min(127, out)))
     return lut
@@ -1478,10 +1483,11 @@ def parse_tflite_model(model) -> list:
             x, y = op.inputs[0], op.outputs[0]
             s_in, z_in = qparams(x, label)
             s_out, z_out = qparams(y, label)
+            lut, lut_single = (leaky_relu_lut(s_in, z_in, s_out, z_out, float(o["alpha"]), k) for k in (False, True))
             add_record(op, ti.OnnxQuantizedLayer(
                 op_type="LeakyRelu", name=name, input_name=T[x].name, input_scale=s_in, input_zp=z_in,
                 output_scale=s_out, output_zp=z_out, output_name=T[y].name, sources=[source(x, label)],
-                lut=leaky_relu_lut(s_in, z_in, s_out, z_out, float(o["alpha"]))))
+                lut=lut, lut_single=None if lut_single == lut else lut_single))
             continue
 
         if op.op == "ELU":

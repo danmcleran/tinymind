@@ -236,6 +236,9 @@ class OnnxQuantizedLayer:
     lut          : Sigmoid / Tanh only: the 256 outputs, indexed by input + 128,
                    when the source runtime defines them (TFLite's fixed-point
                    kernels) rather than tinymind's float-built tables.
+    lut_single   : with lut, the outputs when the source runtime rounds its
+                   int32 rescaling once (TINYMIND_SINGLE_ROUNDING=1), or None
+                   where they are the same.
     beta         : Softmax only: the softmax's beta.
     time_weight  : SVDF only: the time weights, [filters][memory], int8 or
                    int16 (the type of the layer's state).
@@ -278,6 +281,7 @@ class OnnxQuantizedLayer:
     act_min: int = -128
     act_max: int = 127
     lut: object = None
+    lut_single: object = None   # lut with one rounding, where it differs
     beta: float = 1.0
     inputs: list = field(default_factory=list)   # Concat: (name, scale, zero point) per input
     activation_bits: int = 8
