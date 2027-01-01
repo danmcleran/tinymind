@@ -52,6 +52,11 @@
 # example's 20 test trials. Its models and headers are committed there.
 #   make SUITE=eeg LEVEL=O3 run      -> results/raw_eeg_<LEVEL>.txt
 #
+# SUITE=ecg runs the heartbeat classifier of examples/tflite_ecg_int8 on the
+# example's 60 test beats, on every board. The L031 runs the first 12, and
+# tinymind only: TFLM does not fit, and `fit` reports what it would need.
+#   make SUITE=ecg LEVEL=O3 run      -> results/raw_ecg_<LEVEL>.txt
+#
 # LEVEL applies to every framework at once: tinymind and emlearn translation
 # units get -O2/-O3; TFLM links libs built with its default release flags
 # (O2: kernels -O2, core -Os) or with every level forced to -O3 (O3).
@@ -121,8 +126,8 @@ else
 endif
 
 SUITE ?= default
-ifneq ($(filter $(SUITE),mlperf person eeg),)
-  ifeq ($(BOARD),l031)
+ifneq ($(filter $(SUITE),mlperf person eeg ecg),)
+  ifeq ($(BOARD)-$(filter $(SUITE),ecg),l031-)
     $(error SUITE=$(SUITE) runs on the F411 and the H753 only: no such model fits the L031's 32 KB of flash and 8 KB of RAM)
   endif
   ifeq ($(BOARD),f411)
@@ -133,7 +138,7 @@ ifneq ($(filter $(SUITE),mlperf person eeg),)
     RAW  = results/raw_$(BOARD)_$(SUITE)_$(LEVEL).txt
   endif
 else ifneq ($(SUITE),default)
-  $(error SUITE must be default, mlperf, person or eeg)
+  $(error SUITE must be default, mlperf, person, eeg or ecg)
 endif
 
 TOOLCHAIN ?= gcc
@@ -188,13 +193,20 @@ SIZE = arm-none-eabi-size
 COMMON = $(CPU) $(OPT) -g -ffunction-sections -fdata-sections -Wall -Wextra -Werror
 CXXFLAGS = $(COMMON) -std=c++17 -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit
 CFLAGS   = $(COMMON) -std=c99
-INC  = -Iboard -Ifw $(DATA_INC) -Igen/out -Igen/mlperf -Igen/person $(EEG_INC) $(BOARD_DEFS)
+INC  = -Iboard -Ifw $(DATA_INC) -Igen/out -Igen/mlperf -Igen/person $(EXAMPLE_INC) $(BOARD_DEFS)
 LD   = -Lboard -T $(LDSCRIPT) -nostartfiles --specs=nano.specs --specs=nosys.specs -Wl,--gc-sections
 HARNESS = $(BOARD_SRC) fw/harness.cpp
 
 EEG      = $(TM)/examples/tflite_eegnet_int8
+ECG      = $(TM)/examples/tflite_ecg_int8
 ifeq ($(SUITE),eeg)
-  EEG_INC = -I$(EEG) -Igen/eeg
+  EXAMPLE_INC = -I$(EEG) -Igen/eeg
+else ifeq ($(SUITE),ecg)
+  EXAMPLE_INC = -I$(ECG) -Igen/ecg
+  ifeq ($(BOARD),l031)
+    # 60 beats are 9.9 KB of int8 inputs.
+    BOARD_DEFS += -DECG_BEATS=12
+  endif
 endif
 ROUNDING_DEF = $(if $(filter single,$(ROUNDING)),-DTINYMIND_SINGLE_ROUNDING=1)
 TM_INC   = -I$(TM)/cpp -I$(TM)/cpp/include -I$(TM)/include -DTINYMIND_ENABLE_QUANTIZATION=1 $(ROUNDING_DEF)
@@ -222,6 +234,13 @@ IMAGES = baseline \
   tm_eeg tm_eeg_dsp tflm_cmsis_eeg_int8 tflm_ref_eeg_int8 \
   tm_eeg_swapped tm_eeg_swapped_dsp tflm_cmsis_eeg_swapped_int8 tflm_ref_eeg_swapped_int8
 PROF_IMAGES = tm_eeg_dsp_prof tflm_cmsis_eeg_int8_prof tm_eeg_swapped_dsp_prof tflm_cmsis_eeg_swapped_int8_prof
+else ifeq ($(SUITE)-$(BOARD),ecg-l031)
+IMAGES = baseline tm_ecg
+PROF_IMAGES = tm_ecg_prof
+FIT_IMAGES = tflm_cmsis_ecg_int8 tflm_ref_ecg_int8
+else ifeq ($(SUITE),ecg)
+IMAGES = baseline tm_ecg tm_ecg_dsp tflm_cmsis_ecg_int8 tflm_ref_ecg_int8
+PROF_IMAGES = tm_ecg_prof tm_ecg_dsp_prof tflm_cmsis_ecg_int8_prof
 else ifneq ($(filter $(BOARD),f411 h753),)
 IMAGES = baseline \
   tm_mlp tm_mlp_dsp tm_kws tm_kws_dsp \
@@ -265,6 +284,8 @@ ARENA_tflm_cmsis_eeg_int8         = 40032
 ARENA_tflm_ref_eeg_int8           = 39776
 ARENA_tflm_cmsis_eeg_swapped_int8 = 17008
 ARENA_tflm_ref_eeg_swapped_int8   = 16928
+ARENA_tflm_cmsis_ecg_int8 = 6816
+ARENA_tflm_ref_ecg_int8   = 6304
 
 ifeq ($(TOOLCHAIN),clang)
   IMAGES      := $(filter tm_%,$(IMAGES))
@@ -318,6 +339,10 @@ ifeq ($(SUITE),eeg)
   EEG_GEN = $(EEG)/reference.hpp gen/eeg/eeg_published_tflite_int8.h gen/eeg/eeg_swapped_tflite_int8.h
   TM_HDRS += $(wildcard $(EEG)/*.hpp)
 endif
+ifeq ($(SUITE),ecg)
+  ECG_GEN = $(ECG)/reference.hpp gen/ecg/ecg_tflite_int8.h
+  TM_HDRS += $(wildcard $(ECG)/*.hpp)
+endif
 SOURCES_OF = $(filter %.c %.cpp,$(1))
 
 # $(1)=image $(2)=extra defines
@@ -366,17 +391,25 @@ $(eval $(call tm_person_rule,tm_person_rows_dsp,-DVARIANT_ROWS $(DSP)))
 $(eval $(call tm_person_rule,tm_person_dsp_prof,$(DSP) -DPROFILE))
 $(eval $(call tm_person_rule,tm_person_rows_dsp_prof,-DVARIANT_ROWS $(DSP) -DPROFILE))
 
-# examples/tflite_eegnet_int8's two models; fw/be_tinymind_eeg.cpp.
-define tm_eeg_rule
-$(B)/$(1).elf: fw/be_tinymind_eeg.cpp $$(HARNESS) $$(TM_HDRS) | $$(B) $$(DATA_DEPS)
-	$$(TM_CXX) $$(CXXFLAGS) $$(INC) $$(TM_INC) -DMODEL_EEG $(2) -o $$@ $$(call SOURCES_OF,$$^) $$(LD)
+# The models of examples/tflite_eegnet_int8 and examples/tflite_ecg_int8;
+# fw/be_tinymind_import.cpp.
+define tm_import_rule
+$(B)/$(1).elf: fw/be_tinymind_import.cpp $$(HARNESS) $$(TM_HDRS) | $$(B) $$(DATA_DEPS)
+	$$(TM_CXX) $$(CXXFLAGS) $$(INC) $$(TM_INC) $(2) -o $$@ $$(call SOURCES_OF,$$^) $$(LD)
 endef
-$(eval $(call tm_eeg_rule,tm_eeg,))
-$(eval $(call tm_eeg_rule,tm_eeg_dsp,$(DSP)))
-$(eval $(call tm_eeg_rule,tm_eeg_dsp_prof,$(DSP) -DPROFILE))
-$(eval $(call tm_eeg_rule,tm_eeg_swapped,-DVARIANT_SWAPPED))
-$(eval $(call tm_eeg_rule,tm_eeg_swapped_dsp,-DVARIANT_SWAPPED $(DSP)))
-$(eval $(call tm_eeg_rule,tm_eeg_swapped_dsp_prof,-DVARIANT_SWAPPED $(DSP) -DPROFILE))
+$(eval $(call tm_import_rule,tm_eeg,-DMODEL_EEG))
+$(eval $(call tm_import_rule,tm_eeg_dsp,-DMODEL_EEG $(DSP)))
+$(eval $(call tm_import_rule,tm_eeg_dsp_prof,-DMODEL_EEG $(DSP) -DPROFILE))
+$(eval $(call tm_import_rule,tm_eeg_swapped,-DMODEL_EEG -DVARIANT_SWAPPED))
+$(eval $(call tm_import_rule,tm_eeg_swapped_dsp,-DMODEL_EEG -DVARIANT_SWAPPED $(DSP)))
+$(eval $(call tm_import_rule,tm_eeg_swapped_dsp_prof,-DMODEL_EEG -DVARIANT_SWAPPED $(DSP) -DPROFILE))
+$(eval $(call tm_import_rule,tm_ecg,-DMODEL_ECG))
+$(eval $(call tm_import_rule,tm_ecg_dsp,-DMODEL_ECG $(DSP)))
+$(eval $(call tm_import_rule,tm_ecg_prof,-DMODEL_ECG -DPROFILE))
+$(eval $(call tm_import_rule,tm_ecg_dsp_prof,-DMODEL_ECG $(DSP) -DPROFILE))
+gen/ecg/ecg_tflite_int8.h: $(ECG)/models/ecg_int8.tflite gen/flatbuffer_header.py
+	@mkdir -p $(@D)
+	python3 -I gen/flatbuffer_header.py $< ecg_int8_tflite $@
 gen/eeg/eeg_%_tflite_int8.h: $(EEG)/models/eegnet_%_int8.tflite gen/flatbuffer_header.py
 	@mkdir -p $(@D)
 	python3 -I gen/flatbuffer_header.py $< eeg_$*_int8_tflite $@
@@ -416,6 +449,8 @@ $(eval $(call tflm_rule,tflm_cmsis_eeg_int8,$(TFLM_CMSIS),-DMODEL_EEG,+cmsis,$(E
 $(eval $(call tflm_rule,tflm_ref_eeg_int8,$(TFLM_REF),-DMODEL_EEG,+ref,$(EEG_GEN)))
 $(eval $(call tflm_rule,tflm_cmsis_eeg_swapped_int8,$(TFLM_CMSIS),-DMODEL_EEG -DVARIANT_SWAPPED,+cmsis,$(EEG_GEN)))
 $(eval $(call tflm_rule,tflm_ref_eeg_swapped_int8,$(TFLM_REF),-DMODEL_EEG -DVARIANT_SWAPPED,+ref,$(EEG_GEN)))
+$(eval $(call tflm_rule,tflm_cmsis_ecg_int8,$(TFLM_CMSIS),-DMODEL_ECG,+cmsis,$(ECG_GEN)))
+$(eval $(call tflm_rule,tflm_ref_ecg_int8,$(TFLM_REF),-DMODEL_ECG,+ref,$(ECG_GEN)))
 
 # $(1)=image $(2)=extra defines
 define tm_rf_rule
@@ -480,7 +515,7 @@ run: all stlink-check
 	  { echo "level=$(LEVEL)"; echo "image=$$i"; cat $(B)/$$i.txt; } >> $(RAW) || exit 1; done
 	@for i in $(IMAGES); do $(call size_line,$(B)/$$i.elf,$$i,); done >> $(RAW)
 ifdef FIT_IMAGES
-	@$(MAKE) -s BOARD=$(BOARD) LEVEL=$(LEVEL) fit >> $(RAW)
+	@$(MAKE) -s BOARD=$(BOARD) SUITE=$(SUITE) LEVEL=$(LEVEL) fit >> $(RAW)
 endif
 
 # $(1)=elf $(2)=image name $(3)=extra awk printf suffix
@@ -494,7 +529,7 @@ fit: $(FIT_IMAGES:%=$(FB)/%.elf)
 	  awk '{split($$3,f,"="); split($$4,r,"="); print $$0 " fits=" (f[2] <= $(FLASH_BYTES) && r[2] <= $(RAM_BYTES) ? "yes" : "no")}'; done
 $(FB)/%.elf: | $(B) $(DATA_DEPS)
 	@mkdir -p $(FB)
-	$(MAKE) -s BOARD=$(BOARD) LEVEL=$(LEVEL) B=$(FB) LDSCRIPT=board/unbounded.ld DATA_INC="$(DATA_INC)" $@
+	$(MAKE) -s BOARD=$(BOARD) SUITE=$(SUITE) LEVEL=$(LEVEL) B=$(FB) LDSCRIPT=board/unbounded.ld DATA_INC="$(DATA_INC)" $@
 
 ifeq ($(SUITE),mlperf)
 PROBES = tflm_cmsis_mlperf_kws_int8 tflm_ref_mlperf_kws_int8 tflm_cmsis_mlperf_ic_int8 tflm_ref_mlperf_ic_int8 \
@@ -506,6 +541,9 @@ PROBE_ARENA = 110592
 else ifeq ($(SUITE),eeg)
 PROBES = tflm_cmsis_eeg_int8 tflm_ref_eeg_int8 tflm_cmsis_eeg_swapped_int8 tflm_ref_eeg_swapped_int8
 PROBE_ARENA = 98304
+else ifeq ($(SUITE),ecg)
+PROBES = tflm_cmsis_ecg_int8 tflm_ref_ecg_int8
+PROBE_ARENA = 32768
 else
 PROBES = tflm_cmsis_mlp_int8 tflm_ref_mlp_int8 tflm_cmsis_mlp_f32 tflm_cmsis_kws_int8 tflm_ref_kws_int8 tflm_cmsis_kws_f32
 PROBE_ARENA = 32768

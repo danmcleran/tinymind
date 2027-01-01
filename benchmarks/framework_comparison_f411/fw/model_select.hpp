@@ -21,8 +21,24 @@
 */
 
 // Maps MODEL_MLP / MODEL_KWS / MODEL_MLPERF_KWS / MODEL_MLPERF_IC / MODEL_MLPERF_SWW / MODEL_PERSON /
-// MODEL_EEG to generic names used by the backends.
+// MODEL_EEG / MODEL_ECG to generic names used by the backends.
 #pragma once
+
+#if defined(MODEL_EEG) || defined(MODEL_ECG)
+#  include <stddef.h>
+#  include <stdint.h>
+// The harness's FNV-1a hash of the first `count` of a list of int8 outputs.
+template<size_t N>
+constexpr uint32_t outputHash(const int8_t (&outputs)[N], size_t count = N)
+{
+    uint32_t h = 0x811C9DC5u;
+    for (size_t i = 0; i < count; ++i)
+    {
+        h = (h ^ static_cast<uint8_t>(outputs[i])) * 0x01000193u;
+    }
+    return h;
+}
+#endif
 
 #if defined(MODEL_MLP)
 #  include "mlp_data.h"
@@ -96,27 +112,49 @@
 #  define N_OUT     static_cast<int>(eegnet::kClasses)
 #  define LABELS    eegnet::kLabel
 #  define X_I8      eegnet::kInput
-namespace eegnet
-{
-    // The harness's FNV-1a hash of a list of int8 outputs.
-    template<std::size_t N>
-    constexpr uint32_t outputHash(const int8_t (&outputs)[N])
-    {
-        uint32_t h = 0x811C9DC5u;
-        for (std::size_t i = 0; i < N; ++i)
-        {
-            h = (h ^ static_cast<uint8_t>(outputs[i])) * 0x01000193u;
-        }
-        return h;
-    }
-}
 #  if defined(VARIANT_SWAPPED)
-#    define TM_HASH   eegnet::outputHash(eegnet::kTflmSwapped)
+#    define TM_HASH   outputHash(eegnet::kTflmSwapped)
 #    define MODEL_TAG "eeg_swapped"
 #  else
-#    define TM_HASH   eegnet::outputHash(eegnet::kTflmPublished)
+#    define TM_HASH   outputHash(eegnet::kTflmPublished)
 #    define MODEL_TAG "eeg"
 #  endif
+#elif defined(MODEL_ECG)
+// examples/tflite_ecg_int8: its test beats and TFLite Micro's outputs for them.
+// -DECG_BEATS keeps the first beats only, where flash is short; N, S and V
+// take turns, so a multiple of three holds as many of each.
+#  include "reference.hpp"
+#  ifndef ECG_BEATS
+#    define ECG_BEATS ecg_reference::kBeats
+#  endif
+namespace ecg_bench
+{
+    static_assert(ECG_BEATS > 0 && ECG_BEATS <= ecg_reference::kBeats, "that many beats are committed");
+
+    struct Inputs
+    {
+        int8_t values[ECG_BEATS * ecg_reference::kInputs];
+    };
+
+    constexpr Inputs firstInputs()
+    {
+        Inputs inputs = {};
+        for (size_t i = 0; i < sizeof(inputs.values); ++i)
+        {
+            inputs.values[i] = ecg_reference::kInput[i];
+        }
+        return inputs;
+    }
+
+    constexpr Inputs kInput = firstInputs();
+}
+#  define N_TEST    static_cast<int>(ECG_BEATS)
+#  define N_IN      static_cast<int>(ecg_reference::kInputs)
+#  define N_OUT     static_cast<int>(ecg_reference::kClasses)
+#  define LABELS    ecg_reference::kLabel
+#  define X_I8      ecg_bench::kInput.values
+#  define TM_HASH   outputHash(ecg_reference::kTflm, ECG_BEATS * ecg_reference::kClasses)
+#  define MODEL_TAG "ecg"
 #else
-#  error "define MODEL_MLP, MODEL_KWS, MODEL_MLPERF_KWS, MODEL_MLPERF_IC, MODEL_MLPERF_SWW, MODEL_PERSON or MODEL_EEG"
+#  error "define MODEL_MLP, MODEL_KWS, MODEL_MLPERF_KWS, MODEL_MLPERF_IC, MODEL_MLPERF_SWW, MODEL_PERSON, MODEL_EEG or MODEL_ECG"
 #endif

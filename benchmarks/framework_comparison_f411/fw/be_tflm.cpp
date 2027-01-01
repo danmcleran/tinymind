@@ -64,6 +64,9 @@
 #    include "eeg_published_tflite_int8.h"
 #    define MODEL_BLOB eeg_published_int8_tflite
 #  endif
+#elif defined(MODEL_ECG)
+#  include "ecg_tflite_int8.h"
+#  define MODEL_BLOB ecg_int8_tflite
 #elif defined(DTYPE_F32)
 #  include "kws_tflite_f32.h"
 #  define MODEL_BLOB kws_f32_tflite
@@ -139,6 +142,8 @@ using Resolver = tflite::MicroMutableOpResolver<1>;
 using Resolver = tflite::MicroMutableOpResolver<5>;
 #elif defined(MODEL_MLPERF)
 using Resolver = tflite::MicroMutableOpResolver<6>;
+#elif defined(MODEL_ECG)
+using Resolver = tflite::MicroMutableOpResolver<9>;
 #elif defined(MODEL_EEG)
 using Resolver = tflite::MicroMutableOpResolver<12>;
 #else
@@ -183,6 +188,16 @@ int be_setup(void)
     resolver->AddMaxPool2D();
     resolver->AddDepthwiseConv2D();
     resolver->AddAveragePool2D();
+#elif defined(MODEL_ECG)
+    resolver->AddConv2D();
+    resolver->AddDepthwiseConv2D();
+    resolver->AddFullyConnected();
+    resolver->AddStridedSlice();
+    resolver->AddShape();
+    resolver->AddPack();
+    resolver->AddReshape();
+    resolver->AddConcatenation();
+    resolver->AddSoftmax();
 #elif defined(MODEL_EEG)
     // TFLiteConverter leaves an ELU in float, as DEQUANTIZE, ELU, QUANTIZE, and
     // writes Keras's Flatten as SHAPE, STRIDED_SLICE, PACK and RESHAPE.

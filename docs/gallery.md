@@ -157,6 +157,9 @@ these exactly.
 **EEGNet for motor imagery (int8)** — a generated int8 EEGNet with ELU tells apart three imagined movements and rest from 2 seconds of EEG: accuracy of each fold on 21 people it was not trained on, in float and int8 (64.4% on average for both), which classes it confuses, and the memory of the published layer order against combining the electrodes first (38,306 and 7,490 bytes). Contains information from the EEG Motor Movement/Imagery Dataset v1.0.0, which is made available under the ODC Attribution License.
 ![EEGNet accuracy, confusion and memory]({{ site.baseurl }}/assets/plots/tflite_eegnet_int8.png)
 
+**Heartbeat classes from an ECG (int8)** — a generated int8 model with 720 bytes of weights sorts heartbeats into normal, early and ventricular ones: a ventricular beat against the person's usual beat, the results in cross-validation against those on 22 new people, where ventricular beats are still found and early ones are not, and how the 49,650 test beats were named. Contains information from the MIT-BIH Arrhythmia Database v1.0.0, which is made available under the ODC Attribution License.
+![A ventricular beat, cross-validation against new people, and the confusion]({{ site.baseurl }}/assets/plots/tflite_ecg_int8.png)
+
 ## Mixture-of-Experts
 
 **int8 MoE regime routing** — a top-1 router partitions the input domain into three regimes; one of three linear experts runs per inference (color blocks = the routing map).

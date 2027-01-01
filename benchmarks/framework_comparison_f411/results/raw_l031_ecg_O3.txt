@@ -1,0 +1,68 @@
+level=O3
+image=baseline
+# begin bench
+name=baseline
+setup_rc=0
+setup_cycles=47
+infer_min=44
+infer_med=44
+infer_max=44
+n_test=1
+hash=0x811C9DC5
+stack_bytes=128
+static_ram=136
+arena_used=0
+# end bench
+level=O3
+image=tm_ecg
+# begin bench
+name=tinymind_int8/ecg
+setup_rc=0
+setup_cycles=47
+infer_min=292381
+infer_med=292703
+infer_max=293009
+n_test=12
+correct=8
+hash=0x1794AA20
+hash_match=1
+stack_bytes=1252
+static_ram=788
+arena_used=480
+# end bench
+level=O3
+image=tm_ecg_prof
+# begin bench
+name=tinymind_int8/ecg
+setup_rc=0
+setup_cycles=47
+infer_min=293970
+infer_med=294313
+infer_max=294630
+n_test=12
+correct=8
+hash=0x1794AA20
+hash_match=1
+stack_bytes=1548
+static_ram=788
+arena_used=480
+layer.0.slice0=326
+layer.1.conv5=175143
+layer.2.dwconv6=29811
+layer.3.conv7=27210
+layer.4.dwconv8=14607
+layer.5.conv9=14736
+layer.6.dwconv10=8428
+layer.7.conv11=8616
+layer.8.dwconv12=1807
+layer.9.slice17=51
+layer.10.fc18=1682
+layer.11.fc19=3692
+layer.12.concat20=64
+layer.13.fc21=1230
+layer.14.softmax22=6327
+# end bench
+size image=baseline flash=3228 ram=136
+size image=tm_ecg flash=26788 ram=788
+size image=tflm_cmsis_ecg_int8 flash=138568 ram=7512 fits=no
+size image=tflm_ref_ecg_int8 flash=104192 ram=7000 fits=no

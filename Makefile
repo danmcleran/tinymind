@@ -55,6 +55,7 @@ check :
 	cd examples/tflite_fomo_digits_int8 && make clean && make && make release && make run && cd -
 	cd examples/tflite_autoencoder_digits_int8 && make clean && make && make release && make run && cd -
 	cd examples/tflite_eegnet_int8 && make clean && make && make release && make run && cd -
+	cd examples/tflite_ecg_int8 && make clean && make && make release && make run && cd -
 	cd examples/iris && make clean && make release && make run && cd -
 	cd examples/energy_efficiency && make clean && make release && make run && cd -
 	cd examples/optical_digits && make clean && make release && make run && cd -
@@ -220,7 +221,7 @@ ANALYZE_SRCS = $(shell find cpp -name '*.hpp') cpp/lookupTables.cpp
 # examples/onnx_digits_int8, examples/tflite_digits_int8,
 # examples/tflite_mobilenet_v3_int8, examples/tflite_micro_speech_int8,
 # examples/tflite_fomo_digits_int8, examples/tflite_autoencoder_digits_int8,
-# examples/tflite_eegnet_int8 and
+# examples/tflite_eegnet_int8, examples/tflite_ecg_int8 and
 # examples/tflite_streaming_int8 run a
 # generated model.hpp from its planned
 # arena (and the last one a streaming model from its state as well);
@@ -232,7 +233,7 @@ SAN_EXTRA_SUITES = unit_test/qformat unit_test/qformat_oracle unit_test/exhausti
                    examples/onnx_digits_int8 examples/tflite_digits_int8 examples/tflite_streaming_int8 \
                    examples/tflite_mobilenet_v3_int8 examples/tflite_micro_speech_int8 \
                    examples/tflite_fomo_digits_int8 examples/tflite_autoencoder_digits_int8 \
-                   examples/tflite_eegnet_int8
+                   examples/tflite_eegnet_int8 examples/tflite_ecg_int8
 
 # The largest suites start first, so that none of them is left to run alone.
 SAN_FIRST = unit_test/quantization unit_test/nn unit_test/exhaustive
