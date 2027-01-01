@@ -1,0 +1,28 @@
+The heartbeats in reference.hpp are extracted from the MIT-BIH Arrhythmia
+Database, version 1.0.0, published on PhysioNet:
+
+    https://doi.org/10.13026/C2F305
+
+That database is made available under the Open Data Commons Attribution License
+v1.0, and so are the extracted beats (they are not under this project's MIT
+license):
+
+    https://opendatacommons.org/licenses/by/1-0/
+
+The beats were filtered, reduced to one of two leads and to 120 samples per
+second, cut to 80 samples, compared with the average of the beats before them,
+and rounded to int8 (see ecg_data.py and train.py).
+
+The model in models/ and the generated ecg_weights.hpp and ecg_model.hpp were
+trained on the same database, and cross_validation.csv and test_results.csv
+hold results on it:
+
+    Contains information from the MIT-BIH Arrhythmia Database v1.0.0,
+    which is made available under the ODC Attribution License.
+
+Please cite, when using the data:
+
+  Moody, G.B., Mark, R.G. The impact of the MIT-BIH Arrhythmia Database. IEEE
+  Engineering in Medicine and Biology 20(3):45-50, 2001.
+
+  and PhysioNet itself, as https://physionet.org/content/mitdb/1.0.0/ asks.

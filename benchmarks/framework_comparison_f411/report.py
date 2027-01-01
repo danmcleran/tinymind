@@ -26,7 +26,8 @@ results/raw_mlperf_<LEVEL>.txt (SUITE=mlperf) into results/REPORT_mlperf.md
 with `report.py mlperf`, or results/raw_person_<LEVEL>.txt (SUITE=person) into
 results/REPORT_person.md with `report.py person`. `report.py h753`,
 `report.py h753-mlperf` and `report.py h753-person` do the same for the
-NUCLEO-H753ZI's results/raw_h753_*.txt.
+NUCLEO-H753ZI's results/raw_h753_*.txt. `ecg`, `l031-ecg` and `h753-ecg` are
+SUITE=ecg on the three boards.
 
 flash = image flash - baseline image flash - embedded test-set bytes
 ram   = (.data+.bss - baseline) + (peak stack - baseline peak stack)
@@ -45,6 +46,11 @@ BOARDS = {
     "person": {"raw": "results/raw_person_{lv}.txt", "build": "build/person/{lv}", "mhz": 100,
                "out": "results/REPORT_person.md"},
     "eeg": {"raw": "results/raw_eeg_{lv}.txt", "build": "build/eeg/{lv}", "mhz": 100, "out": "results/REPORT_eeg.md"},
+    "ecg": {"raw": "results/raw_ecg_{lv}.txt", "build": "build/ecg/{lv}", "mhz": 100, "out": "results/REPORT_ecg.md"},
+    "l031-ecg": {"raw": "results/raw_l031_ecg_{lv}.txt", "build": "build/l031/ecg/{lv}", "mhz": 32,
+                 "out": "results/REPORT_l031_ecg.md"},
+    "h753-ecg": {"raw": "results/raw_h753_ecg_{lv}.txt", "build": "build/h753/ecg/{lv}", "mhz": 400,
+                 "out": "results/REPORT_h753_ecg.md"},
     "h753": {"raw": "results/raw_h753_{lv}.txt", "build": "build/h753/{lv}", "mhz": 400,
              "out": "results/REPORT_h753.md"},
     "h753-mlperf": {"raw": "results/raw_h753_mlperf_{lv}.txt", "build": "build/h753/mlperf/{lv}", "mhz": 400,
@@ -57,12 +63,14 @@ BOARDS = {
 BOARD = BOARDS[sys.argv[1] if len(sys.argv) > 1 else "f411"]
 PERSON = BOARD["out"].endswith("_person.md")
 EEG = BOARD["out"].endswith("_eeg.md")
+ECG = BOARD["out"].endswith("_ecg.md")
 # These suites run imported .tflite graphs, whose per-layer tables line up the same way.
-MLPERF = BOARD["out"].endswith("_mlperf.md") or PERSON or EEG
+MLPERF = BOARD["out"].endswith("_mlperf.md") or PERSON or EEG or ECG
 LEVELS = ["O2", "O3"]
 TEST_SYMS = ("mlp_test_x_i8", "mlp_test_x_f32", "mlp_test_y", "kws_test_x_i8", "kws_test_x_f32",
              "rf_test_x_i8", "rf_test_y", "mlperf_kws_test_x_i8", "mlperf_ic_test_x_i8",
-             "mlperf_sww_test_x_i8", "mlperf_sww_frames_i8", "person_test_x_i8", "eegnet::kInput", "eegnet::kLabel")
+             "mlperf_sww_test_x_i8", "mlperf_sww_frames_i8", "person_test_x_i8", "eegnet::kInput", "eegnet::kLabel",
+             "ecg_bench::kInput", "ecg_reference::kLabel")
 
 
 def parse(level):
@@ -121,7 +129,7 @@ NICE.update({"tm_person": "tinymind int8, default arena plan (scalar)",
              "tflm_cmsis_person_int8": "TFLM int8 (CMSIS-NN)", "tflm_ref_person_int8": "TFLM int8 (reference)"})
 NICE.update({"tm_mlperf_sww_stream": "tinymind int8 step(), one frame (scalar)",
              "tm_mlperf_sww_stream_dsp": "tinymind int8 step(), one frame (+SMLAD)"})
-for m in ("eeg", "eeg_swapped"):
+for m in ("eeg", "eeg_swapped", "ecg"):
     NICE.update({f"tm_{m}": "tinymind int8 (scalar)", f"tm_{m}_dsp": "tinymind int8 (+SMLAD)",
                  f"tflm_cmsis_{m}_int8": "TFLM int8 (CMSIS-NN)", f"tflm_ref_{m}_int8": "TFLM int8 (reference)"})
 if BOARD["mhz"] == 32:
@@ -141,7 +149,7 @@ ORDER["mlperf_sww"] = ["tm_mlperf_sww", "tm_mlperf_sww_dsp", "tm_mlperf_sww_stre
 
 ORDER["person"] = ["tm_person", "tm_person_dsp", "tm_person_all", "tm_person_all_dsp", "tm_person_rows",
                    "tm_person_rows_dsp", "tflm_cmsis_person_int8", "tflm_ref_person_int8"]
-for m in ("eeg", "eeg_swapped"):
+for m in ("eeg", "eeg_swapped", "ecg"):
     ORDER[m] = [f"tm_{m}", f"tm_{m}_dsp", f"tflm_cmsis_{m}_int8", f"tflm_ref_{m}_int8"]
 data = {lv: parse(lv) for lv in LEVELS}
 out = []
@@ -151,6 +159,9 @@ if PERSON:
 elif EEG:
     models = [("eeg", "EEGNet (107 samples x 38 electrodes -> 4), published layer order, 20 test trials"),
               ("eeg_swapped", "The same EEGNet with the electrodes combined first, 20 test trials")]
+elif ECG:
+    n = data["O2"][0]["tm_ecg"]["n_test"]
+    models = [("ecg", f"Heartbeat classifier (80 samples x 2 and 5 spacing values -> 3), {n} test beats")]
 elif MLPERF:
     models = [("mlperf_kws", "MLPerf(R) Tiny reference keyword spotting model (DS-CNN, 49x10x1 -> 12), "
                "8 random int8 inputs"),
@@ -219,7 +230,9 @@ for model, title in models:
             return L
         if img.startswith("tflm"):
             # RESHAPE is a few hundred cycles of bookkeeping; tinymind aliases the buffer.
-            L = [(t, c) for t, c in L if t not in ("RESHAPE", "SHAPE", "STRIDED_SLICE", "PACK")]
+            # SHAPE, STRIDED_SLICE, PACK compute a shape; any other STRIDED_SLICE cuts the data.
+            L = [(t, c) for i, (t, c) in enumerate(L) if t not in ("RESHAPE", "SHAPE", "PACK")
+                 and not (t == "STRIDED_SLICE" and i > 0 and L[i - 1][0] == "SHAPE")]
             # An ELU is three TFLM operators and one tinymind table.
             joined = []
             for t, c in L:
@@ -246,7 +259,7 @@ for model, title in models:
                 L = layers(img, lv)
                 cells.append(f"{L[i][1]:,}" if i < len(L) else "-")
         tag = layers(imgs[0], "O2")[i][0]
-        if MLPERF:
+        if MLPERF and imgs[-1].startswith("tflm"):
             tag += " / " + layers(imgs[-1], "O2")[i][0]
         out.append(f"| {tag} | " + " | ".join(cells) + " |")
     out.append("")

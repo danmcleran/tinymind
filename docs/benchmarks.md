@@ -249,6 +249,23 @@ Reproduce with `make person-models`, then `make SUITE=person LEVEL=O3 run`; full
 
 Reproduce with `make SUITE=eeg LEVEL=O3 run`; full tables, `-O2` and per layer, are in [`results/REPORT_eeg.md`](https://github.com/danmcleran/tinymind/blob/master/benchmarks/framework_comparison_f411/results/REPORT_eeg.md).
 
+## Heartbeat classifier
+
+[`examples/tflite_ecg_int8`]({{ site.baseurl }}/examples/tflite_ecg_int8) sorts heartbeats into three classes with 720 bytes of weights. `SUITE=ecg` runs it on all three boards, and every output equals TFLM's. Cycles per beat, `-O3`:
+
+| Board | tinymind scalar | tinymind +SMLAD | TFLM CMSIS-NN | TFLM reference |
+|---|---:|---:|---:|---:|
+| F411, Cortex-M4 at 100 MHz | 110,107 | **86,588** (0.87 ms) | 165,777 (1.66 ms) | 506,390 |
+| H753, Cortex-M7 at 400 MHz | 63,997 | **53,962** (0.13 ms) | 106,867 (0.27 ms) | 322,480 |
+| L031, Cortex-M0+ at 32 MHz | **292,703** (9.1 ms) | no SMLAD | does not fit | does not fit |
+
+- **tinymind takes 47.8% fewer cycles than TFLM with CMSIS-NN on the F411** (39.2% at `-O2`) and 49.5% fewer on the H753 (40.9%). More than half of the difference on the F411 is in the four depthwise layers: 16,511 cycles against 60,563.
+- **The first convolution is the largest layer and nearly the same in both**: 56,456 cycles against 65,329. It has two input channels and seven taps.
+- **RAM on the F411 is 1,028 bytes against 8,528**, with the input and the stack. Code and weights take 18.5 KB against 130.8 KB.
+- **TFLM does not fit the L031.** It would need 85,760 bytes of flash with its reference kernels at `-O2`, where the board has 32,768. tinymind needs 19,680.
+
+Reproduce with `make SUITE=ecg LEVEL=O3 run` (add `BOARD=h753` or `BOARD=l031`); full tables, `-O2` and per layer, are in [`results/REPORT_ecg.md`](https://github.com/danmcleran/tinymind/blob/master/benchmarks/framework_comparison_f411/results/REPORT_ecg.md) and its `_h753_ecg` and `_l031_ecg` siblings.
+
 ## Cortex-M7: NUCLEO-H753ZI
 
 The same images also run on a NUCLEO-H753ZI: a Cortex-M7 at 400 MHz with its caches on and data in its 128 KB tightly coupled RAM, the F411's RAM budget. Every output matches TFLM's. `-O3` cycles, tinymind with SMLAD against TFLM with CMSIS-NN:

@@ -541,6 +541,32 @@ keeps in its arena. Full tables, O2, flash and per layer, are in
 * **In the published order tinymind takes 65.0% fewer cycles**, nearly all of it in the first layer, which
   has one input channel: 7,355,540 cycles against 21,311,541.
 
+## Heartbeat classifier (all three boards)
+
+`SUITE=ecg` runs the int8 model of [`examples/tflite_ecg_int8`](../../examples/tflite_ecg_int8/): 80 ECG samples
+with two values each and five timing values, to 3 classes. The model, the generated header and the 60 test
+beats are committed there. The L031 runs the first 12 of them. Every image reproduces the outputs of TFLM's
+Python interpreter on the board.
+
+Cycles per beat, `-O3`. Full tables, `-O2`, flash and per layer, are in
+[`results/REPORT_ecg.md`](results/REPORT_ecg.md), [`results/REPORT_h753_ecg.md`](results/REPORT_h753_ecg.md) and
+[`results/REPORT_l031_ecg.md`](results/REPORT_l031_ecg.md).
+
+| Board | tinymind scalar | tinymind +SMLAD | TFLM CMSIS-NN | TFLM reference |
+|---|---:|---:|---:|---:|
+| F411, Cortex-M4 at 100 MHz | 110,107 | **86,588** (0.87 ms) | 165,777 (1.66 ms) | 506,390 |
+| H753, Cortex-M7 at 400 MHz | 63,997 | **53,962** (0.13 ms) | 106,867 (0.27 ms) | 322,480 |
+| L031, Cortex-M0+ at 32 MHz | **292,703** (9.1 ms) | no SMLAD | does not fit | does not fit |
+
+* **tinymind takes 47.8% fewer cycles than TFLM with CMSIS-NN on the F411** (39.2% at `-O2`) and 49.5% fewer on the
+  H753 (40.9%). More than half of the difference on the F411 is in the four depthwise layers: 16,511 cycles against 60,563.
+* **The first convolution is the largest layer and nearly the same in both**: 56,456 cycles against 65,329. It has two
+  input channels and seven taps.
+* **RAM on the F411 is 1,028 bytes against 8,528**, with the input and the stack. Code and weights take 18.5 KB against
+  130.8 KB.
+* **TFLM does not fit the L031.** It would need 85,760 bytes of flash with its reference kernels at `-O2`, where the board
+  has 32,768. tinymind needs 19,680.
+
 ## Cortex-M7: NUCLEO-H753ZI
 
 `BOARD=h753` runs the default, `SUITE=mlperf` and `SUITE=person` image sets on a NUCLEO-H753ZI:
@@ -687,6 +713,9 @@ make SUITE=eeg LEVEL=O2 run    # examples/tflite_eegnet_int8's models -> results
 make SUITE=eeg LEVEL=O3 run    # -> results/raw_eeg_O3.txt
 .venv/bin/python -I report.py eeg  # -> results/REPORT_eeg.md
 
+make SUITE=ecg LEVEL=O3 run    # examples/tflite_ecg_int8's model; also BOARD=h753, BOARD=l031
+.venv/bin/python -I report.py ecg  # also h753-ecg, l031-ecg -> results/REPORT*_ecg.md
+
 make BOARD=h753 tflm-libs      # TFLM libs for the Cortex-M7
 make BOARD=h753 LEVEL=O3 run   # NUCLEO-H753ZI -> results/raw_h753_O3.txt
 make BOARD=h753 SUITE=mlperf LEVEL=O3 run  # -> results/raw_h753_mlperf_O3.txt
@@ -727,11 +756,11 @@ replugging, which renumbers `/dev/ttyACM*`, cannot point them at different board
 | `gen/make_person.py` | TFLite Micro's person detection model through `apps/import_tflite` under three arena plans: default, overlap=all, row-streamed (`make person-models`, not committed) |
 | `fw/be_tinymind_person.cpp` | tinymind backend for it: `-DVARIANT_ALL`, `-DVARIANT_ROWS` pick the plan |
 | `host/tm_check_person.cpp` | Host hash check of the three plans (`make host-check-person`) |
-| `fw/be_tinymind_eeg.cpp` | tinymind backend for EEGNet: the published layer order, or the electrodes first with `-DVARIANT_SWAPPED` |
-| `gen/flatbuffer_header.py` | Writes a committed `.tflite` file as a C array for TFLM (`gen/eeg/`, not committed) |
+| `fw/be_tinymind_import.cpp` | tinymind backend for the committed models of `examples/tflite_ecg_int8` (`-DMODEL_ECG`) and `examples/tflite_eegnet_int8` (`-DMODEL_EEG`, `-DVARIANT_SWAPPED` for the electrodes first) |
+| `gen/flatbuffer_header.py` | Writes a committed `.tflite` file as a C array for TFLM (`gen/eeg/`, `gen/ecg/`, not committed) |
 | `fw/be_tinymind_sww.cpp` | tinymind backend for the streaming wake word model: `forward()` over the window, or `step()` over one frame (`-DSTREAM`); `-DPROFILE` times layers through the generated model's hook |
 | `host/tm_check.cpp` | Host-side tinymind hash check |
 | `host/tm_check_mlperf.cpp` | The same for the MLPerf models (`make host-check-mlperf`) |
 | `host/tm_host_bench.cpp` | Host timing of tinymind, per x86 SIMD backend (`make host-bench`) |
 | `host/tflm_host_bench.cpp` | Host timing of TFLM, reference and CMSIS-NN kernels (`make host-bench-tflm`) |
-| `report.py` | `results/raw_<LEVEL>.txt` → `results/REPORT.md`; `report.py l031` → `results/REPORT_l031.md`; `report.py mlperf` → `results/REPORT_mlperf.md`; `report.py person` → `results/REPORT_person.md`; `report.py eeg` → `results/REPORT_eeg.md` |
+| `report.py` | `results/raw_<LEVEL>.txt` → `results/REPORT.md`; `report.py l031` → `results/REPORT_l031.md`; `report.py mlperf` → `results/REPORT_mlperf.md`; `report.py person` → `results/REPORT_person.md`; `report.py eeg` → `results/REPORT_eeg.md`; `report.py ecg` → `results/REPORT_ecg.md` |

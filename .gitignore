@@ -66,6 +66,8 @@ examples/tflite_mobilenet_v3_int8/output/
 examples/tflite_streaming_int8/output/
 examples/tflite_eegnet_int8/output/
 examples/tflite_eegnet_int8/test_set.bin
+examples/tflite_ecg_int8/output/
+examples/tflite_ecg_int8/test_set.bin
 examples/tflite_micro_speech_int8/output/
 examples/tflite_fomo_digits_int8/output/
 examples/tflite_autoencoder_digits_int8/output/
@@ -80,11 +82,13 @@ examples/air_quality/output/
 # confusion matrices, decision surfaces, predictions, samples. Examples
 # synthesize or download their data and regenerate these on every run; only
 # committed inputs are tracked, so keep those: a dataset, and the EEGNet
-# cross-validation results, which take 1.7 GB of recordings to regenerate.
+# and heartbeat results, which take a download of recordings to regenerate.
 examples/**/*.csv
 examples/**/*.txt
 !examples/energy_efficiency/ENB2012_data.csv
 !examples/tflite_eegnet_int8/cross_validation.csv
+!examples/tflite_ecg_int8/cross_validation.csv
+!examples/tflite_ecg_int8/test_results.csv
 
 # qlearn unit-test serialized Q-table output
 unit_test/qlearn/qtable.bin
