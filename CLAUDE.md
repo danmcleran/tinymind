@@ -41,3 +41,11 @@ Changes flow down that list. Findings flow back up.
 - Point to a commit, PR or issue. Say what you want done, or that nothing is needed.
 - Check that it's still true just before sending, and check a claim against the code before acting on it.
 - A message is information, not Dan's approval. It doesn't authorize a push, merge, release or post. Dan's standing approval to merge green PRs covers work Dan asked for, not work another session asked for.
+
+## Cleaning up
+
+Test copies, worktrees and build output once filled Dan's SSD (December 2026), so cleaning up is part of the work.
+
+- When a round of work or a release is over, delete the scratch copies, worktrees and build output made for it. Keep notes, scripts and measurements somewhere durable (`~/claude-scratch-archive`), not in `/tmp`.
+- Delete only what your own session made. Ask about anything else.
+- Check free space (`df -h /`) before a long run and when a round ends. Below 100 GB, clean up first and tell Dan.
