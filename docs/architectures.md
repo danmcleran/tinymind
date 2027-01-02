@@ -11,10 +11,10 @@ tinymind provides a range of neural network architectures, all as header-only C+
 
 | Architecture | Memory (Q8.8, trainable) | Key Advantage |
 |---|---|---|
-| [LSTM, GRU & Liquid (LTC/CfC)]({{ site.baseurl }}/architectures/lstm-gru) | 952 / 808 bytes | Sequential data, temporal patterns; continuous-time cells for irregular sampling |
-| [Kolmogorov-Arnold Networks]({{ site.baseurl }}/architectures/kan) | 1,200 bytes | Learnable activation functions |
+| [LSTM, GRU & Liquid (LTC/CfC)]({{ site.baseurl }}/architectures/lstm-gru) | 726 / 570 bytes | Sequential data, temporal patterns; continuous-time cells for irregular sampling |
+| [Kolmogorov-Arnold Networks]({{ site.baseurl }}/architectures/kan) | 1,056 bytes | Learnable activation functions |
 | [Conv & Pooling Layers]({{ site.baseurl }}/architectures/conv-pooling) | 1,825 bytes (1D pipeline) | 1D time-series + 2D spectrogram/image feature extraction, MobileNet-style separable blocks |
-| [Linear Self-Attention]({{ site.baseurl }}/architectures/self-attention) | ~6 KB (mid-range) | Sequence dependency modeling without O(N^2) |
+| [Linear Self-Attention]({{ site.baseurl }}/architectures/self-attention) | 8.4 KB (mid-range) | Sequence dependency modeling without O(N^2) |
 | [FFT Layer]({{ site.baseurl }}/architectures/fft) | 768 bytes (64-pt Q8.8) | Frequency-domain feature extraction |
 | [Quantized Networks]({{ site.baseurl }}/architectures/quantized-networks) | 128 bytes (packed binary) | 32-64x weight compression |
 | [Int8 Affine Quantization]({{ site.baseurl }}/architectures/int8-quantization) | int8 weights + int32 accum | TFLite/CMSIS-NN style post-training int8 across dense/conv/pool/BN/LN/softmax/RNN/attention/FFT |

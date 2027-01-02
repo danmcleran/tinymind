@@ -11,13 +11,13 @@ tinymind provides weight serialization for all network types (MLP, LSTM, GRU, KA
 
 ## Why This Matters for Embedded
 
-Training a neural network requires 2-3x the memory of inference alone (gradients, delta weights, momentum terms). On a microcontroller with 4-8 KB of RAM, this overhead can be the difference between feasible and impossible. The train-offline-deploy-lean workflow eliminates this entirely:
+Training a neural network requires 3-3.5x the memory of inference alone (gradients, delta weights, momentum terms). On a microcontroller with 4-8 KB of RAM, this overhead can be the difference between feasible and impossible. The train-offline-deploy-lean workflow eliminates this entirely:
 
 | Mode | MLP (2->3->1) Q8.8 | LSTM (2->3->1) Q8.8 | GRU (2->3->1) Q8.8 |
 |---|---|---|---|
-| Trainable | 328 bytes | 952 bytes | 808 bytes |
-| Non-trainable (`IsTrainable=false`) | 144 bytes | 384 bytes | 336 bytes |
-| Savings | 56% | 60% | 58% |
+| Trainable | 152 bytes | 726 bytes | 570 bytes |
+| Non-trainable (`IsTrainable=false`) | 50 bytes | 216 bytes | 174 bytes |
+| Savings | 67% | 70% | 69% |
 
 By setting `IsTrainable=false`, the compiler strips all training infrastructure -- backpropagation code, gradient storage, optimizer state -- and produces a minimal inference-only binary.
 

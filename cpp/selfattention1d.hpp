@@ -25,6 +25,7 @@
 #include <cstddef>
 
 #include "include/tinymind_rounding.hpp"
+#include "layerweights.hpp"
 #include "widearithmetic.hpp"
 
 namespace tinymind {
@@ -55,13 +56,16 @@ namespace tinymind {
      * @tparam SequenceLength  Number of input time steps (N)
      * @tparam EmbeddingDim    Input feature dimension per time step (D)
      * @tparam ProjectionDim   Dimension of Q, K, V projections (P)
+     * @tparam IsTrainable     Whether the layer keeps its input and a gradient for each weight
+     *                         (default true). With false it takes less memory and only runs.
      */
     template<
         typename ValueType,
         size_t SequenceLength,
         size_t EmbeddingDim,
-        size_t ProjectionDim>
-    class SelfAttention1D
+        size_t ProjectionDim,
+        bool IsTrainable = true>
+    class SelfAttention1D : private detail::LayerInput<ValueType, SequenceLength * EmbeddingDim, IsTrainable>
     {
     public:
         static const size_t InputSize = SequenceLength * EmbeddingDim;
@@ -75,13 +79,13 @@ namespace tinymind {
         {
             for (size_t i = 0; i < TotalWeights; ++i)
             {
-                mWeights[i] = ValueType(0);
-                mGradients[i] = ValueType(0);
+                mWeights.weights[i] = ValueType(0);
+                mWeights.clearGradient(i);
             }
             for (size_t i = 0; i < TotalBiases; ++i)
             {
-                mBiases[i] = ValueType(0);
-                mBiasGradients[i] = ValueType(0);
+                mBiases.weights[i] = ValueType(0);
+                mBiases.clearGradient(i);
             }
         }
 
@@ -93,13 +97,13 @@ namespace tinymind {
         {
             for (size_t i = 0; i < TotalWeights; ++i)
             {
-                mWeights[i] = RandomNumberGeneratorPolicy::generateRandomWeight();
-                mGradients[i] = ValueType(0);
+                mWeights.weights[i] = RandomNumberGeneratorPolicy::generateRandomWeight();
+                mWeights.clearGradient(i);
             }
             for (size_t i = 0; i < TotalBiases; ++i)
             {
-                mBiases[i] = ValueType(0);
-                mBiasGradients[i] = ValueType(0);
+                mBiases.weights[i] = ValueType(0);
+                mBiases.clearGradient(i);
             }
         }
 
@@ -115,22 +119,19 @@ namespace tinymind {
          */
         void forward(ValueType const* const input, ValueType* output)
         {
-            // Cache input for backward pass
-            for (size_t i = 0; i < InputSize; ++i)
-            {
-                mInput[i] = input[i];
-            }
+            // The backward pass needs the input.
+            this->keepInput(input);
 
             // Step 1: Compute Q = X * W_q + b_q, then apply ReLU
-            matmul(input, &mWeights[0], &mBiases[0], mQ, SequenceLength, EmbeddingDim, ProjectionDim);
+            matmul(input, &mWeights.weights[0], &mBiases.weights[0], mQ, SequenceLength, EmbeddingDim, ProjectionDim);
             relu(mQ, SequenceLength * ProjectionDim);
 
             // Step 2: Compute K = X * W_k + b_k, then apply ReLU
-            matmul(input, &mWeights[WeightsPerProjection], &mBiases[BiasesPerProjection], mK, SequenceLength, EmbeddingDim, ProjectionDim);
+            matmul(input, &mWeights.weights[WeightsPerProjection], &mBiases.weights[BiasesPerProjection], mK, SequenceLength, EmbeddingDim, ProjectionDim);
             relu(mK, SequenceLength * ProjectionDim);
 
             // Step 3: Compute V = X * W_v + b_v (no activation)
-            matmul(input, &mWeights[2 * WeightsPerProjection], &mBiases[2 * BiasesPerProjection], mV, SequenceLength, EmbeddingDim, ProjectionDim);
+            matmul(input, &mWeights.weights[2 * WeightsPerProjection], &mBiases.weights[2 * BiasesPerProjection], mV, SequenceLength, EmbeddingDim, ProjectionDim);
 
             // Step 4: Compute KV = K'^T * V  (ProjectionDim x ProjectionDim)
             matmulTransA(mK, mV, mKV, ProjectionDim, SequenceLength, ProjectionDim);
@@ -138,11 +139,6 @@ namespace tinymind {
             // Step 5: Compute Out = Q' * KV  (SequenceLength x ProjectionDim)
             matmulNoBias(mQ, mKV, output, SequenceLength, ProjectionDim, ProjectionDim);
 
-            // Cache output for backward pass
-            for (size_t i = 0; i < OutputSize; ++i)
-            {
-                mOutput[i] = output[i];
-            }
         }
 
         /**
@@ -153,14 +149,16 @@ namespace tinymind {
          */
         void computeGradients(ValueType const* const outputDeltas)
         {
+            static_assert(IsTrainable, "SelfAttention1D: this layer was declared with IsTrainable = false, so it has no gradients.");
+
             // Zero all gradients
             for (size_t i = 0; i < TotalWeights; ++i)
             {
-                mGradients[i] = ValueType(0);
+                mWeights.clearGradient(i);
             }
             for (size_t i = 0; i < TotalBiases; ++i)
             {
-                mBiasGradients[i] = ValueType(0);
+                mBiases.clearGradient(i);
             }
 
             // dOut = outputDeltas (SequenceLength x ProjectionDim)
@@ -189,16 +187,16 @@ namespace tinymind {
 
             // Compute weight gradients: dW = X^T * dProjection
             // W_q gradients
-            matmulTransA(mInput, dQ, &mGradients[0], EmbeddingDim, SequenceLength, ProjectionDim);
+            matmulTransA(this->mInput, dQ, &mWeights.gradients[0], EmbeddingDim, SequenceLength, ProjectionDim);
             // W_k gradients
-            matmulTransA(mInput, dK, &mGradients[WeightsPerProjection], EmbeddingDim, SequenceLength, ProjectionDim);
+            matmulTransA(this->mInput, dK, &mWeights.gradients[WeightsPerProjection], EmbeddingDim, SequenceLength, ProjectionDim);
             // W_v gradients
-            matmulTransA(mInput, dV, &mGradients[2 * WeightsPerProjection], EmbeddingDim, SequenceLength, ProjectionDim);
+            matmulTransA(this->mInput, dV, &mWeights.gradients[2 * WeightsPerProjection], EmbeddingDim, SequenceLength, ProjectionDim);
 
             // Compute bias gradients: sum deltas across sequence
-            computeBiasGradients(dQ, &mBiasGradients[0]);
-            computeBiasGradients(dK, &mBiasGradients[BiasesPerProjection]);
-            computeBiasGradients(dV, &mBiasGradients[2 * BiasesPerProjection]);
+            computeBiasGradients(dQ, &mBiases.gradients[0]);
+            computeBiasGradients(dK, &mBiases.gradients[BiasesPerProjection]);
+            computeBiasGradients(dV, &mBiases.gradients[2 * BiasesPerProjection]);
         }
 
         /**
@@ -207,24 +205,26 @@ namespace tinymind {
          */
         void updateWeights(const ValueType& learningRate)
         {
+            static_assert(IsTrainable, "SelfAttention1D: this layer was declared with IsTrainable = false, so it has no gradients.");
+
             for (size_t i = 0; i < TotalWeights; ++i)
             {
-                mWeights[i] = detail::RoundedOnce<ValueType>::sumWithProduct(mWeights[i], learningRate, mGradients[i]);
+                mWeights.weights[i] = detail::RoundedOnce<ValueType>::sumWithProduct(mWeights.weights[i], learningRate, mWeights.gradients[i]);
             }
             for (size_t i = 0; i < TotalBiases; ++i)
             {
-                mBiases[i] = detail::RoundedOnce<ValueType>::sumWithProduct(mBiases[i], learningRate, mBiasGradients[i]);
+                mBiases.weights[i] = detail::RoundedOnce<ValueType>::sumWithProduct(mBiases.weights[i], learningRate, mBiases.gradients[i]);
             }
         }
 
         // Weight accessors for serialization
-        ValueType getWeight(const size_t index) const { return mWeights[index]; }
-        void setWeight(const size_t index, const ValueType& value) { mWeights[index] = value; }
-        ValueType getGradient(const size_t index) const { return mGradients[index]; }
+        ValueType getWeight(const size_t index) const { return mWeights.weights[index]; }
+        void setWeight(const size_t index, const ValueType& value) { mWeights.weights[index] = value; }
+        ValueType getGradient(const size_t index) const { return mWeights.gradients[index]; }
 
-        ValueType getBias(const size_t index) const { return mBiases[index]; }
-        void setBias(const size_t index, const ValueType& value) { mBiases[index] = value; }
-        ValueType getBiasGradient(const size_t index) const { return mBiasGradients[index]; }
+        ValueType getBias(const size_t index) const { return mBiases.weights[index]; }
+        void setBias(const size_t index, const ValueType& value) { mBiases.weights[index] = value; }
+        ValueType getBiasGradient(const size_t index) const { return mBiases.gradients[index]; }
 
         /**
          * Get a projection weight by matrix, row, and column.
@@ -234,12 +234,12 @@ namespace tinymind {
          */
         ValueType getProjectionWeight(const size_t projection, const size_t row, const size_t col) const
         {
-            return mWeights[projection * WeightsPerProjection + row * ProjectionDim + col];
+            return mWeights.weights[projection * WeightsPerProjection + row * ProjectionDim + col];
         }
 
         void setProjectionWeight(const size_t projection, const size_t row, const size_t col, const ValueType& value)
         {
-            mWeights[projection * WeightsPerProjection + row * ProjectionDim + col] = value;
+            mWeights.weights[projection * WeightsPerProjection + row * ProjectionDim + col] = value;
         }
 
         /**
@@ -249,12 +249,12 @@ namespace tinymind {
          */
         ValueType getProjectionBias(const size_t projection, const size_t index) const
         {
-            return mBiases[projection * BiasesPerProjection + index];
+            return mBiases.weights[projection * BiasesPerProjection + index];
         }
 
         void setProjectionBias(const size_t projection, const size_t index, const ValueType& value)
         {
-            mBiases[projection * BiasesPerProjection + index] = value;
+            mBiases.weights[projection * BiasesPerProjection + index] = value;
         }
 
     private:
@@ -386,20 +386,16 @@ namespace tinymind {
         }
 
         // Projection weights: W_q, W_k, W_v stored contiguously
-        ValueType mWeights[TotalWeights];
-        ValueType mGradients[TotalWeights];
+        detail::LayerWeights<ValueType, TotalWeights, IsTrainable> mWeights;
 
         // Projection biases: b_q, b_k, b_v stored contiguously
-        ValueType mBiases[TotalBiases];
-        ValueType mBiasGradients[TotalBiases];
+        detail::LayerWeights<ValueType, TotalBiases, IsTrainable> mBiases;
 
         // Cached intermediate values for backward pass
-        ValueType mInput[InputSize];
         ValueType mQ[SequenceLength * ProjectionDim];
         ValueType mK[SequenceLength * ProjectionDim];
         ValueType mV[SequenceLength * ProjectionDim];
         ValueType mKV[ProjectionDim * ProjectionDim];
-        ValueType mOutput[OutputSize];
 
         static_assert(SequenceLength > 0, "Sequence length must be > 0.");
         static_assert(EmbeddingDim > 0, "Embedding dimension must be > 0.");

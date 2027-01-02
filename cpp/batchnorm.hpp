@@ -691,7 +691,7 @@ namespace tinymind {
 
         static ValueType zero()
         {
-            static const ValueType z = fromInteger(0);
+            const ValueType z = fromInteger(0);
             return z;
         }
 
@@ -699,19 +699,19 @@ namespace tinymind {
         {
             static_assert(HoldsWholeNumber<ValueType, 1u>::result, "This Q format cannot represent 1: it needs an integer bit besides the sign.");
 
-            static const ValueType o = fromInteger(1);
+            const ValueType o = fromInteger(1);
             return o;
         }
 
         static ValueType momentum()
         {
-            static const ValueType m = detail::ConstantRatio<ValueType>::of(MomentumPercent, 100u);
+            const ValueType m = detail::ConstantRatio<ValueType>::of(MomentumPercent, 100u);
             return m;
         }
 
         static ValueType epsilon()
         {
-            static const ValueType e = detail::ConstantRatio<ValueType>::of(EpsilonPercent, 100u);
+            const ValueType e = detail::ConstantRatio<ValueType>::of(EpsilonPercent, 100u);
             return e;
         }
 

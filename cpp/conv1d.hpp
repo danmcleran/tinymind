@@ -25,6 +25,7 @@
 #include <cstddef>
 
 #include "include/tinymind_rounding.hpp"
+#include "layerweights.hpp"
 #include "widearithmetic.hpp"
 
 namespace tinymind {
@@ -47,13 +48,16 @@ namespace tinymind {
      * @tparam KernelSize    Convolution kernel width
      * @tparam Stride        Step size between kernel positions (default 1)
      * @tparam NumFilters    Number of output feature channels (default 1)
+     * @tparam IsTrainable   Whether the layer keeps a gradient for each weight (default true).
+     *                       A layer that only runs takes half the memory with false.
      */
     template<
         typename ValueType,
         size_t InputLength,
         size_t KernelSize,
         size_t Stride = 1,
-        size_t NumFilters = 1>
+        size_t NumFilters = 1,
+        bool IsTrainable = true>
     class Conv1D
     {
     public:
@@ -66,8 +70,8 @@ namespace tinymind {
         {
             for (size_t i = 0; i < TotalWeights; ++i)
             {
-                mWeights[i] = ValueType(0);
-                mGradients[i] = ValueType(0);
+                mWeights.weights[i] = ValueType(0);
+                mWeights.clearGradient(i);
             }
         }
 
@@ -79,8 +83,8 @@ namespace tinymind {
         {
             for (size_t i = 0; i < TotalWeights; ++i)
             {
-                mWeights[i] = RandomNumberGeneratorPolicy::generateRandomWeight();
-                mGradients[i] = ValueType(0);
+                mWeights.weights[i] = RandomNumberGeneratorPolicy::generateRandomWeight();
+                mWeights.clearGradient(i);
             }
         }
 
@@ -100,11 +104,11 @@ namespace tinymind {
                 for (size_t pos = 0; pos < OutputLength; ++pos)
                 {
                     const size_t inputStart = pos * Stride;
-                    detail::ExactSum<ValueType> sum(mWeights[weightOffset + KernelSize]); // bias
+                    detail::ExactSum<ValueType> sum(mWeights.weights[weightOffset + KernelSize]); // bias
 
                     for (size_t k = 0; k < KernelSize; ++k)
                     {
-                        sum.add(mWeights[weightOffset + k], input[inputStart + k]);
+                        sum.add(mWeights.weights[weightOffset + k], input[inputStart + k]);
                     }
 
                     output[outputOffset + pos] = sum.value();
@@ -120,6 +124,8 @@ namespace tinymind {
          */
         void computeGradients(ValueType const* const outputDeltas, ValueType const* const input)
         {
+            static_assert(IsTrainable, "Conv1D: this layer was declared with IsTrainable = false, so it has no gradients.");
+
             for (size_t f = 0; f < NumFilters; ++f)
             {
                 const size_t weightOffset = f * WeightsPerFilter;
@@ -133,7 +139,7 @@ namespace tinymind {
                     {
                         gradient.add(deltas[pos], input[pos * Stride + k]);
                     }
-                    mGradients[weightOffset + k] = gradient.value();
+                    mWeights.gradients[weightOffset + k] = gradient.value();
                 }
 
                 // Bias gradient
@@ -142,7 +148,7 @@ namespace tinymind {
                 {
                     biasGradient.add(deltas[pos]);
                 }
-                mGradients[weightOffset + KernelSize] = biasGradient.value();
+                mWeights.gradients[weightOffset + KernelSize] = biasGradient.value();
             }
         }
 
@@ -152,16 +158,18 @@ namespace tinymind {
          */
         void updateWeights(const ValueType& learningRate)
         {
+            static_assert(IsTrainable, "Conv1D: this layer was declared with IsTrainable = false, so it has no gradients.");
+
             for (size_t i = 0; i < TotalWeights; ++i)
             {
-                mWeights[i] = detail::RoundedOnce<ValueType>::sumWithProduct(mWeights[i], learningRate, mGradients[i]);
+                mWeights.weights[i] = detail::RoundedOnce<ValueType>::sumWithProduct(mWeights.weights[i], learningRate, mWeights.gradients[i]);
             }
         }
 
         // Weight accessors for serialization
-        ValueType getWeight(const size_t index) const { return mWeights[index]; }
-        void setWeight(const size_t index, const ValueType& value) { mWeights[index] = value; }
-        ValueType getGradient(const size_t index) const { return mGradients[index]; }
+        ValueType getWeight(const size_t index) const { return mWeights.weights[index]; }
+        void setWeight(const size_t index, const ValueType& value) { mWeights.weights[index] = value; }
+        ValueType getGradient(const size_t index) const { return mWeights.gradients[index]; }
 
         /**
          * Get kernel weight for a specific filter and position.
@@ -170,17 +178,16 @@ namespace tinymind {
          */
         ValueType getFilterWeight(const size_t filter, const size_t position) const
         {
-            return mWeights[filter * WeightsPerFilter + position];
+            return mWeights.weights[filter * WeightsPerFilter + position];
         }
 
         void setFilterWeight(const size_t filter, const size_t position, const ValueType& value)
         {
-            mWeights[filter * WeightsPerFilter + position] = value;
+            mWeights.weights[filter * WeightsPerFilter + position] = value;
         }
 
     private:
-        ValueType mWeights[TotalWeights];
-        ValueType mGradients[TotalWeights];
+        detail::LayerWeights<ValueType, TotalWeights, IsTrainable> mWeights;
 
         static_assert(InputLength >= KernelSize, "Input length must be >= kernel size.");
         static_assert(Stride > 0, "Stride must be > 0.");

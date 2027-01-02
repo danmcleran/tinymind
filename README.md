@@ -1104,16 +1104,16 @@ The heterogeneous layer chain (`LayerChain`/`EmptyLayerChain`) compiles to the e
 
 | Configuration | Size (bytes) |
 |---|---|
-| 2 -> 5 -> 1 (1 hidden) | 1,008 |
-| 2 -> 3 -> 1 (Elman RNN) | 1,056 |
-| 2 -> 5 -> 1 (non-trainable) | 360 |
+| 2 -> 5 -> 1 (1 hidden) | 896 |
+| 2 -> 3 -> 1 (Elman RNN) | 936 |
+| 2 -> 5 -> 1 (non-trainable) | 272 |
 
 **KAN vs MLP XOR comparison (Q8.8):**
 
 | | MLP [2]->[3]->[1] | KAN [2]->[5]->[1] G=5 k=1 |
 |---|---|---|
-| Trainable | 328 bytes | 1,192 bytes |
-| Inference-only | 144 bytes | 416 bytes |
+| Trainable | 152 bytes | 1,056 bytes |
+| Inference-only | 50 bytes | 312 bytes |
 | Trainable params | 13 weights | 120 (coefficients + edge weights) |
 | Params per edge | 1 scalar | 8 (6 spline coefficients + w_b + w_s) |
 
@@ -1367,6 +1367,7 @@ tinymind/
     densehead.hpp               # DenseHead: trainable classifier head for on-device fine-tuning
     prototypehead.hpp           # PrototypeHead: nearest-class-mean head, gradient-free adaptation
     qformat.hpp                 # Fixed-point arithmetic
+    layerweights.hpp            # Weights and optional gradients of the standalone layers
     widearithmetic.hpp          # Exact sums of products, differences and squares in a wider integer (every Q-format layer, mean squared error, batch norm, prototypes), limited output errors, and steps rounded once (Adam, RMSprop, weight decay, Q-learning)
     qlearn.hpp                  # Q-learning and DQN
     qaffine.hpp                 # Affine quantization primitives + Requantizer (TINYMIND_ENABLE_QUANTIZATION)

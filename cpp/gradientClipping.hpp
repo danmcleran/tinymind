@@ -57,11 +57,11 @@ namespace tinymind {
 
         static ValueType clip(const ValueType& gradient)
         {
-            static const ValueType maxValue(static_cast<typename ValueType::FixedPartFieldType>(IntegerPart), static_cast<typename ValueType::FractionalPartFieldType>(FractionalPart));
+            const ValueType maxValue(static_cast<typename ValueType::FixedPartFieldType>(IntegerPart), static_cast<typename ValueType::FractionalPartFieldType>(FractionalPart));
             // Negate the whole bound. Building it as QValue(-IntegerPart,
             // FractionalPart) gave -IntegerPart + fraction, so a bound of 1.5
             // clipped to [-0.5, 1.5].
-            static const ValueType minValue = ValueType(static_cast<typename ValueType::FullWidthValueType>(0)) - maxValue;
+            const ValueType minValue = ValueType(static_cast<typename ValueType::FullWidthValueType>(0)) - maxValue;
 
             if (gradient > maxValue)
             {

@@ -60,7 +60,7 @@ namespace tinymind {
         template<typename T>
         inline T zero()
         {
-            static const T z = fromInteger<T>(0);
+            const T z = fromInteger<T>(0);
             return z;
         }
 
@@ -69,7 +69,7 @@ namespace tinymind {
         {
             static_assert(HoldsWholeNumber<T, 1u>::result, "This Q format cannot represent 1: it needs an integer bit besides the sign.");
 
-            static const T o = fromInteger<T>(1);
+            const T o = fromInteger<T>(1);
             return o;
         }
 
@@ -304,7 +304,7 @@ namespace tinymind {
             const ValueType zeroValue = anfis_detail::zero<ValueType>();
             const ValueType oneValue = anfis_detail::one<ValueType>();
             static_assert(HoldsWholeNumber<ValueType, 64u>::result, "Generalized bell: this Q format cannot represent 64, the limit of the squared distance.");
-            static const ValueType limit = anfis_detail::fromInteger<ValueType>(64);
+            const ValueType limit = anfis_detail::fromInteger<ValueType>(64);
 
             if (a == zeroValue)
             {

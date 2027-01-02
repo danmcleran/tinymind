@@ -1116,11 +1116,6 @@ namespace tinymind {
             pConnection->setWeight(weight);
         }
 
-        void setIndex(const size_t index)
-        {
-            this->mIndex = index;
-        }
-
         void setOutputValue(const ValueType& value)
         {
             this->mOutputValue = value;
@@ -1142,12 +1137,10 @@ namespace tinymind {
             }
 
             this->mOutputValue = static_cast<ValueType>(0);
-            this->mIndex = 0;
         }
         
         alignas(ConnectionType) unsigned char mOutgoingConnectionsBuffer[NumberOfOutgoingConnections * sizeof(ConnectionType)];
         ValueType mOutputValue;
-        size_t mIndex;
         
         static_assert(NumberOfOutgoingConnections > 0, "Invalid number of outgoing connections.");
     };
@@ -1669,30 +1662,75 @@ namespace tinymind {
         typedef RecurrentLayerNeuron<ConnectionType, NumberOfOutgoingConnections, TransferFunctionsPolicy> RecurrentLayerNeuronType;
     };
 
+    /** No connection leaves an output neuron: it holds an output value only. */
     template<
             typename ConnectionType,
             typename TransferFunctionsPolicy
             >
-    struct OutputLayerNeuron : public Neuron<ConnectionType, 1, TransferFunctionsPolicy>
+    struct OutputLayerNeuron
     {
         typedef ConnectionType NeuronConnectionType;
         typedef TransferFunctionsPolicy NeuronTransferFunctionsPolicy;
         typedef typename TransferFunctionsPolicy::TransferFunctionsValueType ValueType;
 
-        static const size_t NumberOfOutgoingConnectionsFromNeuron = 1;
+        static const size_t NumberOfOutgoingConnectionsFromNeuron = 0;
+
+        OutputLayerNeuron() : mOutputValue(static_cast<ValueType>(0))
+        {
+        }
+
+        ValueType getOutputValue() const
+        {
+            return this->mOutputValue;
+        }
+
+        void setOutputValue(const ValueType& value)
+        {
+            this->mOutputValue = value;
+        }
+
+        // Draws one number and drops it. An output neuron used to have a
+        // weight that nothing read, and without the draw every layer that is
+        // initialized later, and a program that shares the generator, would
+        // get other numbers from the same seed.
+        void initializeWeights()
+        {
+            (void)TransferFunctionsPolicy::generateRandomWeight();
+        }
+
+        void * operator new(size_t, void *p)
+        {
+            return p;
+        }
+
+    private:
+        ValueType mOutputValue;
     };
 
     template<
             typename ConnectionType,
             typename TransferFunctionsPolicy
             >
-    struct TrainableOutputLayerNeuron : public TrainableNeuron<ConnectionType, 1, TransferFunctionsPolicy>
+    struct TrainableOutputLayerNeuron : public OutputLayerNeuron<ConnectionType, TransferFunctionsPolicy>
     {
-        typedef ConnectionType NeuronConnectionType;
-        typedef TransferFunctionsPolicy NeuronTransferFunctionsPolicy;
         typedef typename TransferFunctionsPolicy::TransferFunctionsValueType ValueType;
 
-        static const size_t NumberOfOutgoingConnectionsFromNeuron = 1;
+        TrainableOutputLayerNeuron() : mNodeDelta(static_cast<ValueType>(0))
+        {
+        }
+
+        ValueType getNodeDelta() const
+        {
+            return this->mNodeDelta;
+        }
+
+        void setNodeDelta(const ValueType& value)
+        {
+            this->mNodeDelta = value;
+        }
+
+    private:
+        ValueType mNodeDelta;
     };
 
     template<
@@ -1905,18 +1943,6 @@ namespace tinymind {
             return pNeuron->getWeightForConnection(connection);
         }
 
-        void initializeNeurons()
-        {
-            size_t bufferIndex;
-            NeuronType* pNeuron;
-            for (size_t neuron = 0; neuron < NumberOfNeurons; ++neuron)
-            {
-                bufferIndex = neuron * sizeof(NeuronType);
-                pNeuron = reinterpret_cast<NeuronType*>(&this->mNeuronsBuffer[bufferIndex]);
-                pNeuron->setIndex(neuron);
-            }
-        }
-
         void initializeWeights()
         {
             size_t bufferIndex;
@@ -2069,8 +2095,6 @@ namespace tinymind {
 
         void initializeNeurons()
         {
-            Layer<NeuronType, NumberOfNeurons>::initializeNeurons();
-
             this->mBiasNeuron.setOutputValue(TransferFunctionsPolicy::initialBiasOutputValue());
         }
 
@@ -2861,10 +2885,6 @@ namespace tinymind {
         static const size_t RecurrentLayerRecurrentConnectionDepth = 0;
         static const size_t NumberOfBiasNeuronsInLayer = 0;
         
-        void initializeNeurons()
-        {
-        }
-
         void initializeWeights()
         {
         }
@@ -4201,13 +4221,13 @@ namespace tinymind {
     struct ChainHiddenLayerAccessor<EmptyLayerChain>
     {
         template<typename ValueType>
-        static ValueType getBiasNeuronWeightForConnection(EmptyLayerChain&, size_t, size_t)
+        static ValueType getBiasNeuronWeightForConnection(const EmptyLayerChain&, size_t, size_t)
         {
             return ValueType();
         }
 
         template<typename ValueType>
-        static ValueType getWeightForNeuronAndConnection(EmptyLayerChain&, size_t, size_t, size_t)
+        static ValueType getWeightForNeuronAndConnection(const EmptyLayerChain&, size_t, size_t, size_t)
         {
             return ValueType();
         }
@@ -4239,7 +4259,7 @@ namespace tinymind {
         typedef typename LayerType::ValueType ValueType;
 
         template<typename VT = ValueType>
-        static VT getBiasNeuronWeightForConnection(LayerChain<LayerType, RestChainType>& chain, size_t layerIndex, size_t connection)
+        static VT getBiasNeuronWeightForConnection(const LayerChain<LayerType, RestChainType>& chain, size_t layerIndex, size_t connection)
         {
             if(layerIndex == 0)
             {
@@ -4249,7 +4269,7 @@ namespace tinymind {
         }
 
         template<typename VT = ValueType>
-        static VT getWeightForNeuronAndConnection(LayerChain<LayerType, RestChainType>& chain, size_t layerIndex, size_t neuron, size_t connection)
+        static VT getWeightForNeuronAndConnection(const LayerChain<LayerType, RestChainType>& chain, size_t layerIndex, size_t neuron, size_t connection)
         {
             if(layerIndex == 0)
             {
@@ -4447,12 +4467,6 @@ namespace tinymind {
 
             this->mLastHiddenLayer.initializeNeurons();
 
-            this->mOutputLayer.initializeNeurons();
-
-            this->mRecurrentLayer.initializeNeurons();
-
-            this->mInnerRecurrentLayerChain.initializeNeurons();
-
             this->mTrainingPolicy.initialize();
 
             if(IsTrainable)
@@ -4522,6 +4536,11 @@ namespace tinymind {
             return this->mRecurrentLayer;
         }
 
+        const NeuralNetworkRecurrentLayerType& getRecurrentLayer() const
+        {
+            return this->mRecurrentLayer;
+        }
+
         // Recurrent layers of the inner hidden layers of a recurrent stack,
         // one per inner layer (empty for a single hidden layer).
         InnerRecurrentLayerChainType& getInnerRecurrentLayerChain()
@@ -4529,9 +4548,14 @@ namespace tinymind {
             return this->mInnerRecurrentLayerChain;
         }
 
+        const InnerRecurrentLayerChainType& getInnerRecurrentLayerChain() const
+        {
+            return this->mInnerRecurrentLayerChain;
+        }
+
         // Recurrent weight of inner hidden layer hiddenLayer (0 .. NumberOfInnerHiddenLayers-1):
         // h_{t-1} of its neuron into connection (neuron' * gates + gate) of the same layer.
-        ValueType getInnerRecurrentLayerWeightForNeuronAndConnection(const size_t hiddenLayer, const size_t neuron, const size_t connection)
+        ValueType getInnerRecurrentLayerWeightForNeuronAndConnection(const size_t hiddenLayer, const size_t neuron, const size_t connection) const
         {
             return ChainHiddenLayerAccessor<InnerRecurrentLayerChainType>::template getWeightForNeuronAndConnection<ValueType>(this->mInnerRecurrentLayerChain, hiddenLayer, neuron, connection);
         }
@@ -4567,7 +4591,7 @@ namespace tinymind {
             return this->mGradientsManager;
         }
 
-        ValueType getHiddenLayerBiasNeuronWeightForConnection(const size_t hiddenLayer, const size_t connection)
+        ValueType getHiddenLayerBiasNeuronWeightForConnection(const size_t hiddenLayer, const size_t connection) const
         {
             if((NeuralNetworkNumberOfHiddenLayers - 1) == hiddenLayer)
             {
@@ -4579,7 +4603,7 @@ namespace tinymind {
             }
         }
 
-        ValueType getHiddenLayerWeightForNeuronAndConnection(const size_t hiddenLayer, const size_t neuron, const size_t connection)
+        ValueType getHiddenLayerWeightForNeuronAndConnection(const size_t hiddenLayer, const size_t neuron, const size_t connection) const
         {
             if((NeuralNetworkNumberOfHiddenLayers - 1) == hiddenLayer)
             {
@@ -4596,12 +4620,27 @@ namespace tinymind {
             return this->mInputLayer;
         }
 
+        const InputLayerType& getInputLayer() const
+        {
+            return this->mInputLayer;
+        }
+
         InnerHiddenLayerChainType& getInnerHiddenLayerChain()
         {
             return this->mInnerHiddenLayerChain;
         }
 
+        const InnerHiddenLayerChainType& getInnerHiddenLayerChain() const
+        {
+            return this->mInnerHiddenLayerChain;
+        }
+
         LastHiddenLayerType& getLastHiddenLayer()
+        {
+            return this->mLastHiddenLayer;
+        }
+
+        const LastHiddenLayerType& getLastHiddenLayer() const
         {
             return this->mLastHiddenLayer;
         }
@@ -4650,6 +4689,11 @@ namespace tinymind {
         }
 
         NeuralNetworkOutputLayerType& getOutputLayer()
+        {
+            return this->mOutputLayer;
+        }
+
+        const NeuralNetworkOutputLayerType& getOutputLayer() const
         {
             return this->mOutputLayer;
         }
@@ -4747,16 +4791,6 @@ namespace tinymind {
             this->mInputLayer.setWeightForNeuronAndConnection(neuron, connection, weight);
         }
 
-        void setOutputLayerDeltaWeightForNeuronAndConnection(const size_t neuron, const size_t connection, const ValueType& deltaWeight)
-        {
-            this->mOutputLayer.setDeltaWeightForNeuronAndConnection(neuron, connection, deltaWeight);
-        }
-
-        void setOutputLayerWeightForNeuronAndConnection(const size_t neuron, const size_t connection, const ValueType& weight)
-        {
-            this->mOutputLayer.setWeightForNeuronAndConnection(neuron, connection, weight);
-        }
-
         /**
          * Copy every trainable weight of another network of the same type:
          * input, inner hidden and last hidden layer weights with their bias
@@ -4764,7 +4798,7 @@ namespace tinymind {
          * recurrent layer's weights. Learning-rate state, momentum and
          * optimizer moments are not copied.
          */
-        void setWeights(NeuralNetworkType& other)
+        void setWeights(const NeuralNetworkType& other)
         {
             this->mInputLayer.copyWeightsFrom(other.mInputLayer);
 

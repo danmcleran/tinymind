@@ -70,7 +70,7 @@ namespace tinymind {
     {
         static ValueType applyDecay(const ValueType& weight, const ValueType& learningRate)
         {
-            static const ValueType lambda(static_cast<typename ValueType::FixedPartFieldType>(IntegerPart), static_cast<typename ValueType::FractionalPartFieldType>(FractionalPart));
+            const ValueType lambda(static_cast<typename ValueType::FixedPartFieldType>(IntegerPart), static_cast<typename ValueType::FractionalPartFieldType>(FractionalPart));
 
             return weight - detail::RoundedOnce<ValueType>::product(learningRate, lambda, weight);
         }

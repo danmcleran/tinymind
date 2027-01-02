@@ -8962,12 +8962,32 @@ BOOST_AUTO_TEST_CASE(qcausal_softmax_step_equals_forward)
     int8_t q_r[P], k_r[P], v_r[P], sc_r[S], at_r[S];
     for (std::size_t t = 0; t < S; ++t)
     {
-        attn.step(x_q + t * E, step_cache, q_r, k_r, v_r, sc_r, at_r, y_step + t * P);
+        BOOST_TEST(attn.step(x_q + t * E, step_cache, q_r, k_r, v_r, sc_r, at_r, y_step + t * P));
     }
 
     for (std::size_t i = 0; i < S * P; ++i)
     {
         BOOST_TEST(static_cast<int>(y_step[i]) == static_cast<int>(y_fwd[i]));
+    }
+
+    // One token past the end: refused, and the last output stays as it is.
+    int8_t y_past[P];
+    for (std::size_t p = 0; p < P; ++p)
+    {
+        y_past[p] = 99;
+    }
+    BOOST_TEST(!attn.step(x_q, step_cache, q_r, k_r, v_r, sc_r, at_r, y_past));
+    BOOST_TEST(step_cache.full());
+    for (std::size_t p = 0; p < P; ++p)
+    {
+        BOOST_TEST(static_cast<int>(y_past[p]) == 99);
+    }
+
+    step_cache.reset();
+    BOOST_TEST(attn.step(x_q, step_cache, q_r, k_r, v_r, sc_r, at_r, y_past));
+    for (std::size_t p = 0; p < P; ++p)
+    {
+        BOOST_TEST(static_cast<int>(y_past[p]) == static_cast<int>(y_fwd[p]));
     }
 }
 

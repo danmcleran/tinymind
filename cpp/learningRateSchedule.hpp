@@ -77,7 +77,7 @@ namespace tinymind {
 
         ValueType step(const ValueType& currentRate)
         {
-            static const ValueType decayFactor(static_cast<typename ValueType::FixedPartFieldType>(DecayIntegerPart), static_cast<typename ValueType::FractionalPartFieldType>(DecayFractionalPart));
+            const ValueType decayFactor(static_cast<typename ValueType::FixedPartFieldType>(DecayIntegerPart), static_cast<typename ValueType::FractionalPartFieldType>(DecayFractionalPart));
 
             ++mStepCount;
             if (mStepCount >= StepInterval)

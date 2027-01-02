@@ -8805,3 +8805,4 @@ BOOST_AUTO_TEST_SUITE_END()
 #include "anfis_range_tests.hpp"
 #include "value_converter_range_tests.hpp"
 #include "weight_file_tests.hpp"
+#include "memory_tests.hpp"

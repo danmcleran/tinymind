@@ -166,12 +166,12 @@ make size SIZE_CC=arm-none-eabi-g++ SIZE=arm-none-eabi-size \
 
 ```
    text	   data	    bss	    dec	    hex	filename
-   2332	      8	    452	   2792	    ae8	./output/trainable.o
-    822	      4	    156	    982	    3d6	./output/inference.o
+   2046	      8	    376	   2430	    97e	./output/trainable.o
+    786	      4	    116	    906	    38a	./output/inference.o
     768	      0	      0	    768	    300	./output/tables.o
 ```
 
-A network that learns on the device takes 2,332 bytes of code and 768 bytes of sigmoid and tanh tables, **3.1 KB of program memory**, and **460 bytes of RAM** (`data` and `bss`): under 4KB in all. These figures are from GCC 13.2 at `-Os`. At `-O2` the code grows to 3,128 bytes, and the Cortex-M0+ needs 2,502 bytes at `-Os` and 4,264 at `-O2`. Its 64-bit multiplication comes from the compiler's runtime library, which the program links once.
+A network that learns on the device takes 2,046 bytes of code and 768 bytes of sigmoid and tanh tables, **2.8 KB of program memory**, and **384 bytes of RAM** (`data` and `bss`): under 4KB in all. These figures are from GCC 13.2 at `-Os`. At `-O2` the code grows to 2,952 bytes, and the Cortex-M0+ needs 2,156 bytes at `-Os` and 4,016 at `-O2`. Its 64-bit multiplication comes from the compiler's runtime library, which the program links once.
 
 # Trainable vs. Inference-Only Footprint
 
@@ -190,10 +190,10 @@ typedef tinymind::MultilayerPerceptron<ValueType, 2, 1, 4, 1, TransferFunctionsT
 
 | Build, Cortex-M4 at `-Os` | code (`text`) | RAM (`data` + `bss`) |
 |-------|---------------|-------------|
-| Trainable (`feedForward` + `trainNetwork`) | 2,332 bytes | 460 bytes |
-| Inference-only (`feedForward` only)        | 822 bytes | 160 bytes |
+| Trainable (`feedForward` + `trainNetwork`) | 2,046 bytes | 384 bytes |
+| Inference-only (`feedForward` only)        | 786 bytes | 120 bytes |
 
-Inference-only is about **a third of the code and a third of the RAM**. So the "under 4KB" milestone is the cost of a self-contained network that *learns* on the microcontroller; if you train on a host and ship only the weights, the deployed model is dramatically smaller. The usual workflow is exactly that: train (here, or in PyTorch -- see the [PyTorch import examples](https://github.com/danmcleran/tinymind/tree/master/examples/pytorch)), then deploy inference-only.
+Inference-only is about **two fifths of the code and a third of the RAM**. So the "under 4KB" milestone is the cost of a self-contained network that *learns* on the microcontroller; if you train on a host and ship only the weights, the deployed model is dramatically smaller. The usual workflow is exactly that: train (here, or in PyTorch -- see the [PyTorch import examples](https://github.com/danmcleran/tinymind/tree/master/examples/pytorch)), then deploy inference-only.
 
 # Conclusion
 
