@@ -23,6 +23,8 @@
 #pragma once
 
 #include "include/tinymind_platform.hpp"
+#include "constants.hpp"
+#include "widearithmetic.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -90,6 +92,106 @@ namespace tinymind {
             }
         };
 
+        // The arithmetic of a butterfly: the rotated lower input
+        // a * wa + b * wb or a * wa - b * wb, and its sum with and difference
+        // from the upper one, halved if Scale.
+        template<typename ValueType, bool IsFixedPoint = IsQValue<ValueType>::value>
+        struct Butterfly
+        {
+            typedef ValueType RotatedType;
+
+            static RotatedType sum(const ValueType& wa, const ValueType& a, const ValueType& wb, const ValueType& b)
+            {
+                return wa * a + wb * b;
+            }
+
+            static RotatedType difference(const ValueType& wa, const ValueType& a, const ValueType& wb, const ValueType& b)
+            {
+                return wa * a - wb * b;
+            }
+
+            template<bool Scale>
+            static ValueType plus(const ValueType& top, const RotatedType rotated)
+            {
+                return Scale ? ((top + rotated) / 2) : (top + rotated);
+            }
+
+            template<bool Scale>
+            static ValueType minus(const ValueType& top, const RotatedType rotated)
+            {
+                return Scale ? ((top - rotated) / 2) : (top - rotated);
+            }
+
+            static ValueType twiddle(const ValueType& factor)
+            {
+                return factor;
+            }
+        };
+
+        // In fixed point a rotated value can be 1.4 times the format's largest,
+        // and its sum with the upper input more than twice, so both stay in the
+        // product's type until the result is rounded and, if it does not fit,
+        // limited. twiddle() keeps the factors in [-1, 1]; two products then
+        // fit that type.
+        template<typename ValueType>
+        struct Butterfly<ValueType, true>
+        {
+            static_assert(ValueType::IsSigned, "FFT1D requires a signed Q format.");
+
+            typedef typename ValueType::MultiplicationResultFullWidthValueType RotatedType;
+
+            static RotatedType sum(const ValueType& wa, const ValueType& a, const ValueType& wb, const ValueType& b)
+            {
+                return round(static_cast<RotatedType>(product(wa, a) + product(wb, b)));
+            }
+
+            static RotatedType difference(const ValueType& wa, const ValueType& a, const ValueType& wb, const ValueType& b)
+            {
+                return round(static_cast<RotatedType>(product(wa, a) - product(wb, b)));
+            }
+
+            template<bool Scale>
+            static ValueType plus(const ValueType& top, const RotatedType rotated)
+            {
+                return finish<Scale>(static_cast<RotatedType>(static_cast<RotatedType>(top.getValue()) + rotated));
+            }
+
+            template<bool Scale>
+            static ValueType minus(const ValueType& top, const RotatedType rotated)
+            {
+                return finish<Scale>(static_cast<RotatedType>(static_cast<RotatedType>(top.getValue()) - rotated));
+            }
+
+            static ValueType twiddle(const ValueType& factor)
+            {
+                typedef typename ValueType::FullWidthValueType WordType;
+                const WordType largest = (ValueType::NumberOfFixedBits > 1u) ? static_cast<WordType>(static_cast<WordType>(1) << (ValueType::NumberOfFractionalBits & FractionMask))
+                                                                             : ValueType::QFormatMaxValue();
+                const WordType smallest = static_cast<WordType>(static_cast<WordType>(0) - largest);
+
+                return ValueType::fromRaw((factor.getValue() > largest) ? largest : ((factor.getValue() < smallest) ? smallest : factor.getValue()));
+            }
+
+        private:
+            static constexpr unsigned FractionMask = (ValueType::NumberOfFixedBits > 1u) ? ~0u : 0u;
+
+            static RotatedType product(const ValueType& a, const ValueType& b)
+            {
+                return static_cast<RotatedType>(static_cast<RotatedType>(a.getValue()) * static_cast<RotatedType>(b.getValue()));
+            }
+
+            static RotatedType round(const RotatedType value)
+            {
+                return ShiftNearest<RotatedType, ValueType::NumberOfFractionalBits, true>::shift(value);
+            }
+
+            template<bool Scale>
+            static ValueType finish(const RotatedType value)
+            {
+                return LimitToFormat<ValueType>::of(Scale ? static_cast<RotatedType>(value / 2) : value);
+            }
+        };
+
         /**
          * One radix-2 DIT stage of FFT1D over n points with butterfly span
          * halfSize; the twiddle for pair p is entry p * twiddleStride of the
@@ -111,6 +213,8 @@ namespace tinymind {
                                                  const ValueType* sinTable,
                                                  size_t twiddleStride)
         {
+            typedef Butterfly<ValueType> Arithmetic;
+
             ValueType* const reEnd = re + n;
             while (re != reEnd)
             {
@@ -123,26 +227,16 @@ namespace tinymind {
                     const ValueType wCos = *wc;
                     const ValueType wSin = *ws;
 
-                    const ValueType tReal = wCos * re[halfSize] - wSin * im[halfSize];
-                    const ValueType tImag = wCos * im[halfSize] + wSin * re[halfSize];
+                    const typename Arithmetic::RotatedType tReal = Arithmetic::difference(wCos, re[halfSize], wSin, im[halfSize]);
+                    const typename Arithmetic::RotatedType tImag = Arithmetic::sum(wCos, im[halfSize], wSin, re[halfSize]);
 
                     const ValueType topReal = *re;
                     const ValueType topImag = *im;
 
-                    if (Scale)
-                    {
-                        *re = (topReal + tReal) / 2;
-                        *im = (topImag + tImag) / 2;
-                        re[halfSize] = (topReal - tReal) / 2;
-                        im[halfSize] = (topImag - tImag) / 2;
-                    }
-                    else
-                    {
-                        *re = topReal + tReal;
-                        *im = topImag + tImag;
-                        re[halfSize] = topReal - tReal;
-                        im[halfSize] = topImag - tImag;
-                    }
+                    *re = Arithmetic::template plus<Scale>(topReal, tReal);
+                    *im = Arithmetic::template plus<Scale>(topImag, tImag);
+                    re[halfSize] = Arithmetic::template minus<Scale>(topReal, tReal);
+                    im[halfSize] = Arithmetic::template minus<Scale>(topImag, tImag);
                 }
 
                 // re and im stopped at the bottom half; skip it.
@@ -197,7 +291,8 @@ namespace tinymind {
          * Set the twiddle factors (cosine and sine of -2*pi*k/N).
          *
          * For float/double, compute with std::cos/std::sin.
-         * For Q-format, pre-compute externally and load here.
+         * For Q-format, pre-compute externally and load here; a factor outside
+         * [-1, 1] is taken as the nearer end.
          *
          * @param cosTable  Array of N/2 cosine values: cos(-2*pi*k/N) for k=0..N/2-1
          * @param sinTable  Array of N/2 sine values:   sin(-2*pi*k/N) for k=0..N/2-1
@@ -206,8 +301,8 @@ namespace tinymind {
         {
             for (size_t k = 0; k < HalfLength; ++k)
             {
-                mTwiddleCos[k] = cosTable[k];
-                mTwiddleSin[k] = sinTable[k];
+                mTwiddleCos[k] = detail::Butterfly<ValueType>::twiddle(cosTable[k]);
+                mTwiddleSin[k] = detail::Butterfly<ValueType>::twiddle(sinTable[k]);
             }
         }
 
@@ -247,7 +342,7 @@ namespace tinymind {
             // Conjugate
             for (size_t i = 0; i < N; ++i)
             {
-                imag[i] = ValueType(0) - imag[i];
+                imag[i] = detail::LimitedDifference<ValueType>::of(ValueType(0), imag[i]);
             }
 
             // Unscaled DFT so that forward's 1/N and inverse cancel
@@ -256,13 +351,14 @@ namespace tinymind {
             // Conjugate output
             for (size_t i = 0; i < N; ++i)
             {
-                imag[i] = ValueType(0) - imag[i];
+                imag[i] = detail::LimitedDifference<ValueType>::of(ValueType(0), imag[i]);
             }
         }
 
         /**
          * Compute magnitude squared of each frequency bin.
-         * Avoids sqrt which is expensive/unavailable in fixed-point.
+         * Avoids sqrt which is expensive/unavailable in fixed-point. In fixed
+         * point a square that does not fit is the format's largest value.
          *
          * @param real      Input real parts (N elements)
          * @param imag      Input imaginary parts (N elements)
@@ -273,7 +369,10 @@ namespace tinymind {
         {
             for (size_t i = 0; i < N; ++i)
             {
-                magSq[i] = real[i] * real[i] + imag[i] * imag[i];
+                detail::ExactSum<ValueType> sum;
+                sum.add(real[i], real[i]);
+                sum.add(imag[i], imag[i]);
+                magSq[i] = sum.value();
             }
         }
 

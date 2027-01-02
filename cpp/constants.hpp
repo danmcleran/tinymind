@@ -46,6 +46,17 @@ namespace tinymind {
         static const bool result = (MagnitudeBits >= 32u) || (WholeNumber < (1ULL << (MagnitudeBits & 31u)));
     };
 
+    // Whether a type holds WholeNumber + Fraction LSBs, the two halves that the
+    // constants of a training policy are given as. 200 in Q8.8 is -56, and
+    // 300 of its 256ths are 44 of them.
+    template<typename ValueType, int WholeNumber, unsigned long long Fraction>
+    struct HoldsConstant
+    {
+        static const unsigned Bits = (ValueType::NumberOfFractionalBits < 64u) ? ValueType::NumberOfFractionalBits : 63u;
+        static const bool result = (WholeNumber >= 0) && HoldsWholeNumber<ValueType, static_cast<unsigned>(WholeNumber)>::result &&
+                                   ((ValueType::NumberOfFractionalBits >= 64u) || ((Fraction >> Bits) == 0ULL));
+    };
+
     template<typename ValueType>
     struct Constants
     {

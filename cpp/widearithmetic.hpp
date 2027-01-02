@@ -210,6 +210,117 @@ namespace tinymind {
             }
         };
 
+        // a / b truncated toward zero, or the nearest value the format has if it
+        // does not fit. Division by 0 gives the end of the format on a's side,
+        // and 0 / 0 gives 0.
+        template<typename ValueType, bool IsFixedPoint = IsQValue<ValueType>::value>
+        struct LimitedQuotient
+        {
+            static ValueType of(ValueType const& a, ValueType const& b)
+            {
+                return a / b;
+            }
+        };
+
+        template<typename ValueType>
+        struct LimitedQuotient<ValueType, true>
+        {
+            static ValueType of(ValueType const& a, ValueType const& b)
+            {
+                typedef typename ValueType::DivisionResultFullWidthValueType WideType;
+
+                const WideType numerator = static_cast<WideType>(static_cast<WideType>(a.getValue()) *
+                                                                 static_cast<WideType>(static_cast<WideType>(1) << ValueType::NumberOfFractionalBits));
+                ValueType quotient;
+                quotient.setValue(static_cast<typename ValueType::FullWidthValueType>(MinMaxSaturatePolicy<WideType>::saturate(
+                    numerator, static_cast<WideType>(b.getValue()), static_cast<WideType>(ValueType::QFormatMinValue()),
+                    static_cast<WideType>(ValueType::QFormatMaxValue()), DivisionOp)));
+
+                return quotient;
+            }
+        };
+
+        // A gradient, or the largest value whose square fits the format if the
+        // gradient is further from 0. Adam and RMSprop divide a gradient by
+        // the root of its mean square, so the size of a large one cancels out;
+        // but only as long as the format holds the square.
+        template<typename ValueType>
+        struct SquareFits
+        {
+            static ValueType limit(ValueType const& gradient)
+            {
+                typedef typename ValueType::FullWidthValueType WordType;
+                const WordType largest = root();
+
+                if (gradient.getValue() > largest)
+                {
+                    return ValueType::fromRaw(largest);
+                }
+                if (ValueType::IsSigned && (gradient.getValue() < static_cast<WordType>(static_cast<WordType>(0) - largest)))
+                {
+                    return ValueType::fromRaw(static_cast<WordType>(static_cast<WordType>(0) - largest));
+                }
+
+                return gradient;
+            }
+
+        private:
+            // The largest raw value whose square, rounded, is in the format.
+            static constexpr typename ValueType::FullWidthValueType compute()
+            {
+                typedef typename UnsignedCounterpart<typename ValueType::MultiplicationResultFullWidthValueType>::Type WideType;
+                const unsigned bits = ValueType::NumberOfFixedBits + ValueType::NumberOfFractionalBits - (ValueType::IsSigned ? 1u : 0u);
+                const WideType end = static_cast<WideType>(static_cast<WideType>(static_cast<WideType>(static_cast<WideType>(1) << bits) - 1u) << ValueType::NumberOfFractionalBits);
+                WideType result = 0;
+                for (unsigned bit = bits; bit > 0u; --bit)
+                {
+                    const WideType next = static_cast<WideType>(result | static_cast<WideType>(static_cast<WideType>(1) << (bit - 1u)));
+                    if (static_cast<WideType>(next * next) <= end)
+                    {
+                        result = next;
+                    }
+                }
+
+                return static_cast<typename ValueType::FullWidthValueType>(result);
+            }
+
+            static typename ValueType::FullWidthValueType root()
+            {
+                constexpr typename ValueType::FullWidthValueType value = compute();
+
+                return value;
+            }
+        };
+
+        // a + n for a whole number n, which need not fit the format itself, or
+        // the nearest value the format has.
+        template<typename ValueType>
+        struct LimitedIntegerAddition
+        {
+            static ValueType of(ValueType const& a, const int n)
+            {
+                return a + static_cast<ValueType>(n);
+            }
+        };
+
+        template<unsigned NumFixedBits, unsigned NumFractionalBits, bool QValueIsSigned,
+            template<typename, unsigned> class QValueRoundingPolicy,
+            template<typename> class QValueSaturatePolicy>
+        struct LimitedIntegerAddition<QValue<NumFixedBits, NumFractionalBits, QValueIsSigned, QValueRoundingPolicy, QValueSaturatePolicy> >
+        {
+            typedef QValue<NumFixedBits, NumFractionalBits, QValueIsSigned, QValueRoundingPolicy, QValueSaturatePolicy> ValueType;
+
+            static ValueType of(ValueType const& a, const int n)
+            {
+                typedef QValue<NumFixedBits, NumFractionalBits, QValueIsSigned, QValueRoundingPolicy, MinMaxSaturatePolicy> LimitedType;
+                LimitedType sum = LimitedType::fromRaw(a.getValue());
+
+                sum.addInteger(n);
+
+                return ValueType::fromRaw(sum.getValue());
+            }
+        };
+
         // One SGD step for a weight or a bias. The products are rounded as the
         // library's other SGD steps are. In fixed point, delta * input and the
         // new weight stop at the ends of the format instead of wrapping, which
@@ -428,9 +539,13 @@ namespace tinymind {
             {
             }
 
+            explicit ValueTotal(ValueType const& start) : mSum(start)
+            {
+            }
+
             void add(ValueType const& a)
             {
-                mSum += a;
+                mSum = mSum + a;
             }
 
             ValueType value() const
@@ -460,6 +575,10 @@ namespace tinymind {
                              static_cast<typename SumTypeSelector<ValueType::IsSigned, int64_t, uint64_t>::Type>(0)) SumType;
 
             ValueTotal() : mSum(0)
+            {
+            }
+
+            explicit ValueTotal(ValueType const& start) : mSum(static_cast<SumType>(start.getValue()))
             {
             }
 
@@ -702,22 +821,22 @@ namespace tinymind {
 
             void add(ValueType const& a, ValueType const& b)
             {
-                mSum += a * b;
+                mSum = mSum + (a * b);
             }
 
             void add(ValueType const& a)
             {
-                mSum += a;
+                mSum = mSum + a;
             }
 
             void subtract(ValueType const& a)
             {
-                mSum -= a;
+                mSum = mSum - a;
             }
 
             void add(ExactSum const& other)
             {
-                mSum += other.mSum;
+                mSum = mSum + other.mSum;
             }
 
             ValueType value() const
@@ -832,6 +951,50 @@ namespace tinymind {
             }
 
             SumType mSum;
+        };
+
+        // (1 - t) * from + t * to, rounded to nearest once. For t in [0, 1] the
+        // result lies between the two and always fits, which to - from need
+        // not. Another t extrapolates, as far as the ends of the format.
+        template<typename ValueType, bool IsFixedPoint = IsQValue<ValueType>::value>
+        struct Interpolation
+        {
+            static ValueType of(ValueType const& from, ValueType const& to, ValueType const& t)
+            {
+                return ((static_cast<ValueType>(1) - t) * from) + (t * to);
+            }
+        };
+
+        template<typename ValueType>
+        struct Interpolation<ValueType, true>
+        {
+            static ValueType of(ValueType const& from, ValueType const& to, ValueType const& t)
+            {
+                typedef typename ValueType::MultiplicationResultFullWidthValueType ProductType;
+                typedef ShiftNearest<ProductType, ValueType::NumberOfFractionalBits, ValueType::IsSigned> Nearest;
+
+                const ProductType one = static_cast<ProductType>(static_cast<ProductType>(1) << ValueType::NumberOfFractionalBits);
+                const ProductType weight = static_cast<ProductType>(t.getValue());
+
+                if ((weight < static_cast<ProductType>(0)) || (weight > one))
+                {
+                    ExactSum<ValueType> sum;
+                    if (ValueType::IsSigned)
+                    {
+                        sum.add(LimitToFormat<ValueType>::of(static_cast<ProductType>(one - weight)), from);
+                    }
+                    sum.add(t, to);
+
+                    return sum.value();
+                }
+
+                ValueType result;
+                result.setValue(static_cast<typename ValueType::FullWidthValueType>(Nearest::shift(static_cast<ProductType>(
+                    static_cast<ProductType>(static_cast<ProductType>(one - weight) * static_cast<ProductType>(from.getValue())) +
+                    static_cast<ProductType>(weight * static_cast<ProductType>(to.getValue()))))));
+
+                return result;
+            }
         };
 
         // numerator / denominator for constants such as a percentage over 100.

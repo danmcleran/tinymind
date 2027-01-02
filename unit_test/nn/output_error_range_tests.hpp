@@ -192,12 +192,13 @@ BOOST_AUTO_TEST_CASE(test_case_percentages_in_narrow_formats)
     }
     BOOST_TEST(wrong == 0u);
 
-    // Weights of 1 and 0.1 have a mean of 0.55; 30% of it is 0.165, so the
+    // Weights of +-1 and +-0.1 have a mean size of 0.55; 30% of it is 0.165, so the
     // small ones become 0. The threshold was negative, and none did.
     tinymind::TernaryDense<Q412, 4, 1, 30> layer;
     for (size_t i = 0; i < 4; ++i)
     {
-        layer.setLatentWeight(0, i, (i % 2 == 0) ? Q412(1, 0) : Q412(0, 410));
+        const Q412 size = (i % 2 == 0) ? Q412(1, 0) : Q412(0, 410);
+        layer.setLatentWeight(0, i, (i < 2) ? size : Q412(Q412(0, 0) - size));
     }
     layer.ternarizeWeights();
     for (size_t i = 0; i < 4; ++i)

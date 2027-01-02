@@ -74,7 +74,7 @@ struct DeBoorEvaluator {
 };
 ```
 
-**Specialization for `SplineDegree=1`** — reduces to piecewise linear interpolation, reusing `tinymind::linearInterpolation` from `cpp/interpolate.hpp`. This is the recommended mode for fixed-point targets.
+**Specialization for `SplineDegree=1`** — reduces to piecewise linear interpolation. This is the recommended mode for fixed-point targets.
 
 The working array for De Boor is `SplineDegree + 1` values on the stack (at most 4 for cubic). No dynamic allocation.
 
@@ -240,7 +240,6 @@ Training loop identical to the MLP XOR example: `feedForward`, `calculateError`,
 | Existing | Used For |
 |----------|----------|
 | `cpp/qformat.hpp` — `QValue<N,F,S>` | All fixed-point arithmetic |
-| `cpp/interpolate.hpp` — `linearInterpolation()` | SplineDegree=1 evaluation |
 | `cpp/activationFunctions.hpp` — `SigmoidActivationPolicy` | SiLU computation (sigmoid lookup) |
 | `cpp/constants.hpp` — `Constants<ValueType>` | Zero, one, negativeOne constants |
 | `cpp/error.hpp` — `MeanSquaredErrorCalculator` | Error calculation |
@@ -289,7 +288,7 @@ Training loop identical to the MLP XOR example: `feedForward`, `calculateError`,
 
 - **Parallel class** to `MultilayerPerceptron`, same user-facing API
 - **Same template policy patterns** as existing codebase (type selectors, placement new buffers, no dynamic allocation)
-- **SplineDegree=1 specialization** reduces to `linearInterpolation()` — ideal for fixed-point
+- **SplineDegree=1 specialization** reduces to linear interpolation — ideal for fixed-point
 - **SiLU reuses existing sigmoid lookup tables** — zero new tables needed
 - **Training verified** with double precision (XOR converges to error 0.00025)
 - **All existing `make check` tests continue to pass**

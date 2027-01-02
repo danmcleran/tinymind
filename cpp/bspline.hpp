@@ -26,10 +26,70 @@
 
 #include <cstddef>
 #include "constants.hpp"
-#include "interpolate.hpp"
+#include "qformat.hpp"
 #include "widearithmetic.hpp"
 
 namespace tinymind {
+    namespace detail
+    {
+        // (gridMax - gridMin) / gridSize. In fixed point the range itself need
+        // not fit the format.
+        template<typename ValueType, bool IsFixedPoint = IsQValue<ValueType>::value>
+        struct GridSpacing
+        {
+            static ValueType of(ValueType const& gridMin, ValueType const& gridMax, const size_t gridSize)
+            {
+                return (gridMax - gridMin) / static_cast<ValueType>(gridSize);
+            }
+        };
+
+        template<typename ValueType>
+        struct GridSpacing<ValueType, true>
+        {
+            static ValueType of(ValueType const& gridMin, ValueType const& gridMax, const size_t gridSize)
+            {
+                typedef WideArithmetic<ValueType> Wide;
+
+                if (gridMax < gridMin)
+                {
+                    return ValueType();
+                }
+
+                return Wide::narrow(static_cast<typename Wide::SumType>(Wide::magnitude(gridMax, gridMin)) / static_cast<typename Wide::SumType>(gridSize));
+            }
+        };
+
+        // degree * (to - from) / width, or 0 between two knots that coincide.
+        // In fixed point rounded once, and limited to the format.
+        template<typename ValueType, bool IsFixedPoint = IsQValue<ValueType>::value>
+        struct SplineSlope
+        {
+            static ValueType of(ValueType const& degree, ValueType const& from, ValueType const& to, ValueType const& width)
+            {
+                return (width != static_cast<ValueType>(0)) ? static_cast<ValueType>(degree * (to - from) / width) : static_cast<ValueType>(0);
+            }
+        };
+
+        template<typename ValueType>
+        struct SplineSlope<ValueType, true>
+        {
+            static ValueType of(ValueType const& degree, ValueType const& from, ValueType const& to, ValueType const& width)
+            {
+                const ValueTotal<ValueType> total(width);
+                if (total.isZero())
+                {
+                    return ValueType();
+                }
+
+                ExactSum<ValueType> change;
+                change.add(degree, to);
+                change.add(LimitedDifference<ValueType>::of(ValueType(), degree), from);
+
+                return change.dividedBy(total);
+            }
+        };
+    }
+
 
     /**
      * Uniform knot vector for B-spline evaluation.
@@ -66,31 +126,13 @@ namespace tinymind {
          */
         void initialize(const ValueType& gridMin, const ValueType& gridMax)
         {
-            // The spacing is the range divided by GridSize.
             static_assert(HoldsWholeNumber<ValueType, static_cast<unsigned>(GridSize)>::result, "B-spline grid: this Q format cannot represent GridSize.");
-            const ValueType range = gridMax - gridMin;
 
-            // Compute spacing by repeated subtraction to avoid needing
-            // to construct ValueType(GridSize) which differs for QValue vs double.
-            // spacing = range / GridSize
-            ValueType spacing = range;
-            for (size_t d = 1; d < GridSize; ++d)
-            {
-                (void)d;
-            }
-            // Use actual division: range / GridSize
-            // For QValue, GridSize is a compile-time constant integer.
-            // We build the divisor by adding one() repeatedly.
-            ValueType divisor = Constants<ValueType>::one();
-            for (size_t d = 1; d < GridSize; ++d)
-            {
-                divisor += Constants<ValueType>::one();
-            }
-            spacing = range / divisor;
+            const ValueType spacing = detail::GridSpacing<ValueType>::of(gridMin, gridMax, GridSize);
 
             if (spacing > static_cast<ValueType>(0))
             {
-                reciprocalSpacing = Constants<ValueType>::one() / spacing;
+                reciprocalSpacing = detail::LimitedQuotient<ValueType>::of(Constants<ValueType>::one(), spacing);
             }
 
             // Build knot vector: knots[i] = gridMin + (i - SplineDegree) * spacing
@@ -101,13 +143,13 @@ namespace tinymind {
             // Forward from gridMin
             for (size_t i = SplineDegree + 1; i < NumberOfKnots; ++i)
             {
-                knots[i] = knots[i - 1] + spacing;
+                knots[i] = detail::LimitedAddition<ValueType>::of(knots[i - 1], spacing);
             }
 
             // Backward from gridMin
             for (size_t i = SplineDegree; i > 0; --i)
             {
-                knots[i - 1] = knots[i] - spacing;
+                knots[i - 1] = detail::LimitedDifference<ValueType>::of(knots[i], spacing);
             }
         }
 
@@ -173,11 +215,23 @@ namespace tinymind {
         {
             const size_t span = findKnotSpan(knots, numberOfBasisFunctions, x);
 
-            // Initialize with the SplineDegree+1 relevant coefficients
+            return evaluateInSpan(&coefficients[span - SplineDegree], knots, span, x);
+        }
+
+        /**
+         * The spline at x in the knot span `span`, from the SplineDegree + 1
+         * coefficients that reach it.
+         */
+        static ValueType evaluateInSpan(
+            const ValueType* coefficients,
+            const ValueType* knots,
+            const size_t span,
+            const ValueType& x)
+        {
             ValueType d[SplineDegree + 1];
             for (size_t j = 0; j <= SplineDegree; ++j)
             {
-                d[j] = coefficients[span - SplineDegree + j];
+                d[j] = coefficients[j];
             }
 
             // De Boor's triangular computation
@@ -188,16 +242,12 @@ namespace tinymind {
                     const size_t knotIndex = span - SplineDegree + j;
                     const ValueType leftKnot = knots[knotIndex];
                     const ValueType rightKnot = knots[knotIndex + SplineDegree - r + 1];
-                    const ValueType denom = rightKnot - leftKnot;
+                    const ValueType denom = detail::LimitedDifference<ValueType>::of(rightKnot, leftKnot);
 
                     if (denom > static_cast<ValueType>(0) || denom < static_cast<ValueType>(0))
                     {
-                        const ValueType alpha = (x - leftKnot) / denom;
-                        const ValueType oneMinusAlpha = Constants<ValueType>::one() - alpha;
-                        detail::ExactSum<ValueType> sum;
-                        sum.add(oneMinusAlpha, d[j - 1]);
-                        sum.add(alpha, d[j]);
-                        d[j] = sum.value();
+                        const ValueType alpha = detail::LimitedQuotient<ValueType>::of(detail::LimitedDifference<ValueType>::of(x, leftKnot), denom);
+                        d[j] = detail::Interpolation<ValueType>::of(d[j - 1], d[j], alpha);
                     }
                 }
             }
@@ -210,7 +260,9 @@ namespace tinymind {
          *
          * Uses the identity: d/dx B_{i,k}(x) = k * [B_{i,k-1}(x)/(t_{i+k}-t_i) - B_{i+1,k-1}(x)/(t_{i+k+1}-t_{i+1})]
          *
-         * Implemented by evaluating two lower-degree splines with adjusted coefficients.
+         * which is a spline of degree k - 1 with the coefficients
+         * q_i = k * (c_{i+1} - c_i) / (t_{i+k+1} - t_{i+1}). Only k of them
+         * reach x, so only those are computed.
          */
         static ValueType evaluateSplineDerivative(
             const ValueType* coefficients,
@@ -218,51 +270,28 @@ namespace tinymind {
             const size_t numberOfBasisFunctions,
             const ValueType& x)
         {
-            // Derivative coefficients: q_i = k * (c_{i+1} - c_i) / (t_{i+k+1} - t_{i+1})
-            // Number of derivative coefficients = numberOfBasisFunctions - 1
-            const size_t numDerivCoeffs = numberOfBasisFunctions - 1;
-            // Stack array for derivative coefficients (at most GridSize + SplineDegree - 1)
-            // We use a reasonable upper bound since numberOfBasisFunctions is runtime
-            static const size_t MAX_DERIV_COEFFS = 64;
-            ValueType derivCoeffs[MAX_DERIV_COEFFS];
+            const size_t span = findKnotSpan(knots, numberOfBasisFunctions, x);
+            const size_t first = span - SplineDegree;
+            ValueType derivCoeffs[SplineDegree];
 
-            const ValueType degree = degreeAsValue();
-
-            for (size_t i = 0; i < numDerivCoeffs; ++i)
+            for (size_t j = 0; j < SplineDegree; ++j)
             {
-                const ValueType denom = knots[i + SplineDegree + 1] - knots[i + 1];
-                if (denom > static_cast<ValueType>(0) || denom < static_cast<ValueType>(0))
-                {
-                    derivCoeffs[i] = degree * (coefficients[i + 1] - coefficients[i]) / denom;
-                }
-                else
-                {
-                    derivCoeffs[i] = static_cast<ValueType>(0);
-                }
+                const size_t i = first + j;
+
+                derivCoeffs[j] = detail::SplineSlope<ValueType>::of(degreeAsValue(), coefficients[i], coefficients[i + 1],
+                    detail::LimitedDifference<ValueType>::of(knots[i + SplineDegree + 1], knots[i + 1]));
             }
 
-            // Evaluate the degree-(k-1) spline with the derivative coefficients
-            // using the interior knots (knots[1] ... knots[NumberOfKnots-2])
-            return DeBoorEvaluator<ValueType, SplineDegree - 1>::evaluateSpline(
-                derivCoeffs, &knots[1], numDerivCoeffs, x);
+            // The lower-degree spline has the knots from knots[1] on.
+            return DeBoorEvaluator<ValueType, SplineDegree - 1>::evaluateInSpan(derivCoeffs, &knots[1], span - 1, x);
         }
 
     private:
-        // Convert SplineDegree (compile-time integer) to ValueType. Cast for
-        // floating-point; (FixedPart, FractionalPart) constructor for QValue,
-        // since QValue(int) treats its argument as raw bits.
-        template<typename T = ValueType>
-        static typename tinymind::enable_if<tinymind::is_floating_point<T>::value, T>::type
-        degreeAsValue()
+        static ValueType degreeAsValue()
         {
-            return static_cast<T>(SplineDegree);
-        }
+            static_assert(HoldsWholeNumber<ValueType, static_cast<unsigned>(SplineDegree)>::result, "B-spline: this Q format cannot represent SplineDegree.");
 
-        template<typename T = ValueType>
-        static typename tinymind::enable_if<!tinymind::is_floating_point<T>::value, T>::type
-        degreeAsValue()
-        {
-            return T(static_cast<typename T::FixedPartFieldType>(SplineDegree), 0u);
+            return detail::LimitedIntegerAddition<ValueType>::of(static_cast<ValueType>(0), static_cast<int>(SplineDegree));
         }
     };
 
@@ -310,12 +339,24 @@ namespace tinymind {
         {
             const size_t span = findKnotSpan(knots, numberOfBasisFunctions, x);
 
-            const ValueType x0 = knots[span];
-            const ValueType x1 = knots[span + 1];
-            const ValueType y0 = coefficients[span - 1];
-            const ValueType y1 = coefficients[span];
+            return evaluateInSpan(&coefficients[span - 1], knots, span, x);
+        }
 
-            return linearInterpolation<ValueType>(x, x0, x1, y0, y1);
+        static ValueType evaluateInSpan(
+            const ValueType* coefficients,
+            const ValueType* knots,
+            const size_t span,
+            const ValueType& x)
+        {
+            const ValueType width = detail::LimitedDifference<ValueType>::of(knots[span + 1], knots[span]);
+            if (width == static_cast<ValueType>(0))
+            {
+                return coefficients[0];
+            }
+
+            const ValueType t = detail::LimitedQuotient<ValueType>::of(detail::LimitedDifference<ValueType>::of(x, knots[span]), width);
+
+            return detail::Interpolation<ValueType>::of(coefficients[0], coefficients[1], t);
         }
 
         /**
@@ -330,16 +371,8 @@ namespace tinymind {
         {
             const size_t span = findKnotSpan(knots, numberOfBasisFunctions, x);
 
-            const ValueType x0 = knots[span];
-            const ValueType x1 = knots[span + 1];
-            const ValueType denom = x1 - x0;
-
-            if (denom > static_cast<ValueType>(0) || denom < static_cast<ValueType>(0))
-            {
-                return (coefficients[span] - coefficients[span - 1]) / denom;
-            }
-
-            return static_cast<ValueType>(0);
+            return detail::SplineSlope<ValueType>::of(detail::LimitedIntegerAddition<ValueType>::of(static_cast<ValueType>(0), 1), coefficients[span - 1], coefficients[span],
+                detail::LimitedDifference<ValueType>::of(knots[span + 1], knots[span]));
         }
     };
 
@@ -380,7 +413,19 @@ namespace tinymind {
         {
             const size_t span = findKnotSpan(knots, numberOfBasisFunctions, x);
 
-            return coefficients[span];
+            return evaluateInSpan(&coefficients[span], knots, span, x);
+        }
+
+        static ValueType evaluateInSpan(
+            const ValueType* coefficients,
+            const ValueType* knots,
+            const size_t span,
+            const ValueType& x)
+        {
+            (void)knots;
+            (void)span;
+            (void)x;
+            return coefficients[0];
         }
 
         static ValueType evaluateSplineDerivative(

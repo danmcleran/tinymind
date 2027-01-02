@@ -89,7 +89,7 @@ namespace tinymind {
                 {
                     if (mMask[i])
                     {
-                        output[i] = input[i] * scale();
+                        output[i] = detail::LimitedProduct<ValueType>::of(input[i], scale());
                     }
                     else
                     {
@@ -126,7 +126,7 @@ namespace tinymind {
             {
                 if (mMask[i])
                 {
-                    inputDeltas[i] = outputDeltas[i] * scale();
+                    inputDeltas[i] = detail::LimitedProduct<ValueType>::of(outputDeltas[i], scale());
                 }
                 else
                 {

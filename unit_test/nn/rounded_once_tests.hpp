@@ -348,3 +348,37 @@ BOOST_AUTO_TEST_CASE(test_case_mean_rounded_to_nearest)
     BOOST_TEST(static_cast<long long>(mean.getValue()) == nearest<Wide>(static_cast<Exact>(-2147483647LL - 1LL), 7));
     BOOST_TEST(tinymind::detail::divideByCountNearest(1.0, 4u) == 0.25);
 }
+
+namespace rounded_once_tests
+{
+    // The limit keeps every gradient whose square fits the format, and gives
+    // the largest such value, with the gradient's sign, for any other one.
+    template<typename Q>
+    void checkSquareFits()
+    {
+        typedef tinymind::detail::SquareFits<Q> Fits;
+        const long long end = static_cast<long long>(Q::QFormatMaxValue());
+        const long long largest = static_cast<long long>(Fits::limit(raw<Q>(end)).getValue());
+        const Exact one = static_cast<Exact>(1) << Q::NumberOfFractionalBits;
+
+        BOOST_TEST((static_cast<Exact>(largest) * largest <= end * one));
+        BOOST_TEST((static_cast<Exact>(largest + 1) * (largest + 1) > end * one));
+        for (long long value = largest - 2; value <= largest + 2; ++value)
+        {
+            const long long expected = (value > largest) ? largest : value;
+            BOOST_TEST(static_cast<long long>(Fits::limit(raw<Q>(value)).getValue()) == expected);
+            BOOST_TEST(static_cast<long long>(Fits::limit(raw<Q>(-value)).getValue()) == -expected);
+        }
+        BOOST_TEST(static_cast<long long>(Fits::limit(raw<Q>(-end - 1)).getValue()) == -largest);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(test_case_a_limited_gradient_has_a_square_that_fits)
+{
+    using namespace rounded_once_tests;
+
+    checkSquareFits<tinymind::QValue<8, 8, true> >();
+    checkSquareFits<tinymind::QValue<4, 12, true> >();
+    checkSquareFits<tinymind::QValue<16, 16, true> >();
+    checkSquareFits<tinymind::QValue<16, 16, true, tinymind::RoundUpPolicy> >();
+}

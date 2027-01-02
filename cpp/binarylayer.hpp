@@ -199,7 +199,7 @@ namespace tinymind {
 
                 // dot = 2 * matches - InputSize (maps popcount to {-1,+1} dot product)
                 const int32_t dotProduct = 2 * matchCount - static_cast<int32_t>(InputSize);
-                output[j] = intToValue(dotProduct) + mBias[j];
+                output[j] = detail::LimitedIntegerAddition<ValueType>::of(mBias[j], static_cast<int>(dotProduct));
             }
         }
 
@@ -247,7 +247,7 @@ namespace tinymind {
                     // Gradient for latent weight: delta * sign(input[i])
                     // STE: pass through if |latent_weight| <= 1
                     const ValueType signInput = (input[i] < zero()) ? negOne() : one();
-                    const ValueType grad = delta * signInput;
+                    const ValueType grad = detail::LimitedProduct<ValueType>::of(delta, signInput);
 
                     // STE clipping: zero gradient if latent weight outside [-1, 1]
                     const ValueType& lw = mLatentWeights[j * InputSize + i];
@@ -398,11 +398,6 @@ namespace tinymind {
         {
             const ValueType n = fromInteger(-1);
             return n;
-        }
-
-        static ValueType intToValue(const int32_t v)
-        {
-            return fromInteger(static_cast<int>(v));
         }
 
         static_assert(InputSize > 0, "Input size must be > 0.");

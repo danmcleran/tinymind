@@ -50,6 +50,7 @@
 
 #include "include/tinymind_platform.hpp"
 #include "pinn.hpp"          // pinn::Constant, pinn::TanhActivation/SigmoidActivation, DualScalarActivation
+#include "widearithmetic.hpp" // ExactSum
 #include "dualmath.hpp"
 
 #include <cstddef>
@@ -133,35 +134,39 @@ namespace cfc {
             S x1[BackboneDim];
             for (std::size_t u = 0; u < BackboneDim; ++u)
             {
-                S z = bb[u];
+                detail::ExactSum<S> z(bb[u]);
                 for (std::size_t j = 0; j < NumInputs; ++j)
-                    z = z + Wbx[u * NumInputs + j] * input[j];
+                    z.add(Wbx[u * NumInputs + j], input[j]);
                 for (std::size_t k = 0; k < NumState; ++k)
-                    z = z + Wbh[u * NumState + k] * state[k];
-                x1[u] = BackboneAct::template apply<S>(z);
+                    z.add(Wbh[u * NumState + k], state[k]);
+                x1[u] = BackboneAct::template apply<S>(z.value());
             }
 
             // Heads + time-gated interpolation.
             for (std::size_t i = 0; i < NumState; ++i)
             {
-                S a1 = b1[i], a2 = b2[i], aA = bA[i], aB = bB[i];
+                detail::ExactSum<S> a1(b1[i]), a2(b2[i]), aA(bA[i]), aB(bB[i]);
                 const S* r1 = W1 + i * BackboneDim;
                 const S* r2 = W2 + i * BackboneDim;
                 const S* rA = WA + i * BackboneDim;
                 const S* rB = WB + i * BackboneDim;
                 for (std::size_t u = 0; u < BackboneDim; ++u)
                 {
-                    a1 = a1 + r1[u] * x1[u];
-                    a2 = a2 + r2[u] * x1[u];
-                    aA = aA + rA[u] * x1[u];
-                    aB = aB + rB[u] * x1[u];
+                    a1.add(r1[u], x1[u]);
+                    a2.add(r2[u], x1[u]);
+                    aA.add(rA[u], x1[u]);
+                    aB.add(rB[u], x1[u]);
                 }
 
-                const S ff1 = HeadAct::template apply<S>(a1);
-                const S ff2 = HeadAct::template apply<S>(a2);
-                const S t   = GateAct::template apply<S>(aA * tsS + aB);
+                const S ff1 = HeadAct::template apply<S>(a1.value());
+                const S ff2 = HeadAct::template apply<S>(a2.value());
+                aB.add(aA.value(), tsS);
+                const S t   = GateAct::template apply<S>(aB.value());
 
-                stateOut[i] = (one - t) * ff1 + t * ff2;
+                detail::ExactSum<S> blend;
+                blend.add(static_cast<S>(one - t), ff1);
+                blend.add(t, ff2);
+                stateOut[i] = blend.value();
             }
         }
     };

@@ -23,6 +23,7 @@
 #pragma once
 
 #include "include/tinymind_traits.hpp"
+#include "constants.hpp"
 #include "widearithmetic.hpp"
 
 namespace tinymind {
@@ -68,11 +69,13 @@ namespace tinymind {
     template<typename ValueType, int IntegerPart = 0, unsigned long long FractionalPart = QFractionLsbs<ValueType, 1, 1000>::value>
     struct L2WeightDecay
     {
+        static_assert(HoldsConstant<ValueType, IntegerPart, FractionalPart>::result, "L2 weight decay: this Q format cannot represent lambda, or it is negative.");
+
         static ValueType applyDecay(const ValueType& weight, const ValueType& learningRate)
         {
             const ValueType lambda(static_cast<typename ValueType::FixedPartFieldType>(IntegerPart), static_cast<typename ValueType::FractionalPartFieldType>(FractionalPart));
 
-            return weight - detail::RoundedOnce<ValueType>::product(learningRate, lambda, weight);
+            return detail::LimitedDifference<ValueType>::of(weight, detail::RoundedOnce<ValueType>::product(learningRate, lambda, weight));
         }
     };
 }

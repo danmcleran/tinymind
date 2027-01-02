@@ -511,15 +511,11 @@ namespace tinymind {
 
             for(size_t neuron = 0;neuron < numberOfNerons;++neuron)
             {
-                results[neuron] = detail::SoftmaxExp<ValueType>::exp(values[neuron] - largest);
+                results[neuron] = detail::SoftmaxExp<ValueType>::exp(detail::LimitedDifference<ValueType>::of(values[neuron], largest));
 
-                // No exp is negative, so a smaller sum is one that wrapped:
-                // the caller passed more than MaximumNumberOfClasses.
-                const ValueType next = sum + results[neuron];
-                if (!(next < sum))
-                {
-                    sum = next;
-                }
+                // Stops at the end of the format if the caller passed more
+                // than MaximumNumberOfClasses.
+                sum = detail::LimitedAddition<ValueType>::of(sum, results[neuron]);
             }
 
             // exp(0) = 1 is in the sum, so it is 0 only in a format that
@@ -608,12 +604,49 @@ namespace tinymind {
         };
     }
 
+    namespace detail
+    {
+        // Whether value lies beyond the sigmoid's lookup table, which ends at
+        // sigmoid(-6) = 0.0025 and sigmoid(6) = 0.9975. Times a large x those
+        // are not 0 and x: -1000 * 0.0025 is -2.5.
+        template<typename ValueType, bool IsFixedPoint = IsQValue<ValueType>::value>
+        struct SigmoidTableRange
+        {
+            static bool isBelow(const ValueType& value)
+            {
+                (void)value;
+                return false;
+            }
+
+            static bool isAbove(const ValueType& value)
+            {
+                (void)value;
+                return false;
+            }
+        };
+
+        template<typename ValueType>
+        struct SigmoidTableRange<ValueType, true>
+        {
+            static bool isBelow(const ValueType& value)
+            {
+                return value.compareInteger(MIN_X_TABLE_VALUE) < 0;
+            }
+
+            static bool isAbove(const ValueType& value)
+            {
+                return value.compareInteger(MAX_X_TABLE_VALUE) > 0;
+            }
+        };
+    }
+
     /**
      * GELU (Gaussian Error Linear Unit) activation function.
      * Uses the sigmoid approximation: GELU(x) ~ x * sigmoid(1.702 * x)
      *
-     * QValue types reuse the sigmoid lookup table; float/double use std::exp
-     * (TINYMIND_ENABLE_FLOAT and TINYMIND_ENABLE_STD).
+     * QValue types reuse the sigmoid lookup table, and beyond its ends return
+     * x or 0; float/double use std::exp (TINYMIND_ENABLE_FLOAT and
+     * TINYMIND_ENABLE_STD).
      *
      * The derivative is a function of the pre-activation x, not of the output:
      *   f'(x) = sigmoid(1.702*x) + 1.702*x*sigmoid(1.702*x)*(1 - sigmoid(1.702*x))
@@ -629,18 +662,33 @@ namespace tinymind {
 
         static ValueType activationFunction(const ValueType& value)
         {
-            const ValueType scaled = detail::GeluScale<ValueType>::value() * value;
-            const ValueType sig = detail::ActivationSigmoid<ValueType>::sigmoid(scaled);
+            const ValueType scaled = detail::LimitedProduct<ValueType>::of(detail::GeluScale<ValueType>::value(), value);
+            if (detail::SigmoidTableRange<ValueType>::isAbove(scaled))
+            {
+                return value;
+            }
+            if (detail::SigmoidTableRange<ValueType>::isBelow(scaled))
+            {
+                return detail::ActivationWholeNumber<ValueType>::make(0);
+            }
 
-            return value * sig;
+            return value * detail::ActivationSigmoid<ValueType>::sigmoid(scaled);
         }
 
         // value is the pre-activation x.
         static ValueType activationFunctionDerivative(const ValueType& value)
         {
-            const ValueType scaled = detail::GeluScale<ValueType>::value() * value;
-            const ValueType sig = detail::ActivationSigmoid<ValueType>::sigmoid(scaled);
+            const ValueType scaled = detail::LimitedProduct<ValueType>::of(detail::GeluScale<ValueType>::value(), value);
             const ValueType oneValue = detail::ActivationOne<ValueType>::value();
+            if (detail::SigmoidTableRange<ValueType>::isAbove(scaled))
+            {
+                return oneValue;
+            }
+            if (detail::SigmoidTableRange<ValueType>::isBelow(scaled))
+            {
+                return detail::ActivationWholeNumber<ValueType>::make(0);
+            }
+            const ValueType sig = detail::ActivationSigmoid<ValueType>::sigmoid(scaled);
 
             // f'(x) = sig(s*x) + s*x * sig(s*x) * (1 - sig(s*x))
             return sig + scaled * sig * (oneValue - sig);

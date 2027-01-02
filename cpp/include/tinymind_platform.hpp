@@ -271,6 +271,16 @@
 #error "TINYMIND_SINGLE_ROUNDING must be 0 or 1."
 #endif
 
+/*
+ * TINYMIND_CHECK_QVALUE_OVERFLOW reports every QValue operator whose result
+ * does not fit its format and wraps, which no sanitizer does: the program
+ * defines void tinymind::onQValueOverflow(), and the operators call it. A
+ * build for finding such a place, not for shipping; results are the same.
+ */
+#ifndef TINYMIND_CHECK_QVALUE_OVERFLOW
+#define TINYMIND_CHECK_QVALUE_OVERFLOW 0
+#endif
+
 #ifndef TINYMIND_ENABLE_FP16
 #define TINYMIND_ENABLE_FP16 0
 #endif

@@ -57,6 +57,7 @@
 
 #include "include/tinymind_platform.hpp"
 #include "pinn.hpp"          // pinn::Constant, pinn::SigmoidActivation, DualScalarActivation
+#include "widearithmetic.hpp" // ExactSum, ValueTotal
 #include "dualmath.hpp"      // DualScalarMath (unused constants kept consistent)
 
 #include <cstddef>
@@ -137,16 +138,21 @@ namespace ltc {
                 S next[NumState];
                 for (std::size_t i = 0; i < NumState; ++i)
                 {
-                    S z = b[i];
+                    detail::ExactSum<S> z(b[i]);
                     for (std::size_t j = 0; j < NumInputs; ++j)
-                        z = z + Win[i * NumInputs + j] * input[j];
+                        z.add(Win[i * NumInputs + j], input[j]);
                     for (std::size_t k = 0; k < NumState; ++k)
-                        z = z + Wrec[i * NumState + k] * work[k];
+                        z.add(Wrec[i * NumState + k], work[k]);
 
-                    const S f   = Act::template apply<S>(z);
-                    const S num = work[i] + h * f * A[i];
-                    const S den = one + h * (one / tau[i] + f);
-                    next[i] = num / den;
+                    // (work + h * f * A) / (1 + h * (1 / tau + f))
+                    const S f   = Act::template apply<S>(z.value());
+                    const S hf  = detail::LimitedProduct<S>::of(h, f);
+                    detail::ExactSum<S> num(work[i]);
+                    num.add(hf, A[i]);
+                    detail::ValueTotal<S> den(one);
+                    den.add(detail::LimitedProduct<S>::of(h, detail::LimitedQuotient<S>::of(one, tau[i])));
+                    den.add(hf);
+                    next[i] = num.dividedBy(den);
                 }
                 for (std::size_t i = 0; i < NumState; ++i) work[i] = next[i];
             }

@@ -244,7 +244,7 @@ namespace tinymind {
             for (size_t i = 0; i < TotalTernaryWeights; ++i)
             {
                 const ValueType& w = mLatentWeights[i];
-                sumAbs.add((w < zero()) ? (zero() - w) : w);
+                sumAbs.add(magnitude(w));
             }
             const ValueType meanAbs = sumAbs.over(TotalTernaryWeights);
             const ValueType thresh = meanAbs * thresholdFraction();
@@ -260,7 +260,7 @@ namespace tinymind {
                 uint8_t tv;
                 if (w < zero())
                 {
-                    tv = ((zero() - w) < thresh) ? detail::TERNARY_ZERO : detail::TERNARY_NEG;
+                    tv = (magnitude(w) < thresh) ? detail::TERNARY_ZERO : detail::TERNARY_NEG;
                 }
                 else
                 {
@@ -354,6 +354,11 @@ namespace tinymind {
         fromInteger(const int v)
         {
             return T(static_cast<typename T::FixedPartFieldType>(v), 0u);
+        }
+
+        static ValueType magnitude(const ValueType& w)
+        {
+            return (w < zero()) ? detail::LimitedDifference<ValueType>::of(zero(), w) : w;
         }
 
         static ValueType zero()

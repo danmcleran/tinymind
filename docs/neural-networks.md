@@ -190,6 +190,12 @@ Every weighted sum, in the forward pass and in training, is formed exactly in a 
 
 Up to v29.6 each product was rounded with the value type's policy before it was added. The default policy rounds down, so every sum came out too small by about half a step per term, and a sum outside the format wrapped. Results therefore differ from earlier versions in their last bits, and a network trained in a narrow format can differ by more. A learning rate that was tuned against the old arithmetic may need tuning again: `har_activity` went from 0.1 to 0.15.
 
+The same holds outside the sums. No layer, activation, loss, optimizer or network wraps, whatever its inputs, weights and learning rate; a result that does not fit becomes the nearest value the format has. `unit_test/overflow` checks it with values from the whole range of several formats. Three consequences are worth knowing:
+
+- GELU and SiLU beyond the range of the sigmoid table return their limits, `x` above it and 0 below it.
+- Adam and RMSprop limit a gradient to the largest value whose square fits the format (11.3 in Q8.8, 181 in Q16.16). They divide the gradient by the root of its mean square, so the step is about as large as it would be without the limit.
+- Your own arithmetic with `QValue` still wraps, unless the type has `MinMaxSaturatePolicy`. To find the place, build a test with `TINYMIND_CHECK_QVALUE_OVERFLOW=1` and define `void tinymind::onQValueOverflow()`: every operator whose result does not fit calls it. A breakpoint or an `abort()` there shows the expression.
+
 The exact sum has a price on a microcontroller. Instruction counts for a 16-16-4 network, before and after, from an emulated Cortex-M with GCC 13.2:
 
 | Target | Format | One prediction, `-O2` | One prediction, `-Os` |

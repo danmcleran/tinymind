@@ -84,7 +84,7 @@ namespace tinymind {
                     }
                     else
                     {
-                        result = linearInterpolation<ValueType>(
+                        result = detail::interpolateInTable<ValueType>(
                                                                 value,
                                                                 static_cast<ValueType>(lowerX),
                                                                 static_cast<ValueType>(upperX),

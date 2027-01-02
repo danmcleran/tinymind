@@ -28,8 +28,10 @@
 // every learning rate and discount factor, and the derivative of ReLU and of the
 // linear activation was -1, so training moved the weights the wrong way. A few
 // layers need a larger whole number, which wraps the same way in a format too
-// narrow for it: the cap of a capped ReLU, the grid of a KAN and the limit of
-// the generalized bell membership function.
+// narrow for it: the cap of a capped ReLU, the grid and the degree of a KAN's
+// spline and the limit of the generalized bell membership function. The
+// constants of a training policy (a clip bound, a decay, Adam's betas) are
+// template integers, and wrapped the same way: a bound of 200 in Q8.8 was -56.
 //
 // Built clean, it checks the narrowest formats that hold each number, and that a
 // Q1.15 type still builds where nothing needs a 1. Each ONE_BAD=n build uses a
@@ -45,14 +47,18 @@
 #include "binarylayer.hpp"
 #include "bspline.hpp"
 #include "dualmath.hpp"
+#include "fft1d.hpp"
 #include "fixedPointTransferFunctions.hpp"
+#include "gradientClipping.hpp"
 #include "kan.hpp"
 #include "kanTransferFunctions.hpp"
+#include "learningRateSchedule.hpp"
 #include "neuralnet.hpp"
 #include "qlearn.hpp"
 #include "rmsprop.hpp"
 #include "ternarylayer.hpp"
 #include "upsample1d.hpp"
+#include "weightDecay.hpp"
 
 namespace
 {
@@ -248,6 +254,59 @@ namespace
         return ValueType(0) < tinymind::DualScalarMath<ValueType>::two();
     }
 
+    // A bound is the value at which clipping starts.
+    template<typename ValueType, int Integer, unsigned long long Fraction>
+    bool clipsAtTheBound()
+    {
+        const ValueType largest = ValueType::fromRaw(ValueType::QFormatMaxValue());
+
+        return tinymind::GradientClipByValue<ValueType, Integer, Fraction>::clip(largest) ==
+               ValueType(static_cast<typename ValueType::FixedPartFieldType>(Integer), static_cast<typename ValueType::FractionalPartFieldType>(Fraction));
+    }
+
+    template<typename ValueType, int Integer, unsigned long long Fraction>
+    bool decayShrinksTheWeight()
+    {
+        const ValueType weight = fraction<ValueType>(1, 1);
+
+        return tinymind::L2WeightDecay<ValueType, Integer, Fraction>::applyDecay(weight, fraction<ValueType>(1, 1)) < weight;
+    }
+
+    template<typename ValueType, int Integer, unsigned long long Fraction>
+    bool scheduleLowersTheRate()
+    {
+        tinymind::StepDecaySchedule<ValueType, 1, Integer, Fraction> schedule;
+        const ValueType rate = fraction<ValueType>(1, 1);
+
+        return schedule.step(rate) < rate;
+    }
+
+    template<typename ValueType, size_t SplineDegree>
+    bool constantSplineIsFlat()
+    {
+        typedef tinymind::UniformKnotVector<ValueType, 2, SplineDegree> Grid;
+        static Grid grid;
+        ValueType coefficients[2 + SplineDegree];
+        grid.initialize(ValueType(0), fraction<ValueType>(1, 0));
+        for (size_t i = 0; i < 2 + SplineDegree; ++i)
+        {
+            coefficients[i] = fraction<ValueType>(1, 1);
+        }
+
+        return tinymind::DeBoorEvaluator<ValueType, SplineDegree>::evaluateSplineDerivative(&coefficients[0], &grid.knots[0], 2 + SplineDegree, fraction<ValueType>(1, 2)) == ValueType(0);
+    }
+
+    template<typename ValueType>
+    bool transformRuns()
+    {
+        static tinymind::FFT1D<ValueType, 2> fft;
+        ValueType re[2] = {ValueType(0), ValueType(0)};
+        ValueType im[2] = {ValueType(0), ValueType(0)};
+        fft.forward(&re[0], &im[0]);
+
+        return re[0] == ValueType(0);
+    }
+
 #if !defined(ONE_BAD)
     const bool bad = false;
 #elif ONE_BAD == 1
@@ -292,6 +351,22 @@ namespace
     const std::size_t bad = kanSize<Q2_14>();
 #elif ONE_BAD == 21
     const bool bad = twoIsPositive<Q2_14>();
+#elif ONE_BAD == 22
+    const bool bad = clipsAtTheBound<Q8_8, 128, 0>();
+#elif ONE_BAD == 23
+    const bool bad = clipsAtTheBound<Q8_8, 1, 256>();
+#elif ONE_BAD == 24
+    const bool bad = decayShrinksTheWeight<Q8_8, -1, 0>();
+#elif ONE_BAD == 25
+    const bool bad = scheduleLowersTheRate<Q8_8, 0, 256>();
+#elif ONE_BAD == 26
+    const std::size_t bad = tinymind::AdamOptimizer<Q8_8, 0, 256>().getTimestep();
+#elif ONE_BAD == 27
+    const std::size_t bad = tinymind::RmsPropOptimizer<Q8_8, 0, 256>().getTimestep();
+#elif ONE_BAD == 28
+    const bool bad = constantSplineIsFlat<Q3_13, 4>();
+#elif ONE_BAD == 29
+    const bool bad = transformRuns<UQ1_15>();
 #endif
 }
 
@@ -307,7 +382,11 @@ int main()
                     binaryWeightIsOne<Q2_14>() && ternaryWeightIsOne<Q2_14>() && batchNormStartsAtOne<Q2_14>() &&
                     upsampleSharesTheDelta<Q2_14>() && bellPeaksAtOne<Q8_8>() &&
                     cappedReluIsIdentityBelowTheCap<Q3_13, 3>() && knotsAreEvenlySpaced<Q4_12, 7>() &&
-                    (kanSize<Q3_13>() > 0u) && twoIsPositive<Q3_13>() && !bad;
+                    (kanSize<Q3_13>() > 0u) && twoIsPositive<Q3_13>() &&
+                    clipsAtTheBound<Q8_8, 127, 254>() && clipsAtTheBound<Q8_8, 1, 255>() &&
+                    decayShrinksTheWeight<Q8_8, 0, 255>() && scheduleLowersTheRate<Q8_8, 0, 255>() &&
+                    (tinymind::AdamOptimizer<Q8_8, 0, 255>().getTimestep() == 0u) &&
+                    constantSplineIsFlat<Q3_13, 3>() && transformRuns<Q1_15>() && !bad;
 
     return ok ? 0 : 1;
 }

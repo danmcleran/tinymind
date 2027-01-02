@@ -423,7 +423,15 @@ ONE_BAD     = \
            "18|Generalized bell: this Q format cannot represent 64" \
            "19|B-spline grid: this Q format cannot represent GridSize" \
            "20|KAN: this Q format cannot represent 2" \
-           "21|Dual math: this Q format cannot represent 2"
+           "21|Dual math: this Q format cannot represent 2" \
+           "22|Gradient clipping: this Q format cannot represent the bound" \
+           "23|Gradient clipping: this Q format cannot represent the bound" \
+           "24|L2 weight decay: this Q format cannot represent lambda" \
+           "25|Step decay: this Q format cannot represent the decay factor" \
+           "26|Adam: this Q format cannot represent beta1, beta2 or epsilon" \
+           "27|RMSprop: this Q format cannot represent the decay or epsilon" \
+           "28|B-spline: this Q format cannot represent SplineDegree" \
+           "29|FFT1D requires a signed Q format"
 
 .PHONY: one_static_regressions
 one_static_regressions:

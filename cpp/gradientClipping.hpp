@@ -22,6 +22,9 @@
 
 #pragma once
 
+#include "include/tinymind_platform.hpp"
+#include "constants.hpp"
+
 namespace tinymind {
     /**
      * No-op gradient clipping policy. Passes gradients through unchanged.
@@ -54,6 +57,7 @@ namespace tinymind {
     struct GradientClipByValue
     {
         static_assert(IntegerPart >= 0, "The clip bound is a magnitude; the range is [-bound, bound].");
+        static_assert((IntegerPart < 0) || HoldsConstant<ValueType, IntegerPart, FractionalPart>::result, "Gradient clipping: this Q format cannot represent the bound.");
 
         static ValueType clip(const ValueType& gradient)
         {

@@ -41,6 +41,11 @@
 
 namespace tinymind {
 
+#if TINYMIND_CHECK_QVALUE_OVERFLOW
+    // Defined by the program; see tinymind_platform.hpp.
+    void onQValueOverflow();
+#endif // TINYMIND_CHECK_QVALUE_OVERFLOW
+
     // The rounding/saturation policies below are bounded-model-checked for
     // overflow/UB freedom and range-correctness by formal/cbmc_qformat.cpp
     // (CBMC cannot type-check the templated form, so that harness proves a
@@ -596,6 +601,34 @@ namespace tinymind {
             return ValueNormalizer::normalize(value);
         }
 
+        // value in the format's word. A value that does not fit wraps.
+        template<typename WideType>
+        static FullWidthValueType narrow(const WideType value)
+        {
+#if TINYMIND_CHECK_QVALUE_OVERFLOW
+            if ((value < static_cast<WideType>(QFormatMinValue())) || (value > static_cast<WideType>(QFormatMaxValue())))
+            {
+                onQValueOverflow();
+            }
+#endif // TINYMIND_CHECK_QVALUE_OVERFLOW
+            return normalize(static_cast<FullWidthValueType>(value));
+        }
+
+        // Addition or subtraction in the format's word, whose sum may wrap
+        // before it can be looked at.
+        static FullWidthValueType addOrSubtract(const FullWidthValueType left, const FullWidthValueType right, const OperatorType_e op)
+        {
+            const FullWidthValueType result = normalize(SaturatePolicy::saturate(left, right, QFormatMinValue(), QFormatMaxValue(), op));
+#if TINYMIND_CHECK_QVALUE_OVERFLOW
+            const FullWidthValueType limited = MinMaxSaturatePolicy<FullWidthValueType>::saturate(left, right, QFormatMinValue(), QFormatMaxValue(), op);
+            if (is_same<SaturatePolicy, WrapPolicy<FullWidthValueType> >::value && (result != limited))
+            {
+                onQValueOverflow();
+            }
+#endif // TINYMIND_CHECK_QVALUE_OVERFLOW
+            return result;
+        }
+
         static FullWidthFieldType fractionalPartMask()
         {
             return static_cast<FullWidthFieldType>((static_cast<FullWidthFieldType>(1) << NumberOfFractionalBits) - 1);
@@ -634,7 +667,7 @@ namespace tinymind {
                                                                                      static_cast<IntegerOperandType>(QFormatMinValue()),
                                                                                      static_cast<IntegerOperandType>(QFormatMaxValue()), op);
 
-            return normalize(static_cast<FullWidthValueType>(result));
+            return narrow(result);
         }
 
         // ++ and -- add or subtract 1.0. A signed format with one fixed bit
@@ -654,12 +687,12 @@ namespace tinymind {
                                                                                static_cast<WideType>(QFormatMinValue()),
                                                                                static_cast<WideType>(QFormatMaxValue()), op);
 
-                return normalize(static_cast<FullWidthValueType>(result));
+                return narrow(result);
             }
 
             const FullWidthValueType one = static_cast<FullWidthValueType>(static_cast<FullWidthFieldType>(1) << NumberOfFractionalBits);
 
-            return normalize(SaturatePolicy::saturate(mValue, one, QFormatMinValue(), QFormatMaxValue(), op));
+            return addOrSubtract(mValue, one, op);
         }
 
     public:
@@ -775,7 +808,7 @@ namespace tinymind {
 
         QValue& operator+=(const QValue& other)
         {
-            mValue = normalize(SaturatePolicy::saturate(mValue, other.mValue, QFormatMinValue(), QFormatMaxValue(), AdditionOp));
+            mValue = addOrSubtract(mValue, other.mValue, AdditionOp);
             return *this;
         }
 
@@ -835,7 +868,7 @@ namespace tinymind {
 
         QValue& operator-=(const QValue& other)
         {
-            mValue = normalize(SaturatePolicy::saturate(mValue, other.mValue, QFormatMinValue(), QFormatMaxValue(), SubtractionOp));
+            mValue = addOrSubtract(mValue, other.mValue, SubtractionOp);
             return *this;
         }
 
@@ -875,7 +908,7 @@ namespace tinymind {
             result = MultiplicationSaturatePolicy::saturate(left, right, min, max, MultiplicationOp);
             result = RoundingPolicy::round(result);
 
-            mValue = normalize(static_cast<FullWidthValueType>(result));
+            mValue = narrow(result);
             return *this;
         }
 
@@ -907,7 +940,7 @@ namespace tinymind {
 
             result = DivisionSaturatePolicy::saturate(left, right, min, max, DivisionOp);
 
-            mValue = normalize(static_cast<FullWidthValueType>(result));
+            mValue = narrow(result);
             return *this;
         }
 
@@ -1119,7 +1152,14 @@ namespace tinymind {
             const WideType product = QValueType::MultiplicationSaturatePolicy::saturate(leftValue, rightValue, min, max, MultiplicationOp);
             QValueType result;
 
-            result.setValue(static_cast<typename QValueType::FullWidthValueType>(ShiftPolicy<WideType, NumFractionalBits, QValueIsSigned>::shift(product)));
+            const WideType rounded = ShiftPolicy<WideType, NumFractionalBits, QValueIsSigned>::shift(product);
+#if TINYMIND_CHECK_QVALUE_OVERFLOW
+            if ((rounded < static_cast<WideType>(QValueType::QFormatMinValue())) || (rounded > static_cast<WideType>(QValueType::QFormatMaxValue())))
+            {
+                onQValueOverflow();
+            }
+#endif // TINYMIND_CHECK_QVALUE_OVERFLOW
+            result.setValue(static_cast<typename QValueType::FullWidthValueType>(rounded));
 
             return result;
         }

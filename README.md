@@ -1279,6 +1279,7 @@ tinymind compiles cleanly on freestanding embedded targets that lack an FPU, a h
 | `TINYMIND_ENABLE_QUANTIZATION` | Parallel int8 quantization layer family (`cpp/q*.hpp`) plus `Requantizer`. Calibration helpers in `cpp/include/qcalibration.hpp` are additionally gated on `FLOAT && STD` (host-only) |
 | `TINYMIND_ENABLE_FP16` | `fp16_t` (IEEE 754 binary16) and `bf16_t` (bfloat16) storage tier in `cpp/include/tinymind_fp16.hpp`. Conversion helpers additionally require `TINYMIND_ENABLE_FLOAT` |
 | `TINYMIND_SINGLE_ROUNDING` | Rescale int32 values in the int8 path with one rounding, as TensorFlow Lite Micro does by default since December 2026, instead of two. Set it for the whole program |
+| `TINYMIND_CHECK_QVALUE_OVERFLOW` | Call `void tinymind::onQValueOverflow()`, which your program defines, whenever the result of a `QValue` operator does not fit its format and wraps. For finding overflow in your own fixed-point arithmetic in a test build; results are unchanged |
 | `TINYMIND_ENABLE_INT16_ACCUM` | Wide cell-state for `QLSTMCell` (cell stored as `int16_t` rather than `int8_t`) for long unroll horizons |
 | `TINYMIND_ENABLE_SIMD_NEON` | Arm NEON int8 dot-product specialization |
 | `TINYMIND_ENABLE_SIMD_NEON_DOTPROD` | Arm NEON FEAT_DOTPROD (`SDOT`/`UDOT`); requires `_NEON` |
@@ -1542,6 +1543,7 @@ tinymind/
     pinn/                       # Physics-informed residuals and the reverse-mode trainer
     ltc/                        # Liquid Time-Constant cell
     cfc/                        # Closed-form Continuous-time cell
+    overflow/                   # Every Q-format layer, loss and optimizer on extreme values, built to report a QValue that wraps
   formal/                       # CBMC proofs over the fixed-point qformat kernels
   fuzz/                         # libFuzzer int8 kernel harnesses, committed corpus, cross-build agreement, MSan replay
   benchmarks/
