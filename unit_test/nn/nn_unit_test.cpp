@@ -8803,6 +8803,7 @@ BOOST_AUTO_TEST_SUITE_END()
 #include "output_error_range_tests.hpp"
 #include "anfis_range_tests.hpp"
 #include "value_converter_range_tests.hpp"
+#include "running_mean_tests.hpp"
 #include "weight_file_tests.hpp"
 #include "memory_tests.hpp"
 #include "training_contract_tests.hpp"

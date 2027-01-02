@@ -376,7 +376,7 @@ Adapt layers in forward order, each observed on the input it is about to receive
 | `qMarginUncertainty` | 255 minus the gap between the two largest int8 outputs (65535 minus it for int16), so a larger score is less certain; also returns the predicted class |
 | `qMaxProbUncertainty` | 127 minus the largest softmax output (32767 for int16): on TFLite's int8 softmax grid, 255 - 256 p_max |
 | `QScoreHistogram` | counts scores on clean data and gives the split-conformal threshold for an abstention rate alpha: with calibration and test frames exchangeable, at most a fraction alpha of clean frames score above it; 256 bins of `uint16_t` take 512 bytes, so it can be filled on the device |
-| `QStreamingQuantile` | tracks the score a chosen fraction of frames lies above, one frame at a time, with the stochastic quantile rule |
+| `QStreamingQuantile` | tracks the score a chosen fraction of frames lies above, one frame at a time, with the stochastic quantile rule; its steps are exact (24 fractional bits), so a budget as small as 1/65536 works |
 | `QAbstentionGate` | abstains when a score is above its threshold and keeps a moving average of its abstention rate |
 
 There are two ways to use the threshold. A fixed threshold from clean data keeps clean abstention at or below alpha, and under a distribution shift the abstention rate climbs above alpha: `QAbstentionGate`'s moving average is then a drift alarm. A tracked threshold (`QStreamingQuantile`) follows whatever the device sees and holds the abstention rate near the chosen budget, so the device abstains on its least certain frames instead.

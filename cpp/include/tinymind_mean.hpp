@@ -152,6 +152,55 @@ namespace tinymind {
             ValueType mSum;
         };
 
+        /**
+         * One step of a running mean held in integers:
+         *
+         *   mean += (value - mean) / count
+         *
+         * The division alone loses every step below half a unit, so the mean
+         * stops following its input once the count is large. Here the
+         * remainder of each division is kept and added to the next one:
+         * mean * count + rest is the exact sum of the values, and the mean is
+         * that sum over the count, rounded to nearest. With a count that no
+         * longer grows, the same step is a moving average with weight
+         * 1 / count, and it loses nothing either.
+         *
+         * difference is value - mean, count is at least 1 and rest is 0 before
+         * the first value. Returns what to add to the mean. rest stays within
+         * count / 2 of 0, so int16_t holds it for a count of 16 bits and
+         * int32_t for one of 32.
+         */
+        template<typename DifferenceType>
+        inline DifferenceType runningMeanStep(const DifferenceType difference, const uint16_t count, int16_t& rest)
+        {
+            static_assert(sizeof(DifferenceType) >= 4u, "runningMeanStep: the difference must be an int32_t or wider.");
+
+            // The remainders are added apart from the quotient, so a
+            // difference at the end of its type does not overflow.
+            const DifferenceType quotient = static_cast<DifferenceType>(difference / static_cast<DifferenceType>(count));
+            const int32_t sum = static_cast<int32_t>(difference - static_cast<DifferenceType>(quotient * static_cast<DifferenceType>(count)))
+                              + static_cast<int32_t>(rest);
+            const int32_t half = static_cast<int32_t>(count / 2u);
+            const int32_t carry = (sum > half) ? 1 : ((sum < -half) ? -1 : 0);
+
+            rest = static_cast<int16_t>(sum - carry * static_cast<int32_t>(count));
+
+            return static_cast<DifferenceType>(quotient + static_cast<DifferenceType>(carry));
+        }
+
+        inline int64_t runningMeanStep(const int64_t difference, const uint32_t count, int32_t& rest)
+        {
+            const int64_t n = static_cast<int64_t>(count);
+            const int64_t quotient = difference / n;
+            const int64_t sum = (difference - quotient * n) + static_cast<int64_t>(rest);
+            const int64_t half = n / 2;
+            const int64_t carry = (sum > half) ? 1 : ((sum < -half) ? -1 : 0);
+
+            rest = static_cast<int32_t>(sum - carry * n);
+
+            return quotient + carry;
+        }
+
         /** value / count: a mean's gradient for each of its count inputs. */
         template<typename ValueType>
         inline ValueType divideByCount(const ValueType& value, const size_t count)

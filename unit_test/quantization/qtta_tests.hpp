@@ -223,9 +223,10 @@ namespace qtta_test
         {
             const double mean_q16 = meanSum[c] / n * 65536.0;
             const double var_q8 = varSum[c] / n * 256.0;
-            // A running average rounds once per frame.
-            BOOST_TEST(std::fabs(static_cast<double>(calib.targets.mean_q16[c]) - mean_q16) <= n);
-            BOOST_TEST(std::fabs(static_cast<double>(calib.targets.var_q8[c]) - var_q8) <= 1.0 + 1e-6 * var_q8 + n);
+            // The running average keeps its remainders: only the rounding of
+            // each frame's own statistics is left.
+            BOOST_TEST(std::fabs(static_cast<double>(calib.targets.mean_q16[c]) - mean_q16) <= 1.01);
+            BOOST_TEST(std::fabs(static_cast<double>(calib.targets.var_q8[c]) - var_q8) <= 1.0 + 1e-6 * var_q8);
             BOOST_TEST(calib.targets.var_q8[c] > 0);
         }
     }
@@ -831,5 +832,52 @@ BOOST_AUTO_TEST_CASE(qtta_mean_and_variance_match_reference)
                 checkMeanAndVariance(d);
             }
         }
+    }
+}
+
+// The adapter's moving averages and runningMeanStep(), which the calibrator
+// uses, against the same averages in double. Steps below half a unit add up
+// instead of being dropped, at the smallest momentum too.
+BOOST_AUTO_TEST_CASE(qtta_moving_averages_lose_no_step)
+{
+    std::mt19937_64 rng(30u);
+    const uint32_t shifts[6] = { 0u, 1u, 7u, 9u, 16u, 30u };
+    for (std::size_t s = 0; s < 6; ++s)
+    {
+        const uint32_t k = shifts[s];
+        const int64_t targets[4] = { 1, 100, -40000, (static_cast<int64_t>(1) << 47) };
+        for (std::size_t t = 0; t < 4; ++t)
+        {
+            int64_t average = 0;
+            int32_t rest = 0;
+            long double reference = 0.0L;
+            double worst = 0.0;
+            for (int i = 0; i < 200000; ++i)
+            {
+                const int64_t x = targets[t] + static_cast<int64_t>(rng() % 3u) - 1;
+                average += tinymind::detail::ttaMovingStep(x - average, k, rest);
+                reference += (static_cast<long double>(x) - reference) / static_cast<long double>(static_cast<int64_t>(1) << k);
+                worst = std::max(worst, std::fabs(static_cast<double>(static_cast<long double>(average) - reference)));
+            }
+            BOOST_TEST(worst <= 1.01);
+        }
+    }
+
+    // At the ends of the type, and with a count past 31 bits.
+    const int64_t most = std::numeric_limits<int64_t>::max();
+    int32_t rest = 0;
+    BOOST_TEST(tinymind::detail::ttaMovingStep(most, 0u, rest) == most);
+    BOOST_TEST(tinymind::detail::ttaMovingStep(-most, 0u, rest) == -most);
+    BOOST_TEST(tinymind::detail::runningMeanStep(most, 1u, rest) == most);
+    BOOST_TEST(rest == 0);
+    const uint32_t frames = 4294967295u;
+    int64_t sum = 0;
+    int64_t mean = 0;
+    for (int i = 0; i < 1000; ++i)
+    {
+        const int64_t d = static_cast<int64_t>(rng() % 8589934591u) - 4294967295;
+        mean += tinymind::detail::runningMeanStep(d, frames, rest);
+        sum += d;
+        BOOST_REQUIRE(mean * static_cast<int64_t>(frames) + rest == sum);
     }
 }

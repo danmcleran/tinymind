@@ -241,7 +241,11 @@ namespace head_finetune_tests
                 euclidean.learn(&inputValues[0], 0);
                 for (size_t i = 0; i < Inputs; ++i)
                 {
-                    const int64_t mean = prototypes[0][i] + ((input[i] - prototypes[0][i]) / static_cast<int64_t>(euclidean.getCount(0)));
+                    // Rounded to nearest, a tie toward the old prototype.
+                    const int64_t n = static_cast<int64_t>(euclidean.getCount(0));
+                    const int64_t difference = input[i] - prototypes[0][i];
+                    const int64_t rest = difference % n;
+                    const int64_t mean = prototypes[0][i] + difference / n + ((rest > n / 2) ? 1 : ((rest < -(n / 2)) ? -1 : 0));
                     wrongMeans += (toRaw(euclidean.getPrototype(0, i)) != mean) ? 1u : 0u;
                 }
             }

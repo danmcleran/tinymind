@@ -224,6 +224,51 @@ BOOST_AUTO_TEST_CASE(qanomaly_kmeans_trainer_edge_cases)
     BOOST_TEST(uncapped.centroid(0)[0] <= 20); // 100 * 200 / 1200 = 16.7
 }
 
+// Steps smaller than the centroid's own resolution add up. With a cap of 4,096
+// the centroid used to stop 8 units short of a new level, and with 16,384 it
+// did not move.
+BOOST_AUTO_TEST_CASE(qanomaly_kmeans_centroid_follows_slow_drift)
+{
+    std::mt19937 rng(21u);
+    const uint16_t caps[4] = { 16u, 1024u, 16384u, 65535u };
+    for (std::size_t c = 0; c < 4; ++c)
+    {
+        for (int level = 3; level >= -3; level -= 6)
+        {
+            tinymind::QKMeansAnomalyTrainer<1, 1> trainer;
+            trainer.setMaximumCount(caps[c]);
+            const int8_t zero[1] = { 0 };
+            for (uint32_t i = 0; i < caps[c]; ++i)
+            {
+                trainer.learn(zero);
+            }
+            for (uint32_t i = 0; i < 8u * caps[c]; ++i)
+            {
+                const int8_t x[1] = { static_cast<int8_t>(level + static_cast<int>(rng() % 3u) - 1) };
+                trainer.learn(x);
+            }
+            trainer.calibrate(zero);
+            BOOST_TEST(static_cast<int>(trainer.centroid(0)[0]) == level);
+        }
+    }
+
+    // A cap lowered while learning takes effect at once.
+    tinymind::QKMeansAnomalyTrainer<1, 1> lowered;
+    const int8_t low[1] = { 0 };
+    const int8_t high[1] = { 100 };
+    for (int i = 0; i < 1000; ++i)
+    {
+        lowered.learn(low);
+    }
+    lowered.setMaximumCount(16);
+    for (int i = 0; i < 200; ++i)
+    {
+        lowered.learn(high);
+    }
+    lowered.calibrate(high);
+    BOOST_TEST(static_cast<int>(lowered.centroid(0)[0]) == 100);
+}
+
 // The sums behind the feature weights and the radii stop growing at
 // MaximumSamples. By default that is where they could overflow, which no test
 // can reach, so this one lowers it.

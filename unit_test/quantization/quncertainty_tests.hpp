@@ -215,6 +215,38 @@ BOOST_AUTO_TEST_CASE(quncertainty_streaming_quantile_tracks_the_exceedance)
     BOOST_TEST(q.threshold() >= 82u);
     BOOST_TEST(q.threshold() <= 95u);
 
+    // Small rates and small steps. The step down was rounded to 1 / 256 of a
+    // score, which gave 0 for the first two: the threshold rose in a noisy
+    // spell and never came back.
+    const uint32_t rates[4] = { 655u, 66u, 328u, 3277u };
+    const uint32_t steps[4] = { 16u, 256u, 256u, 16u };
+    for (std::size_t r = 0; r < 4; ++r)
+    {
+        ::tinymind::QStreamingQuantile slow;
+        BOOST_TEST(slow.init(98u, rates[r], steps[r], 255u));
+        BOOST_TEST(slow.down > 0);
+        std::normal_distribution<double> calm(50.0, 15.0);
+        std::normal_distribution<double> noisy(150.0, 30.0);
+        const auto frames = [&](std::normal_distribution<double>& draw, const int n)
+        {
+            int exceeded = 0;
+            for (int i = 0; i < n; ++i)
+            {
+                const double v = draw(rng);
+                const uint32_t s = (v < 0.0) ? 0u : ((v > 255.0) ? 255u : static_cast<uint32_t>(v));
+                exceeded += (s > slow.threshold()) ? 1 : 0;
+                slow.update(s);
+            }
+            return static_cast<double>(exceeded) / n;
+        };
+        frames(noisy, 5000);
+        frames(calm, 1500000);
+        const double wanted = rates[r] / 65536.0;
+        const double rate = frames(calm, 1000000);
+        BOOST_TEST(rate > 0.9 * wanted);
+        BOOST_TEST(rate < 1.15 * wanted);
+    }
+
     // It stays in [0, maxScore].
     ::tinymind::QStreamingQuantile edge;
     BOOST_TEST(edge.init(255u, 0u, 65536u, 255u));

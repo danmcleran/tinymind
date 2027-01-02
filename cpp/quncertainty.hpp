@@ -268,17 +268,18 @@ namespace tinymind {
      * scores lies above, updated one score at a time by the stochastic
      * quantile rule: up by step * (1 - exceed) when a score is above the
      * estimate, down by step * exceed otherwise. At the fixed point a
-     * fraction exceed of the scores are above it. The estimate is kept with
-     * 8 fractional bits; step is in score units with 8 fractional bits
-     * (256 = one score unit per frame). A larger step follows a change
+     * fraction exceed of the scores are above it. step is in score units
+     * with 8 fractional bits (256 = one score unit per frame) and exceed has
+     * 16, so the estimate is kept with 24: both steps are then exact, and
+     * the smallest of them still moves it. A larger step follows a change
      * faster and wanders more. Seed it with a threshold from clean data.
      */
     struct QStreamingQuantile
     {
-        int32_t estimate;  // score units, 8 fractional bits
-        int32_t up;
-        int32_t down;
-        int32_t ceiling;   // the largest score, 8 fractional bits
+        int64_t estimate;  // score units, 24 fractional bits, as are the rest
+        int64_t up;
+        int64_t down;
+        int64_t ceiling;   // the largest score
 
         QStreamingQuantile() : estimate(0), up(0), down(0), ceiling(0)
         {
@@ -296,16 +297,16 @@ namespace tinymind {
             {
                 return false;
             }
-            up = static_cast<int32_t>((static_cast<uint64_t>(stepQ8) * (65536u - exceedQ16) + 32768u) >> 16);
-            down = static_cast<int32_t>((static_cast<uint64_t>(stepQ8) * exceedQ16 + 32768u) >> 16);
-            ceiling = static_cast<int32_t>(maxScore << 8);
-            estimate = static_cast<int32_t>(seed << 8);
+            up = static_cast<int64_t>(static_cast<uint64_t>(stepQ8) * (65536u - exceedQ16));
+            down = static_cast<int64_t>(static_cast<uint64_t>(stepQ8) * exceedQ16);
+            ceiling = static_cast<int64_t>(static_cast<uint64_t>(maxScore) << 24);
+            estimate = static_cast<int64_t>(static_cast<uint64_t>(seed) << 24);
             return true;
         }
 
         void update(const uint32_t score)
         {
-            const int32_t s = static_cast<int32_t>(((score > 65535u) ? 65535u : score) << 8);
+            const int64_t s = static_cast<int64_t>(static_cast<uint64_t>(score) << 24);
             if (s > estimate)
             {
                 estimate += up;
@@ -327,7 +328,7 @@ namespace tinymind {
         // The estimate rounded down to a whole score.
         uint32_t threshold() const
         {
-            return static_cast<uint32_t>(estimate) >> 8;
+            return static_cast<uint32_t>(estimate >> 24);
         }
     };
 
