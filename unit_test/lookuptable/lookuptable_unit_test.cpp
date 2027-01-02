@@ -664,3 +664,5 @@ BOOST_AUTO_TEST_CASE(sin_cos_beyond_six_regression)
 }
 
 BOOST_AUTO_TEST_SUITE_END()
+
+#include "transfer_functions_tests.hpp"

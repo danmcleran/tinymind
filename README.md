@@ -225,7 +225,6 @@ Fixed-point activations use pre-computed lookup tables for speed. Floating-point
 
 - Tabular Q-learning with configurable reward and learning policies
 - Deep Q-Network (DQN) with neural network function approximation
-- Experience replay buffer for DQN training
 
 ### Benchmark Harness (`cpp/include/bench/`)
 
@@ -236,17 +235,25 @@ Fixed-point activations use pre-computed lookup tables for speed. Floating-point
 
 ## Quick Start
 
+Every block below compiles as it stands: one with a `main` is a whole program, the others go inside a function. `make check` builds and runs them all (`tools/check_readme_code.py`). The include paths are `cpp/` and `cpp/include/`; a fixed-point `tanh` or `sigmoid` also needs its table, for example `-DTINYMIND_USE_TANH_8_8=1` and `cpp/lookupTables.cpp`, and `float` or `double` networks need `-DTINYMIND_ENABLE_FLOAT=1 -DTINYMIND_ENABLE_STD=1`.
+
 ### Feed-Forward Network (XOR)
 
 ```cpp
-#include "neuralnet.hpp"
-#include "activationFunctions.hpp"
+#include <cstdlib>
+#include <iostream>
 
-// Define a Q8.8 fixed-point XOR network
+#include "qformat.hpp"
+#include "neuralnet.hpp"
+#include "fixedPointTransferFunctions.hpp"
+#include "random.hpp"
+
+// A Q8.8 fixed-point XOR network. Build it from the repository root with
+//   g++ -Icpp -Icpp/include -DTINYMIND_USE_TANH_8_8=1 xor.cpp cpp/lookupTables.cpp
 typedef tinymind::QValue<8, 8, true> ValueType;
 typedef tinymind::FixedPointTransferFunctions<
     ValueType,
-    RandomNumberGenerator<ValueType>,
+    tinymind::UniformRandomWeights<ValueType>,
     tinymind::TanhActivationPolicy<ValueType>,
     tinymind::TanhActivationPolicy<ValueType>> TransferFunctions;
 
@@ -254,35 +261,58 @@ typedef tinymind::FixedPointTransferFunctions<
 typedef tinymind::NeuralNetwork<ValueType, 2, tinymind::HiddenLayers<3>, 1,
     TransferFunctions> XorNetwork;
 
-XorNetwork nn;
-ValueType inputs[2], target[1];
+int main()
+{
+    // QValue(integer, fraction): ValueType(1, 0) is 1.0. Assigning a bare integer
+    // (inputs[0] = 1) would set the raw value, i.e. 1/256 in Q8.8.
+    const ValueType zero(0, 0), one(1, 0);
+    const ValueType inputs[4][2] = {{zero, zero}, {zero, one}, {one, zero}, {one, one}};
+    const ValueType targets[4][1] = {{zero}, {one}, {one}, {zero}};
 
-// Training loop
-// QValue(integer, fraction): ValueType(1, 0) is 1.0. Assigning a bare integer
-// (inputs[0] = 1) would set the raw value, i.e. 1/256 in Q8.8.
-for (int epoch = 0; epoch < 10000; ++epoch) {
-    inputs[0] = ValueType(1, 0); inputs[1] = ValueType(0, 0); target[0] = ValueType(1, 0);
-    nn.feedForward(inputs);
-    nn.trainNetwork(target);
+    XorNetwork nn;
+
+    // Training: show the network the four patterns in random order. In a fixed
+    // order it often settles on the same answer for all of them.
+    for (int i = 0; i < 20000; ++i)
+    {
+        const int pattern = std::rand() % 4;
+        nn.feedForward(inputs[pattern]);
+        nn.trainNetwork(targets[pattern]);
+    }
+
+    // Inference: an output above one half is a 1 (128 is 0.5 in Q8.8)
+    int wrong = 0;
+    for (int i = 0; i < 4; ++i)
+    {
+        ValueType output[1];
+        nn.feedForward(inputs[i]);
+        nn.getLearnedValues(output);
+        const bool learned = output[0].getValue() > 128;
+        wrong += (learned != (targets[i][0] == one));
+        std::cout << "pattern " << i << ": " << output[0].getValue() / 256.0 << std::endl;
+    }
+
+    return wrong;
 }
-
-// Inference
-nn.feedForward(inputs);
-ValueType output[1];
-nn.getLearnedValues(output);
 ```
 
 ### Kolmogorov-Arnold Network (XOR)
 
 ```cpp
-#include "kan.hpp"
+#include <cstdlib>
+#include <iostream>
 
-// Define a Q16.16 fixed-point KAN (B-spline training saturates in Q8.8;
+#include "qformat.hpp"
+#include "kan.hpp"
+#include "kanTransferFunctions.hpp"
+#include "random.hpp"
+
+// A Q16.16 fixed-point KAN (B-spline training saturates in Q8.8;
 // see examples/kan_xor)
 typedef tinymind::QValue<16, 16, true> ValueType;
 typedef tinymind::KanTransferFunctions<
     ValueType,
-    RandomNumberGenerator,
+    tinymind::UniformRandomWeights<ValueType>,
     1> TransferFunctions;  // 1 output neuron
 
 // 2 inputs, 5 hidden neurons, 1 output
@@ -296,49 +326,112 @@ typedef tinymind::KolmogorovArnoldNetwork<
     1      // spline degree
 > KanNetwork;
 
-KanNetwork kan;
-ValueType inputs[2], target[1], output[1];
+int main()
+{
+    const ValueType zero(0, 0), one(1, 0);
+    const ValueType inputs[4][2] = {{zero, zero}, {zero, one}, {one, zero}, {one, one}};
+    const ValueType targets[4][1] = {{zero}, {one}, {one}, {zero}};
 
-// Training loop (same API as MultilayerPerceptron)
-for (int epoch = 0; epoch < 10000; ++epoch) {
-    inputs[0] = ValueType(1, 0); inputs[1] = ValueType(0, 0); target[0] = ValueType(1, 0);
-    kan.feedForward(inputs);
-    kan.trainNetwork(target);
+    KanNetwork kan;
+
+    // A KAN has several weights per connection that all act on the same output,
+    // so the default learning rate of 0.15 makes it diverge. This is 0.01.
+    kan.setLearningRate(ValueType(0, 655));
+
+    // Training (same API as NeuralNetwork)
+    for (int i = 0; i < 20000; ++i)
+    {
+        const int pattern = std::rand() % 4;
+        kan.feedForward(inputs[pattern]);
+        kan.trainNetwork(targets[pattern]);
+    }
+
+    // Inference: an output above one half is a 1 (32768 is 0.5 in Q16.16)
+    int wrong = 0;
+    for (int i = 0; i < 4; ++i)
+    {
+        ValueType output[1];
+        kan.feedForward(inputs[i]);
+        kan.getLearnedValues(output);
+        const bool learned = output[0].getValue() > 32768;
+        wrong += (learned != (targets[i][0] == one));
+        std::cout << "pattern " << i << ": " << output[0].getValue() / 65536.0 << std::endl;
+    }
+
+    return wrong;
 }
-
-// Inference
-kan.feedForward(inputs);
-kan.getLearnedValues(output);
 ```
 
 ### LSTM Network (Sequence Prediction)
 
 ```cpp
+#include <cmath>
+#include <iostream>
+
 #include "neuralnet.hpp"
+#include "floatingPointTransferFunctions.hpp"
+#include "random.hpp"
+
+// Float and double networks: build with -DTINYMIND_ENABLE_FLOAT=1 -DTINYMIND_ENABLE_STD=1
+typedef tinymind::FloatingPointTransferFunctions<
+    double,
+    tinymind::UniformRandomWeights,
+    tinymind::TanhActivationPolicy,
+    tinymind::TanhActivationPolicy> FloatTransferFunctions;
 
 // Floating-point LSTM with 16 hidden neurons
 typedef tinymind::LstmNeuralNetwork<double, 1,
     tinymind::HiddenLayers<16>, 1,
     FloatTransferFunctions> LstmNetwork;
 
-LstmNetwork nn;
-double input[1], target[1], output[1];
-
-// Sequential training: feed one timestep at a time
-for (int epoch = 0; epoch < 100000; ++epoch) {
-    nn.resetState();  // clean state each epoch
-    for (int t = 0; t < sequenceLength - 1; ++t) {
-        input[0] = sequence[t];
-        target[0] = sequence[t + 1];
-        nn.feedForward(input);
-        nn.trainNetwork(target);
+int main()
+{
+    // Predict the next sample of a sine wave from the current one
+    const int sequenceLength = 50;
+    double sequence[sequenceLength];
+    for (int t = 0; t < sequenceLength; ++t)
+    {
+        sequence[t] = 0.8 * std::sin(0.25 * t);
     }
+
+    LstmNetwork nn;
+    double output[1];
+    double meanSquaredError = 0.0;
+
+    // Sequential training: feed one timestep at a time
+    for (int epoch = 0; epoch < 2000; ++epoch)
+    {
+        nn.resetState();  // clean state each epoch
+        meanSquaredError = 0.0;
+        for (int t = 0; t < sequenceLength - 1; ++t)
+        {
+            nn.feedForward(&sequence[t]);
+            nn.getLearnedValues(output);
+            const double error = sequence[t + 1] - output[0];
+            meanSquaredError += error * error / (sequenceLength - 1);
+            nn.trainNetwork(&sequence[t + 1]);
+        }
+    }
+
+    std::cout << "mean squared error: " << meanSquaredError << std::endl;
+
+    return (meanSquaredError < 0.01) ? 0 : 1;
 }
 ```
 
 ### Multi-Layer LSTM
 
 ```cpp
+#include "neuralnet.hpp"
+#include "floatingPointTransferFunctions.hpp"
+#include "random.hpp"
+
+typedef tinymind::FloatingPointTransferFunctions<
+    double,
+    tinymind::UniformRandomWeights,
+    tinymind::TanhActivationPolicy,
+    tinymind::TanhActivationPolicy> FloatTransferFunctions;
+
 // Two LSTM hidden layers: 16 neurons -> 8 neurons -> output
 typedef tinymind::LstmNeuralNetwork<double, 2,
     tinymind::HiddenLayers<16, 8>, 1,
@@ -348,6 +441,9 @@ typedef tinymind::LstmNeuralNetwork<double, 2,
 typedef tinymind::LstmNeuralNetwork<double, 2,
     tinymind::HiddenLayers<32, 16, 8>, 1,
     FloatTransferFunctions> DeeperLstmNetwork;
+
+DeepLstmNetwork deep;
+DeeperLstmNetwork deeper;
 ```
 
 Stacks work the same way for `GruNeuralNetwork` and `RecurrentNeuralNetwork` (Elman). Every hidden layer is recurrent, with its own recurrent weights and gates, and every weight trains: one training step matches central finite differences for every weight of an LSTM<4,3>, GRU<4,3>, Elman<4,3> and LSTM<3,4,2> (`test_suite_recurrent_extras` in `unit_test/nn`). `resetState()` clears h (and the LSTM cell state) of every layer, and `setWeights` and the weight files cover every layer.
@@ -356,6 +452,14 @@ Stacks work the same way for `GruNeuralNetwork` and `RecurrentNeuralNetwork` (El
 
 ```cpp
 #include "neuralnet.hpp"
+#include "floatingPointTransferFunctions.hpp"
+#include "random.hpp"
+
+typedef tinymind::FloatingPointTransferFunctions<
+    double,
+    tinymind::UniformRandomWeights,
+    tinymind::TanhActivationPolicy,
+    tinymind::TanhActivationPolicy> FloatTransferFunctions;
 
 // GRU with 8 hidden neurons -- ~25% smaller than equivalent LSTM
 typedef tinymind::GruNeuralNetwork<double, 2,
@@ -363,17 +467,17 @@ typedef tinymind::GruNeuralNetwork<double, 2,
     FloatTransferFunctions> GruNetwork;
 
 GruNetwork nn;
-double input[2], target[1], output[1];
+const int sequenceLength = 8;
+const double sequence[sequenceLength] = {0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8};
 
-// Sequential training (same API as LSTM)
-for (int epoch = 0; epoch < 10000; ++epoch) {
+// Sequential training (same API as LSTM): two samples in, the next one out
+for (int epoch = 0; epoch < 1000; ++epoch)
+{
     nn.resetState();
-    for (int t = 0; t < sequenceLength - 1; ++t) {
-        input[0] = sequence[t];
-        input[1] = sequence[t + 1];
-        target[0] = sequence[t + 2];
-        nn.feedForward(input);
-        nn.trainNetwork(target);
+    for (int t = 0; t < sequenceLength - 2; ++t)
+    {
+        nn.feedForward(&sequence[t]);
+        nn.trainNetwork(&sequence[t + 2]);
     }
 }
 ```
@@ -382,21 +486,28 @@ for (int epoch = 0; epoch < 10000; ++epoch) {
 
 ```cpp
 #include "cfc.hpp"
-using tinymind::cfc::CfCCell;
 
 // 1 input, 4 state neurons, backbone width 8. Caller owns the flat parameter
 // array (type double here) and the state buffer; step<S> is scalar-templated.
-typedef CfCCell<1, 4, 8> Cell;
-double params[Cell::NumParams];   // [W_bx][W_bh][b_b][W1 b1][W2 b2][WA bA][WB bB]
+typedef tinymind::cfc::CfCCell<1, 4, 8> Cell;
+double params[Cell::NumParams] = {};   // [W_bx][W_bh][b_b][W1 b1][W2 b2][WA bA][WB bB]
 // ... load trained params ...
 
+// Samples need not be evenly spaced: each comes with the time since the last
+const size_t sequenceLength = 3;
+const double sample[sequenceLength] = {0.5, -0.2, 0.1};
+const double elapsed[sequenceLength] = {1.0, 0.3, 2.5};
+
 double state[4] = {0, 0, 0, 0};
-for (size_t t = 0; t < sequenceLength; ++t) {
-    double in = sample[t];
+for (size_t t = 0; t < sequenceLength; ++t)
+{
     double next[4];
-    double ts = elapsed[t];            // per-step elapsed time feeds the time-gate
-    Cell::step<double>(params, &in, state, next, ts);
-    for (size_t i = 0; i < 4; ++i) state[i] = next[i];
+    const double ts = elapsed[t];      // per-step elapsed time feeds the time-gate
+    Cell::step<double>(params, &sample[t], state, next, ts);
+    for (size_t i = 0; i < 4; ++i)
+    {
+        state[i] = next[i];
+    }
     // `state` is the cell output; add a readout layer downstream
 }
 // Train through the existing autodiff: build the loss in RevVar and call
@@ -407,14 +518,17 @@ for (size_t t = 0; t < sequenceLength; ++t) {
 ### Training with Gradient Clipping and Weight Decay
 
 ```cpp
+#include "qformat.hpp"
+#include "neuralnet.hpp"
 #include "fixedPointTransferFunctions.hpp"
+#include "random.hpp"
 
 typedef tinymind::QValue<8, 8, true> ValueType;
 
 // Enable gradient clipping [-1, 1] and L2 weight decay (lambda ~ 1/256)
 typedef tinymind::FixedPointTransferFunctions<
     ValueType,
-    RandomNumberGenerator<ValueType>,
+    tinymind::UniformRandomWeights<ValueType>,
     tinymind::TanhActivationPolicy<ValueType>,
     tinymind::TanhActivationPolicy<ValueType>,
     1,                                                  // NumberOfOutputNeurons
@@ -428,26 +542,37 @@ typedef tinymind::FixedPointTransferFunctions<
 
 typedef tinymind::NeuralNetwork<ValueType, 2, tinymind::HiddenLayers<5>, 1,
     TransferFunctions> RegularizedNetwork;
+
+RegularizedNetwork nn;
 ```
 
 ### 1D Convolution (Sensor Feature Extraction)
 
 ```cpp
 #include "conv1d.hpp"
+#include "neuralnet.hpp"
+#include "floatingPointTransferFunctions.hpp"
+#include "random.hpp"
 
 // 100-point sensor input, kernel=5, stride=2, 8 filters
 typedef tinymind::Conv1D<double, 100, 5, 2, 8> ConvType;
 // Output: 8 filters * 48 positions = 384 features
 
 ConvType conv;
-conv.initializeWeights<RandomNumberGenerator>();
+conv.initializeWeights<tinymind::UniformRandomWeights<double>>();
 
-double sensorData[100];
+double sensorData[100] = {};            // your samples
 double features[ConvType::OutputSize];  // 384
 
 conv.forward(sensorData, features);
 
-// Feed features into a classifier
+// Feed features into a classifier with 4 outputs
+typedef tinymind::FloatingPointTransferFunctions<
+    double,
+    tinymind::UniformRandomWeights,
+    tinymind::TanhActivationPolicy,
+    tinymind::TanhActivationPolicy,
+    4> TransferFunctions;
 typedef tinymind::NeuralNetwork<double, 384, tinymind::HiddenLayers<32>, 4,
     TransferFunctions> Classifier;
 Classifier nn;
@@ -474,7 +599,7 @@ ConvType conv;
 PoolType pool;
 DropoutType dropout;
 
-double sensorData[100];
+double sensorData[100] = {};            // your samples
 double convOut[ConvType::OutputSize];   // 384
 double poolOut[PoolType::OutputSize];   // 192
 double dropOut[PoolType::OutputSize];   // 192
@@ -507,7 +632,7 @@ using Dense = tinymind::PointwiseConv2D<float, 1, 1, 16, 10>;       // -> 10
 
 Conv1 conv1; Pool1 pool1; Dw dw; Pw pw; Gap gap; Dense dense;
 
-float input[20 * 20];
+float input[20 * 20] = {};
 float b1[Conv1::OutputSize], b2[Pool1::OutputSize], b3[Dw::OutputSize];
 float b4[Pw::OutputSize],    b5[Gap::OutputSize],   logits[Dense::OutputSize];
 
@@ -525,6 +650,7 @@ See [`examples/kws_cortex_m/`](examples/kws_cortex_m/) for the full runnable ver
 
 ```cpp
 #include "selfattention1d.hpp"
+#include "random.hpp"
 
 // 32 time steps, 16-dim embedding, 8-dim projections
 typedef tinymind::SelfAttention1D<double, 32, 16, 8> AttnType;
@@ -533,17 +659,22 @@ AttnType attn;
 
 // Set projection weights (W_q, W_k, W_v)
 for (size_t proj = 0; proj < 3; ++proj)
+{
     for (size_t r = 0; r < 16; ++r)
+    {
         for (size_t c = 0; c < 8; ++c)
-            attn.setProjectionWeight(proj, r, c, randomWeight());
+        {
+            attn.setProjectionWeight(proj, r, c, tinymind::UniformRandomWeights<double>::generateRandomWeight());
+        }
+    }
+}
 
-double sequence[32 * 16];  // input: 32 time steps x 16 features
-double attended[32 * 8];   // output: 32 time steps x 8 features
+double sequence[32 * 16] = {};  // input: 32 time steps x 16 features
+double attended[32 * 8];        // output: 32 time steps x 8 features
 
 attn.forward(sequence, attended);
 
-// Feed into a classifier
-classifier.feedForward(attended);
+// `attended` is the input of whatever follows, such as a classifier
 ```
 
 ### Conv1D + Self-Attention Pipeline
@@ -561,19 +692,27 @@ typedef tinymind::SelfAttention1D<double, 62, 4, 4> AttnType;
 ConvType conv;
 AttnType attn;
 
-double sensorData[128];
+double sensorData[128] = {};           // your samples
 double convOut[ConvType::OutputSize];   // 248
 double attnInput[62 * 4];              // reshaped
 double attnOut[AttnType::OutputSize];  // 248
 
 conv.forward(sensorData, convOut);
-// Reshape filter-major to time-step-major...
+// Reshape filter-major to time-step-major
+for (size_t t = 0; t < 62; ++t)
+{
+    for (size_t f = 0; f < 4; ++f)
+    {
+        attnInput[t * 4 + f] = convOut[f * 62 + t];
+    }
+}
 attn.forward(attnInput, attnOut);
 ```
 
 ### Self-Attention with Fixed-Point (Q16.16)
 
 ```cpp
+#include "qformat.hpp"
 #include "selfattention1d.hpp"
 
 typedef tinymind::QValue<16, 16, true, tinymind::RoundUpPolicy> ValueType;
@@ -585,9 +724,13 @@ AttnType attn;
 for (size_t proj = 0; proj < 3; ++proj)
 {
     for (size_t r = 0; r < 8; ++r)
+    {
         for (size_t c = 0; c < 4; ++c)
+        {
             attn.setProjectionWeight(proj, r, c,
-                (r == c) ? ValueType(1, 0) : ValueType(0));
+                (r == c) ? ValueType(1, 0) : ValueType(0, 0));
+        }
+    }
 }
 
 ValueType input[16 * 8];
@@ -603,18 +746,19 @@ attn.forward(input, output);
 
 // 128-point FFT for sensor signal analysis
 const size_t N = 128;
+const double pi = 3.14159265358979323846;
 tinymind::FFT1D<double, N> fft;
 
 // Compute twiddle factors
 double cosTable[N / 2], sinTable[N / 2];
 for (size_t k = 0; k < N / 2; ++k)
 {
-    cosTable[k] = std::cos(-2.0 * M_PI * k / N);
-    sinTable[k] = std::sin(-2.0 * M_PI * k / N);
+    cosTable[k] = std::cos(-2.0 * pi * k / N);
+    sinTable[k] = std::sin(-2.0 * pi * k / N);
 }
 fft.setTwiddleFactors(cosTable, sinTable);
 
-double real[N] = { /* sensor samples */ };
+double real[N] = {}; // your samples
 double imag[N] = {}; // zero for real-valued input
 
 fft.forward(real, imag);
@@ -623,8 +767,7 @@ fft.forward(real, imag);
 double magSq[N];
 tinymind::FFT1D<double, N>::magnitudeSquared(real, imag, magSq);
 
-// Feed N/2 frequency bins into a classifier
-classifier.feedForward(magSq);
+// The first N/2 + 1 bins are the features of a real signal
 ```
 
 ### ANFIS (Neuro-Fuzzy Control)
@@ -646,12 +789,13 @@ const double premise[AnfisType::NumberOfPremiseParameters] = {
 uint8_t ruleTable[GridType::RuleTableSize];
 GridType::generate(ruleTable);   // or ship a pruned table from the host
 
-// Consequent parameters: [rule][output]{p0, p1, q} -- learned offline
-const double consequent[AnfisType::NumberOfConsequentParameters] = { /* 9 * 3 */ };
+// Consequent parameters: [rule][output]{p0, p1, q} -- learned offline,
+// 9 * 3 values, all zero here
+const double consequent[AnfisType::NumberOfConsequentParameters] = {};
 
 AnfisType anfis(premise, ruleTable, consequent);
 
-double input[2] = {error, errorRate};
+const double input[2] = {0.4, -0.1};   // error, error rate
 double output[1];
 anfis.forward(input, output);
 
@@ -675,11 +819,11 @@ layer.setLatentWeight(0, 1, -0.3);  // will binarize to -1
 
 layer.binarizeWeights();  // pack sign(latent_weight) into bits
 
-double input[64], output[16];
+double input[64] = {}, output[16];
 layer.forward(input, output);  // XNOR + popcount, no multiplication
 
 // Training with straight-through estimator (STE)
-double outputDeltas[16], inputDeltas[64];
+double outputDeltas[16] = {}, inputDeltas[64];  // deltas from the loss
 layer.backward(outputDeltas, input, inputDeltas);
 layer.updateWeights(-0.01);  // updates latent weights, then re-binarizes
 ```
@@ -699,11 +843,11 @@ layer.setLatentWeight(0, 1, 0.01);  // small magnitude -> 0 (pruned)
 
 layer.ternarizeWeights();  // threshold-based: |w| < thresh*mean -> 0
 
-double input[64], output[16];
+double input[64] = {}, output[16];
 layer.forward(input, output);  // conditional add/subtract/skip, no multiply
 
 // Training with STE
-double outputDeltas[16], inputDeltas[64];
+double outputDeltas[16] = {}, inputDeltas[64];  // deltas from the loss
 layer.backward(outputDeltas, input, inputDeltas);
 layer.updateWeights(-0.01);
 ```
@@ -712,10 +856,15 @@ layer.updateWeights(-0.01);
 
 ```cpp
 #include "rmsprop.hpp"
+#include "qformat.hpp"
+#include "neuralnet.hpp"
+#include "fixedPointTransferFunctions.hpp"
+#include "floatingPointTransferFunctions.hpp"
+#include "random.hpp"
 
 // Floating-point RMSprop
-typedef FloatingPointTransferFunctions<
-    double, RandomNumberGenerator,
+typedef tinymind::FloatingPointTransferFunctions<
+    double, tinymind::UniformRandomWeights,
     tinymind::TanhActivationPolicy,
     tinymind::TanhActivationPolicy> BaseTF;
 
@@ -724,13 +873,14 @@ struct RmsPropTF : public BaseTF
     typedef tinymind::RmsPropOptimizerFloat<double> OptimizerPolicyType;
 };
 
-typedef tinymind::MultilayerPerceptron<double, 2, 1, 5, 1, RmsPropTF> Network;
+typedef tinymind::NeuralNetwork<double, 2, tinymind::HiddenLayers<5>, 1, RmsPropTF> Network;
+Network nn;
 
 // Fixed-point RMSprop (defaults: decay 0.9 and Adam's epsilon, computed for
 // the Q format; in Q16.16 that is decay = 58982/65536, epsilon = 2560/65536)
 typedef tinymind::QValue<16, 16, true> QType;
 typedef tinymind::FixedPointTransferFunctions<
-    QType, RandomNumberGenerator<QType>,
+    QType, tinymind::UniformRandomWeights<QType>,
     tinymind::TanhActivationPolicy<QType>,
     tinymind::TanhActivationPolicy<QType>,
     1,                                                  // NumberOfOutputNeurons
@@ -742,55 +892,157 @@ typedef tinymind::FixedPointTransferFunctions<
     tinymind::FixedLearningRatePolicy<QType>,
     tinymind::RmsPropOptimizer<QType>                   // RMSprop optimizer
 > FixedPointTF;
+
+typedef tinymind::NeuralNetwork<QType, 2, tinymind::HiddenLayers<5>, 1, FixedPointTF> FixedPointNetwork;
+FixedPointNetwork fixedPointNn;
 ```
 
 ### Q-Learning (Maze)
 
 ```cpp
+#include <cstdint>
+#include <cstdlib>
+#include <iostream>
+
+#include "qformat.hpp"
 #include "qlearn.hpp"
+
+// A corridor of four rooms, 0 to 3. Going right from room 2 earns a reward of 1.
+typedef tinymind::QValue<16, 16, true> ValueType;
+const uint8_t left = 0, right = 1, goal = 3;
+
+// How the learner explores: a random action this percentage of the time
+template<typename ActionType>
+struct ExplorationPolicy
+{
+    size_t getRandomActionDecisionPoint() const { return percent; }
+    void setRandomActionDecisionPoint(const size_t newPercent) { percent = newPercent; }
+    ActionType randInt(const ActionType low, const ActionType high)
+    {
+        return static_cast<ActionType>(low + (std::rand() % (high - low + 1)));
+    }
+
+    size_t percent;
+};
 
 typedef tinymind::QLearningEnvironment<
     uint8_t,    // state type
     uint8_t,    // action type
-    double,     // value type
-    6,          // number of states
-    6,          // number of actions
-    RandomPolicy,
-    LearningPolicy> MazeEnvironment;
+    ValueType,
+    4,          // number of states
+    2,          // number of actions
+    ExplorationPolicy> EnvironmentBase;
 
-MazeEnvironment env;
-// Run episodes, update Q-values...
+// Your problem: which actions a state allows, and what an action does
+struct Corridor : public EnvironmentBase
+{
+    Corridor(const ValueType& learningRate, const ValueType& discountFactor, const size_t percentRandom) :
+        EnvironmentBase(learningRate, discountFactor, percentRandom)
+    {
+    }
+
+    size_t getValidActionsForState(const uint8_t state, uint8_t* actions) const
+    {
+        if (state == goal)
+        {
+            return 0;   // the episode is over
+        }
+        actions[0] = left;
+        actions[1] = right;
+        return 2;
+    }
+
+    void takeAction(experience_t& experience)
+    {
+        const uint8_t state = experience.state;
+        room = (experience.action == right) ? static_cast<uint8_t>(state + 1)
+                                            : static_cast<uint8_t>(state ? state - 1 : 0);
+    }
+
+    uint8_t room;
+};
+
+int main()
+{
+    // Learning rate 0.5, discount factor 0.5 (32768 is 0.5 in Q16.16), all actions random
+    const ValueType half(0, 32768), zero(0, 0), one(1, 0);
+    tinymind::QLearner<Corridor> learner(half, half, 100);
+
+    for (int episode = 0; episode < 200; ++episode)
+    {
+        uint8_t state = 0;
+        learner.startNewEpisode();
+        while (state != goal)
+        {
+            Corridor::experience_t experience;
+            experience.state = state;
+            experience.action = learner.takeAction(state);
+            experience.newState = learner.getEnvironment().room;
+            experience.reward = (experience.newState == goal) ? one : zero;
+            learner.updateFromExperience(experience);
+            state = experience.newState;
+        }
+    }
+
+    // The reward is worth half as much with every room it is further away
+    int wrong = 0;
+    for (uint8_t state = 0; state < goal; ++state)
+    {
+        const ValueType goLeft = learner.getQValue(state, left);
+        const ValueType goRight = learner.getQValue(state, right);
+        wrong += !(goRight > goLeft);
+        std::cout << "room " << int(state) << ": left " << goLeft.getValue() / 65536.0
+                  << ", right " << goRight.getValue() / 65536.0 << std::endl;
+    }
+
+    return wrong;
+}
 ```
 
 ### PINN Residual via Forward-Mode Autodiff
 
 ```cpp
+#include <cmath>
+#include <iostream>
+
 #include "dual.hpp"
 #include "dualActivations.hpp"
 
-using tinymind::Dual;
-typedef Dual<double> D1;        // first order:  value + d/dx
-typedef Dual<D1>     D2;        // second order: nest once more
+typedef tinymind::Dual<double> D1;    // first order:  value + d/dx
+typedef tinymind::Dual<D1>     D2;    // second order: nest once more
 
 // A field u(x, t) -- here a trained PINN's forward pass would go.
-template<typename S> S u(const S& x, const S& t) {
-    return tinymind::tanh(S(1.5) * x + S(0.3) * t);  // toy single neuron
+// wx and wt are its weights: this toy one is a single neuron.
+template<typename S> S u(const S& x, const S& t, const S& wx, const S& wt)
+{
+    return tinymind::DualScalarActivation<S>::tanhValue(wx * x + wt * t);
 }
 
-const double x0 = 0.7, t0 = 0.2, nu = 0.3;
+int main()
+{
+    const double x0 = 0.7, t0 = 0.2, nu = 0.3;
+    const double wx = 1.5, wt = 0.3;
 
-// du/dt: seed t, hold x constant.
-double u_t = u(D1(x0), D1(t0, 1.0)).deriv;
+    // du/dt: seed t, hold x constant.
+    const double u_t = u(D1(x0), D1(t0, 1.0), D1(wx), D1(wt)).deriv;
 
-// d^2u/dx^2: nested dual seeded on x at both levels.
-D2 x(D1(x0, 1.0), D1(1.0, 0.0));
-D2 t(D1(t0), D1(0.0));
-double u_xx = u(x, t).deriv.deriv;
+    // d^2u/dx^2: nested dual seeded on x at both levels.
+    const D2 x(D1(x0, 1.0), D1(1.0));
+    const D2 t = D2(D1(t0));
+    const double u_xx = u(x, t, D2(D1(wx)), D2(D1(wt))).deriv.deriv;
 
-double residual = u_t - nu * u_xx;   // heat-equation PDE residual
+    const double residual = u_t - nu * u_xx;   // heat-equation PDE residual
 
-// Inference (no autodiff): just evaluate u in double or fixed point.
-double u_value = u<double>(x0, t0);
+    // Inference (no autodiff): just evaluate u in double or fixed point.
+    const double value = u(x0, t0, wx, wt);
+
+    std::cout << "u " << value << ", residual " << residual << std::endl;
+
+    // tanh' = 1 - tanh^2 and tanh'' = -2 tanh (1 - tanh^2), by hand
+    const double slope = 1.0 - value * value;
+    const double expected = wt * slope + nu * wx * wx * 2.0 * value * slope;
+    return (std::fabs(residual - expected) < 1e-12) ? 0 : 1;
+}
 ```
 
 ## Network Types
@@ -990,6 +1242,7 @@ unrecognized compiler.
 | `TINYMIND_DISABLE_WARNING_GCC_ONLY(w)` | Applied only by GCC; no-op on Clang and MSVC |
 | `TINYMIND_DISABLE_WARNING_CLANG_ONLY(w)` | Applied only by Clang; no-op on GCC and MSVC |
 
+<!-- not compiled: needs Boost -->
 ```cpp
 #include "compiler.h"
 
@@ -1065,7 +1318,8 @@ Every push and pull request runs the [Static & Dynamic Analysis](.github/workflo
 | C++14 language floor | Every header at `-std=c++14 -pedantic-errors`; suites and examples built and run at C++14 | **Blocking** | `make check-cxx14` |
 | Optimized g++ builds | Every suite, the embedded gate corners and every example built with g++ `-Werror` at `-O2` and `-O3`, where GCC's flow-sensitive warnings (`-Wmaybe-uninitialized`, `-Wstringop-overflow`) run | **Blocking** | `make check-gcc-opt` |
 | Importer and host-tool tests | The code generator's, importers' and feature mirrors' tests that need only numpy and g++, including generated models at the size limits of their sums; the comparisons with ONNX Runtime, TFLite Micro and PyTorch are run by hand | **Blocking** | `make check-host-tools` |
-| Header self-containment | Each `cpp/**/*.hpp` compiled on its own behind the platform header, and the lookup-table headers again with every table gate on | **Blocking** | `make header-selfcheck` |
+| Header self-containment | Each `cpp/**/*.hpp` compiled on its own behind the platform header, the lookup-table headers again with every table gate on, and every class template of the fixed-point and training headers instantiated with only its own header included | **Blocking** | `make header-selfcheck` |
+| README code | Every C++ block of this file and of the documentation's front page compiles with `-Werror`, runs, and, where it trains something, has learned it | **Blocking** | `make check-readme` |
 | Heap-free guarantee | `nm` asserts the freestanding and quantized objects reference no `malloc` / `operator new`; the `STD=0` corners and the packaging self-test include no C++ standard header beyond `<cstddef>`, `<cstdint>` and `<new>` | **Blocking** | `make -C unit_test/embedded heapfree freestanding_headers` |
 | Cortex-M cross-compile | Cortex-M0+/M4/M33, soft and hard float ABIs, with `arm-none-eabi-g++` and `clang++ --target=arm-none-eabi` | **Blocking** | `make -C unit_test/embedded arm_crosscompile arm_crosscompile_clang` |
 | Second toolchain | Clang build + run of the embedded matrix and the Boost suites | **Blocking** | `make check-clang` |
@@ -1170,7 +1424,8 @@ tinymind/
     qmha.hpp                    # QMultiHeadLinearAttention1D
     qbridge.hpp                 # Mixed-precision bridges (qformat <-> affine <-> fp16/bf16/float)
     activationFunctions.hpp     # Activation function policies (9 functions)
-    fixedPointTransferFunctions.hpp
+    fixedPointTransferFunctions.hpp # Transfer functions of a fixed-point network
+    floatingPointTransferFunctions.hpp # The same for float and double networks, with their activation policies
     adam.hpp                    # Adam optimizer policy
     rmsprop.hpp                 # RMSprop optimizer policy
     dropout.hpp                 # Inverted dropout regularization layer
@@ -1270,7 +1525,7 @@ tinymind/
     qformat/                    # Fixed-point type tests (static_assert)
     qlearn/                     # Q-learning tests
     quantization/               # int8 path: Requantizer, calibration, Q* layer correctness, SIMD bit-exactness
-    lookuptable/                # Activation lookup-table generator regressions
+    lookuptable/                # Activation lookup-table generator regressions, random weights, float transfer functions
     embedded/                   # Eight-corner (FLOAT, STD, QUANT, FP16, INT16_ACCUM, SIMD_*) regression matrix + simd_prereq_regressions;
                                 #   qemu_m/: bare-metal SMLAD (Cortex-M4) and Helium (Cortex-M55) tests run under QEMU
     integration/                # Golden-byte regression suite (twelve exemplars, shared across compilers)

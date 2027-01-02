@@ -24,6 +24,7 @@
 #include <cstdint>
 
 #include <cstddef>
+#include <new>
 
 #include "constants.hpp"
 #include "limits.hpp"

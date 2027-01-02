@@ -56,6 +56,7 @@ namespace tinymind {
     template<unsigned FixedBits, unsigned FracBits, bool IsSigned>
     struct ExpTableValueSize
     {
+        static_assert((FixedBits + FracBits) == 0u, "No exp table for this Q format. Define TINYMIND_USE_EXP_<fixed bits>_<fractional bits>=1 (TINYMIND_USE_EXP_8_8=1 for QValue<8, 8, true>) for the whole build and compile cpp/lookupTables.cpp. Only signed formats have tables.");
     };
 
     #if TINYMIND_USE_EXP_1_7
