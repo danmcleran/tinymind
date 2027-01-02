@@ -73,7 +73,7 @@ close; it reached only R² 0.90 / 0.88, worse than the straight-line fit.
 
 ## tinymind capability shown
 
-`NeuralNet<>` feed-forward MLP (`MultilayerPerceptron`) trained and run entirely
+`NeuralNetwork<>` feed-forward MLP (`MultilayerPerceptron`) trained and run entirely
 in `QValue` Q16.16 fixed-point with a **linear output activation** — the
 regression analogue of the sigmoid/argmax classifier in `examples/iris`. Note
 the `FixedPointTransferFunctions` 5th template argument (`NumberOfOutputNeurons`)

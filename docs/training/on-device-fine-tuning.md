@@ -70,9 +70,9 @@ The [gas sensor drift example]({{ site.baseurl }}/examples/gas_sensor_drift) ada
 |---|---|---|
 | No adaptation | 0.770 &plusmn; 0.054 | 0.770 &plusmn; 0.054 |
 | `PrototypeHead` | 0.987 &plusmn; 0.007 | 0.998 &plusmn; 0.002 |
-| `DenseHead` | 0.937 &plusmn; 0.017 | 0.988 &plusmn; 0.005 |
+| `DenseHead` | 0.937 &plusmn; 0.016 | 0.987 &plusmn; 0.005 |
 | Backbone biases only | 0.881 &plusmn; 0.022 | 0.966 &plusmn; 0.015 |
-| Biases + `DenseHead` | 0.943 &plusmn; 0.014 | 0.988 &plusmn; 0.005 |
+| Biases + `DenseHead` | 0.942 &plusmn; 0.015 | 0.988 &plusmn; 0.005 |
 | Re-normalized inputs (whole batch, unlabelled) | 0.929 &plusmn; 0.043 | 0.929 &plusmn; 0.043 |
 
 How to choose:

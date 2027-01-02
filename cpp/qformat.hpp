@@ -669,9 +669,11 @@ namespace tinymind {
         {
         }
 
-        constexpr QValue(const QValue& other) : mValue(other.mValue)
-        {
-        }
+        // Copies are the compiler's own, so that a QValue is trivially
+        // copyable: functions pass and return it in a register, and memcpy of
+        // an array of them is valid.
+        constexpr QValue(const QValue&) = default;
+        QValue& operator=(const QValue&) = default;
 
         constexpr QValue(const FullWidthFieldType& value) : mValue(normalize(static_cast<FullWidthValueType>(value)))
         {
@@ -763,13 +765,6 @@ namespace tinymind {
             return fromRaw(word);
         }
 #endif // TINYMIND_ENABLE_FLOAT
-
-        QValue& operator=(const QValue& other)
-        {
-            mValue = other.mValue;
-
-            return *this;
-        }
 
         QValue& operator=(const FullWidthValueType& value)
         {

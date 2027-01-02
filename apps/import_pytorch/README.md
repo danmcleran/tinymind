@@ -199,7 +199,7 @@ applies it before, so a PyTorch GRU does not map onto the cell.
 
 The importer also handles models that mix an int8 affine tier with the
 tinymind Q-format (`QValue`) pipeline -- useful when an existing
-`NeuralNet<Q8.8>` hand-tuned for the MCU sits between two int8 layers
+`NeuralNetwork<Q8.8>` hand-tuned for the MCU sits between two int8 layers
 exported from PyTorch, or when a specific hidden layer wants Q-format's
 compile-time fixed/fractional bit split.
 

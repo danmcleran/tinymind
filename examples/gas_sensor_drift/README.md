@@ -72,7 +72,7 @@ late batches are well below batch 1.
 
 ## tinymind capability shown
 
-`NeuralNet<>` feed-forward MLP (`MultilayerPerceptron`) trained and run entirely
+`NeuralNetwork<>` feed-forward MLP (`MultilayerPerceptron`) trained and run entirely
 in `QValue` Q16.16 fixed-point on a 128-input classification task — the same
 "train + deploy on an MCU" path as `examples/iris`, scaled up.
 
@@ -107,13 +107,13 @@ Batch 10 accuracy (seed 7, mean of 10 draws of the shots):
 | `renorm` | 0.886 | 0.918 | 0.918 | 0.932 | 0.934 |
 | `renorm_all` | 0.936 | 0.936 | 0.935 | 0.936 | 0.936 |
 | `prototype` | 0.985 | 0.993 | 0.999 | 1.000 | 1.000 |
-| `head` | 0.962 | 0.978 | 0.988 | 0.996 | 0.997 |
+| `head` | 0.962 | 0.976 | 0.988 | 0.996 | 0.997 |
 | `bias` | 0.873 | 0.921 | 0.974 | 0.986 | 0.989 |
-| `bias_head` | 0.961 | 0.978 | 0.986 | 0.996 | 0.997 |
+| `bias_head` | 0.961 | 0.980 | 0.986 | 0.996 | 0.997 |
 
 Over data seeds 1 to 10 the order is the same: unadapted 0.770 ± 0.054,
-`prototype` 0.987 ± 0.007 from one shot per class, `head` 0.937 ± 0.017 from
-one shot and 0.988 ± 0.005 from five, `bias` 0.881 ± 0.022 from one shot,
+`prototype` 0.987 ± 0.007 from one shot per class, `head` 0.937 ± 0.016 from
+one shot and 0.987 ± 0.005 from five, `bias` 0.881 ± 0.022 from one shot,
 `renorm_all` 0.929 ± 0.043. What the numbers say:
 
 - **Every labelled method recovers the drift**, and re-normalizing alone does

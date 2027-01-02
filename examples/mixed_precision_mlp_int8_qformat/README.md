@@ -35,7 +35,7 @@ A common embedded-inference deployment story:
 * the outermost layers go through standard post-training int8 quantization
   (TFLite / ONNX QDQ); but
 * an existing tinymind Q-format implementation already runs on the target
-  (e.g. a `NeuralNet<Q8.8>` hand-tuned for the MCU); or
+  (e.g. a `NeuralNetwork<Q8.8>` hand-tuned for the MCU); or
 * a particular hidden layer wants Q-format's compile-time fixed/fractional
   bit split (no per-tensor `scale` field, no runtime requantizers) for
   tighter cycle budgets.

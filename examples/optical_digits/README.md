@@ -45,7 +45,7 @@ accuracy** (1729/1797) on the held-out test split.
 
 ## tinymind capability shown
 
-`NeuralNet<>` feed-forward MLP (`MultilayerPerceptron`) trained and run entirely
+`NeuralNetwork<>` feed-forward MLP (`MultilayerPerceptron`) trained and run entirely
 in `QValue` Q16.16 fixed-point on a real 64-feature image classification task —
 the same "train + deploy on an MCU" path as `examples/iris`, scaled up to a
 larger input and a 10-class output. See `examples/iris` for the 4-input version

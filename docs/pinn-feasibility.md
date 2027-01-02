@@ -154,7 +154,7 @@ evaluating `u(x, t)`. Two supported precision paths, both verified in
 - **(a) double → double.** Train in `double`, infer in `double`. Zero
   quantization error — inference reproduces the trained field bit-faithfully
   (the exemplar's double inference matches the analytic field to 0.0). Still
-  header-only, no OS, no GPU. tinymind's `NeuralNet<double>` already trains
+  header-only, no OS, no GPU. tinymind's `NeuralNetwork<double>` already trains
   *and* infers in double (see the floating-point NN unit tests), so this path
   needs nothing new. **The simplest and most accurate option.**
 - **(b) double → Q-format.** Same field in Q16.16 fixed point agrees with the
@@ -231,7 +231,7 @@ Done:
     derivatives via the LUTs) matches the `double` residual to ~6e-3 — so
     `Dual<QValue>` is accurate on a real residual, not just mechanically correct.
 
-14. ✅ Stock `NeuralNet<>` input-differentiability via `tinymind::pinn::forwardAs`
+14. ✅ Stock `NeuralNetwork<>` input-differentiability via `tinymind::pinn::forwardAs`
     (`cpp/pinn.hpp`): an ADDITIVE free function that re-evaluates a trained
     single-hidden-layer feed-forward network in any scalar type by reading its
     weights through the public getters — no change to the network's own forward /

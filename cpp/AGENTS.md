@@ -95,18 +95,17 @@ These layers sit outside the neural network template and can be chained into pip
 
 ### Design Pattern
 
-Neural networks are configured through a properties struct that bundles all template policies:
+A network is a type: its value type, its topology and its policies (activation functions, weight initialization, optimizer, clipping, weight decay, learning-rate schedule) are template parameters, and the policies are bundled in a transfer-functions type:
 
 ```cpp
-// Example: define NN properties
-struct XorNNProperties {
-    typedef QValue<8, 8, false> ValueType;  // Q8.8 fixed-point
-    static constexpr size_t NumberOfInputs = 2;
-    static constexpr size_t NumberOfOutputs = 1;
-    // ... layer sizes, learning rate, etc.
-};
-// Then instantiate:
-typedef NeuralNet<XorNNProperties> XorNN;
+typedef tinymind::QValue<16, 16, true> ValueType;
+typedef tinymind::FixedPointTransferFunctions<
+    ValueType,
+    tinymind::UniformRandomWeights<ValueType>,
+    tinymind::TanhActivationPolicy<ValueType>,       // hidden layers
+    tinymind::SigmoidActivationPolicy<ValueType>,    // output layer
+    1> TransferFunctions;                            // number of outputs
+typedef tinymind::NeuralNetwork<ValueType, 2, tinymind::HiddenLayers<3>, 1, TransferFunctions> XorNetwork;
 ```
 
 Networks are instantiated entirely through template parameters: no virtual functions, no runtime polymorphism.

@@ -35,6 +35,6 @@ nails the held-out split.
 
 ## tinymind capability shown
 
-`NeuralNet<>` feed-forward MLP (`MultilayerPerceptron`) trained and run entirely
+`NeuralNetwork<>` feed-forward MLP (`MultilayerPerceptron`) trained and run entirely
 in `QValue` Q16.16 fixed-point — the smallest end-to-end "train + deploy on an
 MCU" path in the library. See `examples/xor` for the same pattern on a toy task.

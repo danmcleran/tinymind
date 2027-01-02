@@ -12,7 +12,7 @@ A six-way gas classifier that demonstrates **sensor drift** — the slow accurac
 ## How it works
 
 - Q16.16 fixed-point MLP, 128&nbsp;&rarr;&nbsp;32&nbsp;&rarr;&nbsp;6, ReLU hidden layer and 6 sigmoid outputs (one-hot; the predicted class is the argmax of the output logits, from `getPredictedClass()`).
-- The same `NeuralNet<>` fixed-point train-and-deploy path as [Iris](iris.html), scaled up to a 128-input classification task, used to make sensor drift visible as a **drift curve**: train once on batch 1, then evaluate every later batch.
+- The same `NeuralNetwork<>` fixed-point train-and-deploy path as [Iris](iris.html), scaled up to a 128-input classification task, used to make sensor drift visible as a **drift curve**: train once on batch 1, then evaluate every later batch.
 - The 128 inputs are z-score normalized using **batch-1 statistics**, which are then applied unchanged to every batch — normalization deliberately does not compensate for drift, which is the point. Each later batch applies a per-sensor-feature multiplicative gain and additive offset growing with the batch index, a documented stand-in for sensor aging.
 
 ## Build and run
@@ -50,7 +50,7 @@ Batch 10 accuracy at seed 7, mean of 10 draws:
 | Backbone biases only | 0.873 | 0.974 | 0.989 |
 | Biases + `DenseHead` | 0.961 | 0.986 | 0.997 |
 
-Over data seeds 1 to 10 the order holds: unadapted 0.770&nbsp;&plusmn;&nbsp;0.054, `PrototypeHead` 0.987&nbsp;&plusmn;&nbsp;0.007 from one labelled sample per class, `DenseHead` 0.937&nbsp;&plusmn;&nbsp;0.017 from one and 0.988&nbsp;&plusmn;&nbsp;0.005 from five. Re-normalizing cannot undo this drift, because by batch 10 it has flipped the sign of some features' gain. The embedding still separates the gases after drift; they have only moved, so a new class mean or a retrained head follows them, and training the backbone's biases as well adds almost nothing. After adapting to batch 10 the `DenseHead` still classifies batch 1 perfectly, while the `PrototypeHead` has partly forgotten it and re-normalizing has broken it; for drift that does not matter, since the sensors never return to batch 1.
+Over data seeds 1 to 10 the order holds: unadapted 0.770&nbsp;&plusmn;&nbsp;0.054, `PrototypeHead` 0.987&nbsp;&plusmn;&nbsp;0.007 from one labelled sample per class, `DenseHead` 0.937&nbsp;&plusmn;&nbsp;0.016 from one and 0.987&nbsp;&plusmn;&nbsp;0.005 from five. Re-normalizing cannot undo this drift, because by batch 10 it has flipped the sign of some features' gain. The embedding still separates the gases after drift; they have only moved, so a new class mean or a retrained head follows them, and training the backbone's biases as well adds almost nothing. After adapting to batch 10 the `DenseHead` still classifies batch 1 perfectly, while the `PrototypeHead` has partly forgotten it and re-normalizing has broken it; for drift that does not matter, since the sensors never return to batch 1.
 
 The data is synthetic and cleanly separable, so treat this as a demonstration on one drift model rather than a general ranking: published on-device-learning work on real data finds that updating more than the last layer gives higher accuracy.
 

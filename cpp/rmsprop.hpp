@@ -124,7 +124,7 @@ namespace tinymind {
             previousLayer.setSecondMomentForNeuronAndConnection(neuron, conn, v);
 
             const ValueType currentWeight = previousLayer.getWeightForNeuronAndConnection(neuron, conn);
-            previousLayer.setWeightForNeuronAndConnection(neuron, conn, currentWeight + update);
+            previousLayer.setWeightForNeuronAndConnection(neuron, conn, detail::LimitedAddition<ValueType>::of(currentWeight, update));
         }
 
         template<typename LayerType, typename PreviousLayerType>
@@ -135,7 +135,7 @@ namespace tinymind {
             previousLayer.setBiasNeuronSecondMomentForConnection(conn, v);
 
             const ValueType currentWeight = previousLayer.getBiasNeuronWeightForConnection(conn);
-            previousLayer.setBiasNeuronWeightForConnection(conn, currentWeight + update);
+            previousLayer.setBiasNeuronWeightForConnection(conn, detail::LimitedAddition<ValueType>::of(currentWeight, update));
         }
 
     private:
@@ -195,7 +195,7 @@ namespace tinymind {
             previousLayer.setSecondMomentForNeuronAndConnection(neuron, conn, v);
 
             const ValueType currentWeight = previousLayer.getWeightForNeuronAndConnection(neuron, conn);
-            previousLayer.setWeightForNeuronAndConnection(neuron, conn, currentWeight + update);
+            previousLayer.setWeightForNeuronAndConnection(neuron, conn, detail::LimitedAddition<ValueType>::of(currentWeight, update));
         }
 
         template<typename LayerType, typename PreviousLayerType>
@@ -206,7 +206,7 @@ namespace tinymind {
             previousLayer.setBiasNeuronSecondMomentForConnection(conn, v);
 
             const ValueType currentWeight = previousLayer.getBiasNeuronWeightForConnection(conn);
-            previousLayer.setBiasNeuronWeightForConnection(conn, currentWeight + update);
+            previousLayer.setBiasNeuronWeightForConnection(conn, detail::LimitedAddition<ValueType>::of(currentWeight, update));
         }
 
     private:
