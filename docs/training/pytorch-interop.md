@@ -45,10 +45,26 @@ FileManager::storeNetworkWeights(network, "weights.bin");
 
 // Load weights from text file
 std::ifstream inFile("weights.txt");
-const bool complete = FileManager::template loadNetworkWeights<SourceType, DestType>(network, inFile);
+if (!FileManager::template loadNetworkWeights<SourceType, DestType>(network, inFile))
+{
+    // Not this network's weights: do not run it.
+}
 ```
 
-`loadNetworkWeights` returns `false` when the file has fewer lines than the network has weights; the weights that are missing are set to 0. A value outside `DestType`'s range is loaded as the nearest value it holds, whether the file has real numbers or raw fixed-point integers.
+`SourceType` says what the file holds: raw integers for a `QValue` type, real numbers for `double` or `float`. `loadNetworkWeights` returns `false` unless the file holds exactly one such number for each weight. It reports too few or too many lines, text, and real numbers such as `0.5` in a file that is read as raw integers. A weight that could not be read is set to 0. A number outside `DestType`'s range is loaded as the nearest value it holds.
+
+## Weights Without a File System
+
+`setNetworkWeights` takes the same values, in the same order, from an array. It needs no file system and no floating point, so a microcontroller can load a network from a constant in its program memory:
+
+```cpp
+// 2 -> 3 -> 1 network in Q16.16: raw values, one for each line of weights.txt
+static const int32_t weights[FileManager::NumberOfWeights] = { 102345, -87654, /* ... */ };
+
+FileManager::setNetworkWeights(network, weights);
+```
+
+An array of any other length does not compile. The elements can be raw integers for a fixed-point network, as here, `float` or `double` values, or values of the network's own type. The network keeps its own copy of the weights in RAM.
 
 # Weight File Formats
 
@@ -149,7 +165,10 @@ NeuralNetworkType testNeuralNet;
 
 // Load PyTorch-exported weights
 std::ifstream weightsFile("../input/xor_weights_q16_16.txt");
-FileManager::template loadNetworkWeights<ValueType, ValueType>(testNeuralNet, weightsFile);
+if (!FileManager::template loadNetworkWeights<ValueType, ValueType>(testNeuralNet, weightsFile))
+{
+    return 1; // not this network's weights
+}
 
 // Run inference
 ValueType values[2], learnedValues[1];

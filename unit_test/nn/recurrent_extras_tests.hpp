@@ -136,7 +136,15 @@ namespace recurrent_extras
         static const size_t L = NN::NeuralNetworkNumberOfHiddenLayers;
         std::vector<Param> params;
 
-        const size_t first = G * NN::getHiddenLayerSize(0);
+        // Read in a loop: a call with a constant argument is evaluated at
+        // compile time, and a network with one hidden layer makes no other.
+        std::vector<size_t> sizes;
+        for (size_t l = 0; l < L; ++l)
+        {
+            sizes.push_back(NN::getHiddenLayerSize(l));
+        }
+
+        const size_t first = G * sizes[0];
         for (size_t i = 0; i < NN::NumberOfInputLayerNeurons; ++i)
         {
             for (size_t c = 0; c < first; ++c)
@@ -154,8 +162,8 @@ namespace recurrent_extras
         }
         for (size_t l = 0; l + 1 < L; ++l)
         {
-            const size_t size = NN::getHiddenLayerSize(l);
-            const size_t next = G * NN::getHiddenLayerSize(l + 1);
+            const size_t size = sizes[l];
+            const size_t next = G * sizes[l + 1];
             for (size_t n = 0; n < size; ++n)
             {
                 for (size_t c = 0; c < next; ++c)
@@ -442,7 +450,7 @@ namespace recurrent_extras
         }
         {
             std::ifstream in(path);
-            FileManager::template loadNetworkWeights<V, V>(b, in);
+            BOOST_TEST((FileManager::template loadNetworkWeights<V, V>(b, in)));
         }
         std::vector<Param> pa = enumerateParams(a);
         std::vector<Param> pb = enumerateParams(b);

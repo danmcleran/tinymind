@@ -4316,7 +4316,7 @@ namespace tinymind {
     template<size_t S>
     struct HiddenLayerSizeAccessor<HiddenLayers<S> >
     {
-        static size_t getSize(size_t)
+        static constexpr size_t getSize(size_t)
         {
             return S;
         }
@@ -4325,7 +4325,7 @@ namespace tinymind {
     template<size_t S, size_t... Rest>
     struct HiddenLayerSizeAccessor<HiddenLayers<S, Rest...> >
     {
-        static size_t getSize(size_t index)
+        static constexpr size_t getSize(size_t index)
         {
             if(index == 0)
             {
@@ -4542,7 +4542,7 @@ namespace tinymind {
         }
 
         // Number of neurons in hidden layer index (0 = first).
-        static size_t getHiddenLayerSize(const size_t hiddenLayer)
+        static constexpr size_t getHiddenLayerSize(const size_t hiddenLayer)
         {
             return HiddenLayerSizeAccessor<HiddenLayersDescriptor>::getSize(hiddenLayer);
         }

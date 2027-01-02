@@ -697,7 +697,7 @@ static void testFixedPointNeuralNetwork(  NeuralNetworkType& neuralNetwork,
     ifstream weightsInputFile(initialWeightsInputPath);
     if (weightsInputFile.is_open())
     {
-        NetworkPropertiesFileManagerType::template loadNetworkWeights<ValueType, ValueType>(neuralNetwork, weightsInputFile);
+        BOOST_TEST((NetworkPropertiesFileManagerType::template loadNetworkWeights<ValueType, ValueType>(neuralNetwork, weightsInputFile)));
     }
     else
     {
@@ -791,7 +791,7 @@ static void testFixedPointNeuralNetwork_No_Train( NeuralNetworkType& neuralNetwo
     std::deque<FullWidthValueType> errors;
     ValueType error;
 
-    NetworkPropertiesFileManagerType::template loadNetworkWeights<ValueType, ValueType>(neuralNetwork, weightsInputFile);
+    BOOST_TEST((NetworkPropertiesFileManagerType::template loadNetworkWeights<ValueType, ValueType>(neuralNetwork, weightsInputFile)));
     tinymind::NetworkPropertiesFileManager<NeuralNetworkType>::writeHeader(results);
 
     for (int i = 0; i < TRAINING_ITERATIONS; ++i)
@@ -870,7 +870,7 @@ static void testFixedPointNeuralNetwork_No_Train_Float_Weights( NeuralNetworkTyp
     std::deque<FullWidthValueType> errors;
     ValueType error;
 
-    NetworkPropertiesFileManagerType::template loadNetworkWeights<double, ValueType>(neuralNetwork, weightsInputFile);
+    BOOST_TEST((NetworkPropertiesFileManagerType::template loadNetworkWeights<double, ValueType>(neuralNetwork, weightsInputFile)));
     tinymind::NetworkPropertiesFileManager<NeuralNetworkType>::writeHeader(results);
 
     for (int i = 0; i < TRAINING_ITERATIONS; ++i)
@@ -4450,7 +4450,7 @@ BOOST_AUTO_TEST_CASE(test_case_lstm_weight_serialization)
 
     {
         std::ifstream inFile("output/lstm_weights.txt");
-        tinymind::RecurrentNetworkPropertiesFileManager<LstmType>::template loadNetworkWeights<ValueType, ValueType>(nn2, inFile);
+        BOOST_TEST((tinymind::RecurrentNetworkPropertiesFileManager<LstmType>::template loadNetworkWeights<ValueType, ValueType>(nn2, inFile)));
     }
 
     // Reset state so recurrent layer doesn't affect comparison
@@ -4506,7 +4506,7 @@ BOOST_AUTO_TEST_CASE(test_case_gru_weight_serialization)
 
     {
         std::ifstream inFile("output/gru_weights.txt");
-        tinymind::RecurrentNetworkPropertiesFileManager<GruType>::template loadNetworkWeights<ValueType, ValueType>(nn2, inFile);
+        BOOST_TEST((tinymind::RecurrentNetworkPropertiesFileManager<GruType>::template loadNetworkWeights<ValueType, ValueType>(nn2, inFile)));
     }
 
     // Both should produce same output
@@ -4633,6 +4633,12 @@ BOOST_AUTO_TEST_CASE(test_case_forward_as_dual_differentiable)
     srand(RANDOM_SEED);
     NN nn;
 
+    // The index is not a constant, so the call is made at run time.
+    for (size_t layer = 0; layer < NN::NeuralNetworkNumberOfHiddenLayers; ++layer)
+    {
+        BOOST_TEST(NN::getHiddenLayerSize(layer) == 4u);
+    }
+
     double inputs[2] = { 0.3, -0.7 };
 
     nn.feedForward(inputs);
@@ -4726,6 +4732,12 @@ BOOST_AUTO_TEST_CASE(test_case_forward_as_linear_output)
 
     srand(RANDOM_SEED);
     NN nn;
+
+    // The index is not a constant, so the call is made at run time.
+    for (size_t layer = 0; layer < NN::NeuralNetworkNumberOfHiddenLayers; ++layer)
+    {
+        BOOST_TEST(NN::getHiddenLayerSize(layer) == 4u);
+    }
 
     double inputs[2] = { 0.25, -0.6 };
     nn.feedForward(inputs);

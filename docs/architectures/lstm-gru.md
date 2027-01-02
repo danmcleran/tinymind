@@ -272,8 +272,10 @@ FileManager::storeNetworkWeights(lstmNet, outFile);
 
 // Load weights
 std::ifstream inFile("lstm_weights.txt");
-FileManager::template loadNetworkWeights<ValueType, ValueType>(lstmNet, inFile);
+const bool complete = FileManager::template loadNetworkWeights<ValueType, ValueType>(lstmNet, inFile);
 ```
+
+`complete` is `false` unless the file holds exactly one number for each weight. `FileManager::setNetworkWeights(lstmNet, array)` takes the same values from a constant array, for a target without a file system.
 
 The file holds every weight: input, input bias, then (for a stacked network) each inner layer's weights into the next layer, their bias and the inner layer's recurrent weights, then the last layer's recurrent weights, the output weights and the output bias. A single hidden layer keeps the original layout. Floating-point weights are written with 17 significant digits, so a `double` reads back exactly. `NetworkPropertiesFileManager` also saves recurrent networks: it writes the feed-forward weights first and appends every recurrent layer's weights.
 
