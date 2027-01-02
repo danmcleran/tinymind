@@ -34,11 +34,11 @@ Held-out signal, 40 steps, RMS error:
 
 | Model | One-step-ahead | Free-run |
 |---|---|---|
-| LSTM, all weights trained | **0.0076** | **0.011** |
+| LSTM, all weights trained | **0.0081** | **0.0082** |
 | LSTM, only the readout trained (input, gate and recurrent weights frozen at their initial values) | 0.044 | 0.139 |
 | Persistence (predict `sin[t+1] = sin[t]`) | 0.111 | — |
 
-Across five weight-initialization seeds the full model's one-step error was 0.0064 to 0.012 on four and 0.053 on the fifth (free-run 0.53 there), against 0.043 to 0.068 with only the readout trained.
+Across five weight-initialization seeds the full model's one-step error was 0.0061 to 0.012 on four and 0.12 on the fifth (free-run 0.59 there), against 0.043 to 0.068 with only the readout trained.
 
 ## Output
 

@@ -25,6 +25,7 @@
 #include <cstddef>
 
 #include "include/tinymind_rounding.hpp"
+#include "widearithmetic.hpp"
 
 namespace tinymind {
     /**
@@ -93,14 +94,14 @@ namespace tinymind {
                     for (size_t f = 0; f < NumFilters; ++f)
                     {
                         const size_t weightOffset = f * WeightsPerFilter;
-                        ValueType sum = mWeights[weightOffset + InChannels]; // bias
+                        detail::ExactSum<ValueType> sum(mWeights[weightOffset + InChannels]); // bias
 
                         for (size_t ci = 0; ci < InChannels; ++ci)
                         {
-                            sum += mWeights[weightOffset + ci] * input[inPixelOffset + ci];
+                            sum.add(mWeights[weightOffset + ci], input[inPixelOffset + ci]);
                         }
 
-                        output[outPixelOffset + f] = sum;
+                        output[outPixelOffset + f] = sum.value();
                     }
                 }
             }
@@ -108,31 +109,26 @@ namespace tinymind {
 
         void computeGradients(ValueType const* const outputDeltas, ValueType const* const input)
         {
-            for (size_t i = 0; i < TotalWeights; ++i)
+            for (size_t f = 0; f < NumFilters; ++f)
             {
-                mGradients[i] = ValueType(0);
-            }
+                const size_t weightOffset = f * WeightsPerFilter;
 
-            for (size_t h = 0; h < H; ++h)
-            {
-                for (size_t w = 0; w < W; ++w)
+                for (size_t ci = 0; ci < InChannels; ++ci)
                 {
-                    const size_t inPixelOffset  = (h * W + w) * InChannels;
-                    const size_t outPixelOffset = (h * W + w) * NumFilters;
-
-                    for (size_t f = 0; f < NumFilters; ++f)
+                    detail::ExactSum<ValueType> gradient;
+                    for (size_t pixel = 0; pixel < H * W; ++pixel)
                     {
-                        const size_t weightOffset = f * WeightsPerFilter;
-                        const ValueType delta = outputDeltas[outPixelOffset + f];
-
-                        for (size_t ci = 0; ci < InChannels; ++ci)
-                        {
-                            mGradients[weightOffset + ci] += delta * input[inPixelOffset + ci];
-                        }
-
-                        mGradients[weightOffset + InChannels] += delta;
+                        gradient.add(outputDeltas[pixel * NumFilters + f], input[pixel * InChannels + ci]);
                     }
+                    mGradients[weightOffset + ci] = gradient.value();
                 }
+
+                detail::ExactSum<ValueType> biasGradient;
+                for (size_t pixel = 0; pixel < H * W; ++pixel)
+                {
+                    biasGradient.add(outputDeltas[pixel * NumFilters + f]);
+                }
+                mGradients[weightOffset + InChannels] = biasGradient.value();
             }
         }
 
@@ -140,7 +136,7 @@ namespace tinymind {
         {
             for (size_t i = 0; i < TotalWeights; ++i)
             {
-                mWeights[i] += multiplyRoundNearest(learningRate, mGradients[i]);
+                mWeights[i] = detail::RoundedOnce<ValueType>::sumWithProduct(mWeights[i], learningRate, mGradients[i]);
             }
         }
 

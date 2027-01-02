@@ -11,6 +11,7 @@ Suites not named above: `kan/` (KAN layers, including the fixed-point step-round
 Rules that bite here:
 
 - `nn/rounded_once_tests.hpp` checks `detail::RoundedOnce` against exact arithmetic over ten formats, and that Adam, RMSprop and L2 decay neither drift nor favor a sign under the default policies.
+- `nn/exact_sum_tests.hpp` checks `detail::ExactSum` and its relatives against 128-bit integers over eleven formats, and every layer that sums products with inputs for which rounding each product, or adding in the format, gives another answer. A new Q-format layer adds a case.
 - `nn/sgd_step_rounding_tests.hpp` and `nn/momentum_rounding_tests.hpp` pin the rounding of every SGD update site. A new trainable layer adds a case to both; planting a floored or toward-zero gradient step must fail a test.
 - `nn/output_error_range_tests.hpp` covers output errors too large for the fixed-point format and percentages in formats that cannot hold 100. A new trainable output layer or loss adds a case.
 - `nn/wide_mean_tests.hpp` covers means whose sum or count leaves the fixed-point format (average pools, the ternary threshold, batch statistics, mean squared error), with inputs at both ends of the format. A new layer that averages adds a case.

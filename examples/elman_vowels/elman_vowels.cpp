@@ -619,8 +619,8 @@ static size_t transferWeights(FloatElmanNetwork& source, QNetworkType& destinati
             ValueIO<QT>::from(source.getInputLayerBiasNeuronWeightForConnection(hidden), &clipped));
     }
 
-    // Recurrent context -> hidden weights. Note: NeuralNetwork::setWeights()
-    // does not copy these, so the transfer is done explicitly.
+    // Recurrent context -> hidden weights. NeuralNetwork::setWeights() copies
+    // between networks of one type only, and here the value type changes.
     for (size_t context = 0; context < HIDDEN_NEURONS; ++context)
     {
         for (size_t hidden = 0; hidden < HIDDEN_NEURONS; ++hidden)

@@ -616,8 +616,8 @@ namespace tinymind {
         {
             for (size_t i = 0; i < Size; ++i)
             {
-                mGamma[i] += multiplyRoundNearest(learningRate, mGammaGradient[i]);
-                mBeta[i] += multiplyRoundNearest(learningRate, mBetaGradient[i]);
+                mGamma[i] = detail::RoundedOnce<ValueType>::sumWithProduct(mGamma[i], learningRate, mGammaGradient[i]);
+                mBeta[i] = detail::RoundedOnce<ValueType>::sumWithProduct(mBeta[i], learningRate, mBetaGradient[i]);
 
                 mGammaGradient[i] = zero();
                 mBetaGradient[i] = zero();

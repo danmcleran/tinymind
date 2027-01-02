@@ -23,9 +23,9 @@ The full embedded deployment story for a recurrent network: **train offline in f
 | float64 |        4936 B  |        92.97% |
 | Q16.16  |        2468 B  |        92.97% |
 | Q8.8    |     **1234 B** |    **92.97%** |
-| Q4.4    |         617 B  |        58.92% |
+| Q4.4    |      **617 B** |        92.70% |
 
-**Q8.8 matches double-precision accuracy exactly** with 4× smaller weights: it makes the same prediction as the float model on every one of the 370 test utterances, and the entire 617-weight network fits in 1.2 KB, no FPU required at inference. Q4.4 is below what this network needs: no weights clip, but the accumulated resolution loss through the recurrent loop collapses accuracy. The original paper's baseline on this dataset is 94.1% (Kudo, Toyama & Shimbo, 1999); this 617-weight Elman network comes within about a point of it.
+**Q8.8 matches double-precision accuracy exactly** with 4× smaller weights: it makes the same prediction as the float model on every one of the 370 test utterances, and the entire 617-weight network fits in 1.2 KB, no FPU required at inference. Q4.4, with one byte per weight and a resolution of 1/16, loses one utterance more (343 of 370 correct against 344). It scored 58.92% up to v29.6, when each product in a layer's sum was rounded down before it was added: with 29 terms per neuron that cost about one whole unit per sum. Sums are now formed exactly and rounded once. The original paper's baseline on this dataset is 94.1% (Kudo, Toyama & Shimbo, 1999); this 617-weight Elman network comes within about a point of it.
 
 Across random seeds the float model scores 90.5% to 93.2% (the shipped seed gives 92.97%). Earlier versions of this example reported a higher accuracy, above the paper baseline, but that figure was inflated: the context reset the example did by hand stopped having any effect once the Elman network began restoring the previous step's hidden state before each step, so each utterance started from the previous speaker's trailing context. The example now calls `resetState()` between utterances.
 
@@ -47,9 +47,9 @@ Test accuracy (370 utterances, 9 speakers):
   float64  accuracy 92.97%  weights 4936 bytes
   Q16.16   accuracy 92.97%  weights 2468 bytes  clipped 0/617
   Q8.8     accuracy 92.97%  weights 1234 bytes  clipped 0/617
-  Q4.4     accuracy 58.92%  weights 617 bytes  clipped 0/617
+  Q4.4     accuracy 92.70%  weights 617 bytes  clipped 0/617
 ```
 
 ![Accuracy vs numeric format]({{ site.baseurl }}/assets/plots/elman_vowels.png)
 
-The float64 dashed reference line and the Q16.16/Q8.8 bars sit on top of each other; the Q4.4 bar collapses. The smallest deployable format for this network is Q8.8 — 16-bit weights, 16-bit activations, integer-only inference.
+All four bars reach the dashed float64 reference line to within one utterance. Q8.8 is the smallest format that reproduces every float prediction; Q4.4 holds the accuracy in half the memory.

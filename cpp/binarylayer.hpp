@@ -25,6 +25,7 @@
 #include "include/tinymind_traits.hpp"
 #include "constants.hpp"
 #include "include/tinymind_rounding.hpp"
+#include "widearithmetic.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -259,7 +260,7 @@ namespace tinymind {
                     {
                         const bool weightBit = detail::getBit(mPackedWeights, j * InputSize + i);
                         const ValueType signWeight = weightBit ? one() : negOne();
-                        inputDeltas[i] += delta * signWeight;
+                        inputDeltas[i] = detail::RoundedOnce<ValueType>::sumWithProduct(inputDeltas[i], delta, signWeight);
                     }
                 }
             }
@@ -274,7 +275,7 @@ namespace tinymind {
         {
             for (size_t i = 0; i < TotalBinaryWeights; ++i)
             {
-                mLatentWeights[i] += multiplyRoundNearest(learningRate, mLatentGradients[i]);
+                mLatentWeights[i] = detail::RoundedOnce<ValueType>::sumWithProduct(mLatentWeights[i], learningRate, mLatentGradients[i]);
                 if (mLatentWeights[i] < negOne())
                 {
                     mLatentWeights[i] = negOne();
@@ -286,7 +287,7 @@ namespace tinymind {
             }
             for (size_t j = 0; j < OutputSize; ++j)
             {
-                mBias[j] += multiplyRoundNearest(learningRate, mBiasGradients[j]);
+                mBias[j] = detail::RoundedOnce<ValueType>::sumWithProduct(mBias[j], learningRate, mBiasGradients[j]);
             }
 
             // Re-binarize: pack sign(latent_weight) into packed weights

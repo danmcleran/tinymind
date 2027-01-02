@@ -289,8 +289,8 @@ static void trainAndEvaluate(NetType& net, ToVal toVal, ToReal toReal,
     // net used to diverge: the fixed-point momentum product rounded a
     // one-LSB delta weight back to itself, so the weights drifted on every
     // step. Now that the momentum terms round toward zero it converges with
-    // momentum too, but less accurately at this learning rate (one-step RMS
-    // 0.017 against 0.0044), so the example keeps plain SGD.
+    // momentum too, but less accurately in the free run (RMS 0.022 against
+    // 0.0083), so the example keeps plain SGD.
     net.setLearningRate(toVal(0.2));
     net.setMomentumRate(toVal(0.0));
     net.setAccelerationRate(toVal(0.0));

@@ -31,10 +31,10 @@ make plot      # needs matplotlib; a venv/pyenv works if it is not already in yo
 
 ![LSTM sinusoid: float vs Q16.16]({{ site.baseurl }}/assets/plots/lstm_sinusoid_float.png)
 
-- **One-step-ahead (top):** RMS error 0.0058 (double) and 0.0044 (Q16.16). Neither reaches exactly 0 or 1 — the sigmoid output saturates before the rails, an activation artifact shared by both paths, not a precision effect.
-- **Free-run (bottom):** RMS error 0.0142 (double) and 0.0116 (Q16.16); both hold amplitude and phase through both periods.
+- **One-step-ahead (top):** RMS error 0.0058 (double) and 0.0051 (Q16.16). Neither reaches exactly 0 or 1 — the sigmoid output saturates before the rails, an activation artifact shared by both paths, not a precision effect.
+- **Free-run (bottom):** RMS error 0.0142 (double) and 0.0083 (Q16.16); both hold amplitude and phase through both periods.
 - Across seeds 1 to 8 the one-step RMS error stays between 0.003 and 0.018 for both precisions, so at this size the Q16.16 quantization cost is within the seed-to-seed spread.
 
-An earlier version skipped any training step whose error was within the zero tolerance. That stopped training once the hidden-to-output readout alone fit the stream to that tolerance, before the LSTM gates had learned the dynamics: one-step RMS 0.044 (double) and 0.057 (Q16.16), free-run 0.053 and 0.27. The example also uses no momentum. With momentum 0.5 and acceleration 0.0625 the Q16.16 network used to diverge when trained on every step, because the fixed-point momentum product rounded a one-LSB delta weight back to itself and every weight drifted by an LSB per step. The momentum terms now round toward zero and the network converges with momentum as well, but less accurately than plain SGD at this learning rate (Q16.16 one-step RMS 0.017 against 0.0044).
+An earlier version skipped any training step whose error was within the zero tolerance. That stopped training once the hidden-to-output readout alone fit the stream to that tolerance, before the LSTM gates had learned the dynamics: one-step RMS 0.044 (double) and 0.057 (Q16.16), free-run 0.053 and 0.27. The example also uses no momentum. With momentum 0.5 and acceleration 0.0625 the Q16.16 network used to diverge when trained on every step, because the fixed-point momentum product rounded a one-LSB delta weight back to itself and every weight drifted by an LSB per step. The momentum terms now round toward zero and the network converges with momentum as well, about as accurately one step ahead (Q16.16 RMS 0.0047 against 0.0051 with plain SGD) and less accurately in the free run (0.022 against 0.0083).
 
 [Source on GitHub](https://github.com/danmcleran/tinymind/tree/master/examples/lstm_sinusoid_float)

@@ -110,7 +110,11 @@ namespace tinymind {
             const ValueType splineValue = DeBoorEvaluator<ValueType, SplineDegree>::evaluateSpline(
                 this->mCoefficients, knots, numberOfBasisFunctions, x);
 
-            return this->mBaseWeight * siluValue + this->mSplineWeight * splineValue;
+            detail::ExactSum<ValueType> sum;
+            sum.add(this->mBaseWeight, siluValue);
+            sum.add(this->mSplineWeight, splineValue);
+
+            return sum.value();
         }
 
         // Stub methods for compatibility with training infrastructure
@@ -564,13 +568,13 @@ namespace tinymind {
          */
         ValueType getSplineOutputForOutgoingConnection(const size_t connection) const
         {
-            ValueType sum(0);
+            detail::ValueTotal<ValueType> sum;
             for (size_t neuron = 0; neuron < NumberOfNeurons; ++neuron)
             {
-                sum += this->getNeuron(neuron)->evaluateConnectionOutput(
-                    connection, this->mKnotVector.knots, NumberOfBasisFunctions);
+                sum.add(this->getNeuron(neuron)->evaluateConnectionOutput(
+                    connection, this->mKnotVector.knots, NumberOfBasisFunctions));
             }
-            return sum;
+            return sum.value();
         }
 
         void * operator new(size_t, void *p)
@@ -877,7 +881,7 @@ namespace tinymind {
         {
             for (size_t neuron = 0; neuron < LayerType::NumberOfNeuronsInLayer; ++neuron)
             {
-                ValueType sum(0);
+                detail::ExactSum<ValueType> sum;
                 const ValueType x = layer.getOutputValueForNeuron(neuron);
                 const ValueType siluDeriv = SiLUActivationPolicy<ValueType>::activationFunctionDerivative(x);
 
@@ -893,11 +897,13 @@ namespace tinymind {
                         LayerType::NumberOfBasisFunctions,
                         x);
 
-                    const ValueType edgeDeriv = pConn->getBaseWeight() * siluDeriv + pConn->getSplineWeight() * splineDeriv;
-                    sum += edgeDeriv * nextDelta;
+                    detail::ExactSum<ValueType> edgeDeriv;
+                    edgeDeriv.add(pConn->getBaseWeight(), siluDeriv);
+                    edgeDeriv.add(pConn->getSplineWeight(), splineDeriv);
+                    sum.add(edgeDeriv.value(), nextDelta);
                 }
 
-                layer.setNodeDeltaForNeuron(neuron, sum);
+                layer.setNodeDeltaForNeuron(neuron, sum.value());
             }
         }
     };
@@ -957,15 +963,15 @@ namespace tinymind {
                             LayerType::NumberOfBasisFunctions,
                             x);
 
-                        const ValueType coeffGradient = splineWeight * basisValue * nextDelta;
+                        const ValueType coeffGradient = detail::RoundedOnce<ValueType>::product(splineWeight, basisValue, nextDelta);
                         pConn->setCoefficientGradient(c, coeffGradient);
                     }
 
                     // Gradient for base weight: SiLU(x_i) * delta_j
-                    pConn->setBaseWeightGradient(siluValue * nextDelta);
+                    pConn->setBaseWeightGradient(detail::LimitedProduct<ValueType>::of(siluValue, nextDelta));
 
                     // Gradient for spline weight: spline(x_i) * delta_j
-                    pConn->setSplineWeightGradient(splineValue * nextDelta);
+                    pConn->setSplineWeightGradient(detail::LimitedProduct<ValueType>::of(splineValue, nextDelta));
                 }
             }
         }
@@ -1000,11 +1006,11 @@ namespace tinymind {
                         const ValueType currDelta = pConn->getCoefficientDeltaWeight(c);
                         const ValueType gradient = pConn->getCoefficientGradient(c);
 
-                        const ValueType newDelta = multiplyRoundNearest(learningRate, gradient) + multiplyRoundTowardZero(momentumRate, currDelta) + multiplyRoundTowardZero(accelerationRate, prevDelta);
+                        const ValueType newDelta = detail::MomentumStep<ValueType>::of(learningRate, gradient, momentumRate, currDelta, accelerationRate, prevDelta);
 
                         const ValueType currentCoeff = pConn->getCoefficient(c);
                         pConn->setCoefficientDeltaWeight(c, newDelta);
-                        pConn->setCoefficient(c, currentCoeff + newDelta);
+                        pConn->setCoefficient(c, detail::LimitedAddition<ValueType>::of(currentCoeff, newDelta));
                     }
 
                     // Update base weight
@@ -1013,11 +1019,11 @@ namespace tinymind {
                         const ValueType currDelta = pConn->getBaseWeightDeltaWeight();
                         const ValueType gradient = pConn->getBaseWeightGradient();
 
-                        const ValueType newDelta = multiplyRoundNearest(learningRate, gradient) + multiplyRoundTowardZero(momentumRate, currDelta) + multiplyRoundTowardZero(accelerationRate, prevDelta);
+                        const ValueType newDelta = detail::MomentumStep<ValueType>::of(learningRate, gradient, momentumRate, currDelta, accelerationRate, prevDelta);
 
                         const ValueType currentWeight = pConn->getBaseWeight();
                         pConn->setBaseWeightDeltaWeight(newDelta);
-                        pConn->setBaseWeight(currentWeight + newDelta);
+                        pConn->setBaseWeight(detail::LimitedAddition<ValueType>::of(currentWeight, newDelta));
                     }
 
                     // Update spline weight
@@ -1026,11 +1032,11 @@ namespace tinymind {
                         const ValueType currDelta = pConn->getSplineWeightDeltaWeight();
                         const ValueType gradient = pConn->getSplineWeightGradient();
 
-                        const ValueType newDelta = multiplyRoundNearest(learningRate, gradient) + multiplyRoundTowardZero(momentumRate, currDelta) + multiplyRoundTowardZero(accelerationRate, prevDelta);
+                        const ValueType newDelta = detail::MomentumStep<ValueType>::of(learningRate, gradient, momentumRate, currDelta, accelerationRate, prevDelta);
 
                         const ValueType currentWeight = pConn->getSplineWeight();
                         pConn->setSplineWeightDeltaWeight(newDelta);
-                        pConn->setSplineWeight(currentWeight + newDelta);
+                        pConn->setSplineWeight(detail::LimitedAddition<ValueType>::of(currentWeight, newDelta));
                     }
                 }
             }

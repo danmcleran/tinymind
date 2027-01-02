@@ -281,7 +281,7 @@ namespace tinymind {
         {
             for (size_t i = 0; i < NumberOfInputs; ++i)
             {
-                detail::LimitedDot<ValueType, NumberOfOutputs> sum(detail::HeadUnit<ValueType>::zero());
+                detail::ExactSum<ValueType> sum;
                 for (size_t o = 0; o < NumberOfOutputs; ++o)
                 {
                     sum.add(mWeights[o * NumberOfInputs + i], outputDeltas[o]);
@@ -366,13 +366,13 @@ namespace tinymind {
         }
 
     private:
-        typedef detail::LimitedDot<ValueType, NumberOfInputs> LogitSum;
+        typedef detail::ExactSum<ValueType> LogitSum;
 
         // The index of the largest logit, and the logits if a caller wants them.
         size_t evaluate(ValueType const* const input, ValueType* logits) const
         {
             size_t best = 0;
-            LogitSum largest(detail::HeadUnit<ValueType>::zero());
+            LogitSum largest;
             for (size_t o = 0; o < NumberOfOutputs; ++o)
             {
                 const LogitSum sum = sumForOutput(input, o);

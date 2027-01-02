@@ -135,7 +135,7 @@ The new training policies include:
 
 With the default SGD optimizer each weight moves by `learningRate x gradient + momentumRate x (last delta) + accelerationRate x (the delta before)`; `DefaultNetworkInitializer` sets 0.25, 0.5 and 0.0625 in every Q format. In fixed point these products are rounded by fixed rules (`include/tinymind_rounding.hpp`, QValue overloads in `qformat.hpp`), whatever the format's rounding policy; the standalone layers (`Conv1D`, `Conv2D`, `DepthwiseConv2D`, `PointwiseConv2D`, `SelfAttention1D`, `BatchNorm1D`, `BinaryDense`, `TernaryDense`) round their `learningRate x gradient` step the same way:
 
-- **Gradient step: to nearest, ties away from zero** (`multiplyRoundNearest`). The default `TruncatePolicy` floors, so a step smaller than one LSB was 0 when positive and a full -1 LSB when negative, and every weight with a small gradient drifted down by about half an LSB per step. In Q8.8 that swamps the gradient: the `xor` example built in Q8.8 trained on 25 of 100 seeds with it and on 100 of 100 without. In Q16.16 it is smaller but not harmless: `har_activity`'s learning rate had been tuned against it, and once the bias was gone it needed 0.1 instead of 0.05 (mean accuracy over 10 seeds 76% before, 90% after). Rounding toward zero also removes the drift but loses every step below one LSB; to nearest only steps below half an LSB are lost.
+- **Gradient step: to nearest, ties away from zero** (`multiplyRoundNearest`). The default `TruncatePolicy` floors, so a step smaller than one LSB was 0 when positive and a full -1 LSB when negative, and every weight with a small gradient drifted down by about half an LSB per step. In Q8.8 that swamps the gradient: the `xor` example built in Q8.8 trained on 25 of 100 seeds with it and on 100 of 100 without. In Q16.16 it is smaller but not harmless: `har_activity`'s learning rate had been tuned against it, and once the bias was gone it needed 0.1 instead of 0.05. Rounding toward zero also removes the drift but loses every step below one LSB; to nearest only steps below half an LSB are lost.
 - **Momentum terms: toward zero** (`multiplyRoundTowardZero`). A delta that no gradient refreshes must decay to exactly zero. Rounded with the format's own policy (or to nearest), 0.5 x (+1 LSB) rounds back up to +1 LSB under `RoundUpPolicy` (and 0.5 x (-1 LSB) back down under `TruncatePolicy`), which kept every such weight drifting by an LSB per step and made long recurrent training runs saturate.
 
 `AdamOptimizer`, `RmsPropOptimizer` and `L2WeightDecay` follow the same idea: each step is formed at full width and rounded to nearest once (`detail::RoundedOnce` in `widearithmetic.hpp`), and only Adam's first moment decays toward zero, for the reason given for momentum. So does the Q-learning update.
@@ -143,6 +143,23 @@ With the default SGD optimizer each weight moves by `learningRate x gradient + m
 Momentum is still a hyperparameter: an effective step of about `learningRate / (1 - momentumRate)` is too large for some tasks, and `har_activity`, `lstm_sinusoid` and `lstm_sinusoid_float` train with plain SGD.
 
 See the [Advanced Training Techniques]({{ site.baseurl }}/training/training-techniques) page for detailed documentation and examples.
+
+# How a Fixed-Point Sum Is Formed
+
+Every weighted sum, in the forward pass and in training, is formed exactly in a wider integer, rounded to the nearest value of the format once, and limited to the format (`detail::ExactSum` in `cpp/widearithmetic.hpp`). A sum that does not fit becomes the largest or smallest value instead of wrapping. The value type's own rounding and overflow policies apply to the code you write with `QValue`, not to these sums.
+
+Up to v29.6 each product was rounded with the value type's policy before it was added. The default policy rounds down, so every sum came out too small by about half a step per term, and a sum outside the format wrapped. Results therefore differ from earlier versions in their last bits, and a network trained in a narrow format can differ by more. A learning rate that was tuned against the old arithmetic may need tuning again: `har_activity` went from 0.1 to 0.15.
+
+The exact sum has a price on a microcontroller. Instruction counts for a 16-16-4 network, before and after, from an emulated Cortex-M with GCC 13.2:
+
+| Target | Format | One prediction, `-O2` | One prediction, `-Os` |
+|---|---|---|---|
+| Cortex-M4 | Q8.8 | 3,348 → 2,772 | 14,529 → 3,192 |
+| Cortex-M4 | Q16.16 | 3,266 → 4,662 | 17,022 → 7,928 |
+| Cortex-M0+ | Q8.8 | 4,156 → 5,252 | 15,536 → 8,181 |
+| Cortex-M0+ | Q16.16 | 6,484 → 12,308 | 18,828 → 15,054 |
+
+One training step takes 1.4 to 1.7 times as many instructions as before at `-O2`, and 0.5 to 0.8 times as many at `-Os`. With 8-bit weights and activations, the int8 layers (`cpp/q*.hpp`) are faster and smaller than any Q format.
 
 # Activation Functions
 

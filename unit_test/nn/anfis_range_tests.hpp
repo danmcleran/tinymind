@@ -178,7 +178,7 @@ BOOST_AUTO_TEST_CASE(test_case_anfis_rule_sums_beyond_the_format)
     anfis.forward(input, output);
     BOOST_TEST(toReal(output[0]) == 105.0);
     BOOST_TEST(anfis.getTotalFiringStrength().getValue() == ValueType::QFormatMaxValue());
-    BOOST_TEST(anfis.getNormalizedFiringStrength(0).getValue() == 0); // 1/300
+    BOOST_TEST(anfis.getNormalizedFiringStrength(0).getValue() == 1); // 1/300 is 0.85 LSB
 
     // A first-order answer beyond the format stops at its end: 2 * 100.
     const uint8_t one[] = {0};
@@ -190,34 +190,33 @@ BOOST_AUTO_TEST_CASE(test_case_anfis_rule_sums_beyond_the_format)
     BOOST_TEST(output[0].getValue() == ValueType::QFormatMaxValue()); // -56.0
 }
 
-BOOST_AUTO_TEST_CASE(test_case_limited_dot_divided_by)
+BOOST_AUTO_TEST_CASE(test_case_exact_sum_divided_by)
 {
     using namespace anfis_range_tests;
     typedef tinymind::QValue<16, 16, true> WideType;
     typedef tinymind::QValue<8, 8, false> UnsignedType;
 
-    // Sums too large to be scaled up by 2^16 in 64 bits: a mean of -30000
+    // Sums too large for 64 bits: a mean of -30000
     // with weights of 32000.
-    typedef tinymind::detail::LimitedDot<WideType, 40> WideDot;
-    WideDot sum(fromReal<WideType>(0.0));
-    WideDot weights(fromReal<WideType>(0.0));
+    tinymind::detail::ExactSum<WideType> sum;
+    tinymind::detail::ValueTotal<WideType> weights;
+    BOOST_TEST(weights.isZero());
     for (int i = 0; i < 40; ++i)
     {
         sum.add(fromReal<WideType>(32000.0), fromReal<WideType>(-30000.0));
         weights.add(fromReal<WideType>(32000.0));
     }
     BOOST_TEST(fabs(toReal(sum.dividedBy(weights)) + 30000.0) < 0.01);
-    BOOST_TEST(!sum.isZero());
+    BOOST_TEST(!weights.isZero());
 
     // A quotient beyond the format is limited to it, also for a divisor that
     // the halving takes to 0.
-    WideDot small(fromRaw<WideType>(1));
+    tinymind::detail::ValueTotal<WideType> small;
+    small.add(fromRaw<WideType>(1));
     BOOST_TEST(sum.dividedBy(small).getValue() == WideType::QFormatMinValue());
 
-    typedef tinymind::detail::LimitedDot<UnsignedType, 4> UnsignedDot;
-    UnsignedDot unsignedSum(fromReal<UnsignedType>(0.0));
-    UnsignedDot unsignedWeights(fromReal<UnsignedType>(0.0));
-    BOOST_TEST(unsignedSum.isZero());
+    tinymind::detail::ExactSum<UnsignedType> unsignedSum;
+    tinymind::detail::ValueTotal<UnsignedType> unsignedWeights;
     for (int i = 0; i < 4; ++i)
     {
         unsignedSum.add(fromReal<UnsignedType>(200.0), fromReal<UnsignedType>(250.0));

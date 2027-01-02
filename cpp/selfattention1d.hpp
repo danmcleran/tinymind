@@ -25,6 +25,7 @@
 #include <cstddef>
 
 #include "include/tinymind_rounding.hpp"
+#include "widearithmetic.hpp"
 
 namespace tinymind {
     /**
@@ -208,11 +209,11 @@ namespace tinymind {
         {
             for (size_t i = 0; i < TotalWeights; ++i)
             {
-                mWeights[i] += multiplyRoundNearest(learningRate, mGradients[i]);
+                mWeights[i] = detail::RoundedOnce<ValueType>::sumWithProduct(mWeights[i], learningRate, mGradients[i]);
             }
             for (size_t i = 0; i < TotalBiases; ++i)
             {
-                mBiases[i] += multiplyRoundNearest(learningRate, mBiasGradients[i]);
+                mBiases[i] = detail::RoundedOnce<ValueType>::sumWithProduct(mBiases[i], learningRate, mBiasGradients[i]);
             }
         }
 
@@ -268,12 +269,12 @@ namespace tinymind {
             {
                 for (size_t n = 0; n < N; ++n)
                 {
-                    ValueType sum = bias[n];
+                    detail::ExactSum<ValueType> sum(bias[n]);
                     for (size_t k = 0; k < K; ++k)
                     {
-                        sum += A[m * K + k] * B[k * N + n];
+                        sum.add(A[m * K + k], B[k * N + n]);
                     }
-                    C[m * N + n] = sum;
+                    C[m * N + n] = sum.value();
                 }
             }
         }
@@ -288,12 +289,12 @@ namespace tinymind {
             {
                 for (size_t n = 0; n < N; ++n)
                 {
-                    ValueType sum = ValueType(0);
+                    detail::ExactSum<ValueType> sum;
                     for (size_t k = 0; k < K; ++k)
                     {
-                        sum += A[m * K + k] * B[k * N + n];
+                        sum.add(A[m * K + k], B[k * N + n]);
                     }
-                    C[m * N + n] = sum;
+                    C[m * N + n] = sum.value();
                 }
             }
         }
@@ -309,12 +310,12 @@ namespace tinymind {
             {
                 for (size_t n = 0; n < N; ++n)
                 {
-                    ValueType sum = ValueType(0);
+                    detail::ExactSum<ValueType> sum;
                     for (size_t k = 0; k < K; ++k)
                     {
-                        sum += A[k * M + m] * B[k * N + n];
+                        sum.add(A[k * M + m], B[k * N + n]);
                     }
-                    C[m * N + n] = sum;
+                    C[m * N + n] = sum.value();
                 }
             }
         }
@@ -330,12 +331,12 @@ namespace tinymind {
             {
                 for (size_t n = 0; n < N; ++n)
                 {
-                    ValueType sum = ValueType(0);
+                    detail::ExactSum<ValueType> sum;
                     for (size_t k = 0; k < K; ++k)
                     {
-                        sum += A[m * K + k] * B[n * K + k];
+                        sum.add(A[m * K + k], B[n * K + k]);
                     }
-                    C[m * N + n] = sum;
+                    C[m * N + n] = sum.value();
                 }
             }
         }
@@ -375,14 +376,12 @@ namespace tinymind {
         {
             for (size_t p = 0; p < ProjectionDim; ++p)
             {
-                biasGrad[p] = ValueType(0);
-            }
-            for (size_t t = 0; t < SequenceLength; ++t)
-            {
-                for (size_t p = 0; p < ProjectionDim; ++p)
+                detail::ExactSum<ValueType> sum;
+                for (size_t t = 0; t < SequenceLength; ++t)
                 {
-                    biasGrad[p] += deltas[t * ProjectionDim + p];
+                    sum.add(deltas[t * ProjectionDim + p]);
                 }
+                biasGrad[p] = sum.value();
             }
         }
 
