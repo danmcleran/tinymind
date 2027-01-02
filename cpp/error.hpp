@@ -102,20 +102,19 @@ namespace tinymind {
         /**
          * Cross-entropy loss. log comes from LogLookup, which is accurate over
          * the whole positive range of the format; an output of 0 or below
-         * takes minus the largest value of the format as its log.
+         * takes minus the largest value of the format as its log. A loss that
+         * does not fit comes out as the format's largest value.
          */
         static ValueType calculateError(ValueType const* const targetValues, ValueType const* const outputValues)
         {
-            ValueType error(0);
+            detail::ExactSum<ValueType> sum;
 
             for (uint32_t neuron = 0; neuron < NumberOfOutputNeurons; neuron++)
             {
-                error += (targetValues[neuron] * LogLookup<ValueType>::log(outputValues[neuron]));
+                sum.add(targetValues[neuron], LogLookup<ValueType>::log(outputValues[neuron]));
             }
 
-            error *= Constants<ValueType>::negativeOne();
-
-            return error;
+            return detail::LimitedDifference<ValueType>::of(Constants<ValueType>::zero(), sum.value());
         }
     };
 }

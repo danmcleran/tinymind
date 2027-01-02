@@ -225,6 +225,11 @@ BOOST_AUTO_TEST_CASE(linear_interpolation_fixed_point)
                                             Q(1, 0));   // y1 = 1
     // Expect 0.5 = raw 128.
     BOOST_CHECK_EQUAL(result.getValue(), Q(0, 128).getValue());
+
+    // y1 - y0 is 200, which Q8.8 cannot hold.
+    BOOST_CHECK_EQUAL(linearInterpolation<Q>(Q(0, 128), Q(0, 0), Q(1, 0), Q(-100, 0), Q(100, 0)).getValue(), 0);
+    // Past the second point, and past the format's largest value.
+    BOOST_CHECK_EQUAL(linearInterpolation<Q>(Q(3, 0), Q(0, 0), Q(1, 0), Q(0, 0), Q(100, 0)).getValue(), Q::QFormatMaxValue());
 }
 
 // ----- Branch coverage on LookupTable<Q>::getValue ---------------------------

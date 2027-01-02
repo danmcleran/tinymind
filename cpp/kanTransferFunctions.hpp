@@ -45,6 +45,15 @@ namespace tinymind {
     {
         static ValueType activationFunction(const ValueType& value)
         {
+            if (detail::SigmoidTableRange<ValueType>::isAbove(value))
+            {
+                return value;
+            }
+            if (detail::SigmoidTableRange<ValueType>::isBelow(value))
+            {
+                return Constants<ValueType>::zero();
+            }
+
             const ValueType sig = SigmoidActivationPolicy<ValueType>::activationFunction(value);
             return value * sig;
         }
@@ -55,6 +64,15 @@ namespace tinymind {
          */
         static ValueType activationFunctionDerivative(const ValueType& value)
         {
+            if (detail::SigmoidTableRange<ValueType>::isAbove(value))
+            {
+                return Constants<ValueType>::one();
+            }
+            if (detail::SigmoidTableRange<ValueType>::isBelow(value))
+            {
+                return Constants<ValueType>::zero();
+            }
+
             const ValueType sig = SigmoidActivationPolicy<ValueType>::activationFunction(value);
             const ValueType oneMinusSig = Constants<ValueType>::one() - sig;
             return sig * (Constants<ValueType>::one() + value * oneMinusSig);
@@ -137,7 +155,7 @@ namespace tinymind {
 
         static ValueType negate(const ValueType& value)
         {
-            return value * Constants<ValueType>::negativeOne();
+            return detail::LimitedDifference<ValueType>::of(Constants<ValueType>::zero(), value);
         }
 
         static ValueType noOpDeltaWeight()

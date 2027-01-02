@@ -78,7 +78,7 @@ namespace tinymind {
         {
             const ValueType delta = detail::LimitedDifference<ValueType>::of(targetValue, outputValue);
 
-            return (delta * OutputNeuronActivationPolicy::activationFunctionDerivative(outputValue));
+            return detail::LimitedProduct<ValueType>::of(delta, OutputNeuronActivationPolicy::activationFunctionDerivative(outputValue));
         }
 
         static ValueType generateRandomWeight()
@@ -138,9 +138,7 @@ namespace tinymind {
 
         static ValueType negate(const ValueType& value)
         {
-            const ValueType result = value * Constants<ValueType>::negativeOne();
-
-            return result;
+            return detail::LimitedDifference<ValueType>::of(Constants<ValueType>::zero(), value);
         }
 
         static ValueType noOpDeltaWeight()

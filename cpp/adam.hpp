@@ -214,6 +214,9 @@ namespace tinymind {
     {
         static const bool IsAdam = true;
 
+        static_assert(HoldsConstant<ValueType, Beta1Int, Beta1Frac>::result && HoldsConstant<ValueType, Beta2Int, Beta2Frac>::result &&
+                      HoldsConstant<ValueType, EpsilonInt, EpsilonFrac>::result, "Adam: this Q format cannot represent beta1, beta2 or epsilon, or one is negative.");
+
         AdamOptimizer() : mTimestep(0), mBeta1Power(one()), mBeta2Power(one())
         {
         }
@@ -293,8 +296,9 @@ namespace tinymind {
         }
 
         // Updates the moments in place and returns lr * mHat / (sqrt(vHat) + epsilon).
-        ValueType computeUpdate(ValueType& m, ValueType& v, const ValueType& gradient, const ValueType& learningRate) const
+        ValueType computeUpdate(ValueType& m, ValueType& v, const ValueType& rawGradient, const ValueType& learningRate) const
         {
+            const ValueType gradient = detail::SquareFits<ValueType>::limit(rawGradient);
             typedef detail::RoundedOnce<ValueType> Rounded;
 
             // The decayed first moment is rounded toward zero, so that it
@@ -319,11 +323,11 @@ namespace tinymind {
             // the first step (t = 0) they are 0 and the moments are used as is.
             if (beta1Correction > zero)
             {
-                mHat = m / beta1Correction;
+                mHat = detail::LimitedQuotient<ValueType>::of(m, beta1Correction);
             }
             if (beta2Correction > zero)
             {
-                vHat = v / beta2Correction;
+                vHat = detail::LimitedQuotient<ValueType>::of(v, beta2Correction);
             }
 
             const ValueType sqrtV = SquareRootApproximation<ValueType>::sqrt(vHat);

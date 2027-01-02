@@ -89,7 +89,7 @@ jobs:
         run: |
           for d in unit_test/nn unit_test/qformat unit_test/qlearn \
                    unit_test/quantization unit_test/kan unit_test/dual \
-                   unit_test/ltc unit_test/cfc unit_test/pinn \
+                   unit_test/ltc unit_test/cfc unit_test/pinn unit_test/overflow \
                    unit_test/lookuptable; do
             make -C "$d"
           done

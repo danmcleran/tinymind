@@ -85,6 +85,9 @@ namespace tinymind {
         // adaptive optimizer.
         static const bool IsAdam = true;
 
+        static_assert(HoldsConstant<ValueType, DecayInt, DecayFrac>::result && HoldsConstant<ValueType, EpsilonInt, EpsilonFrac>::result,
+                      "RMSprop: this Q format cannot represent the decay or epsilon, or one is negative.");
+
         RmsPropOptimizer() : mTimestep(0)
         {
         }
@@ -140,9 +143,10 @@ namespace tinymind {
 
     private:
         // Updates v in place and returns lr * gradient / (sqrt(v) + epsilon).
-        static ValueType computeUpdate(ValueType& v, const ValueType& gradient, const ValueType& learningRate)
+        static ValueType computeUpdate(ValueType& v, const ValueType& rawGradient, const ValueType& learningRate)
         {
             const ValueType one = Constants<ValueType>::one();
+            const ValueType gradient = detail::SquareFits<ValueType>::limit(rawGradient);
 
             typedef detail::RoundedOnce<ValueType> Rounded;
 

@@ -15,6 +15,7 @@ check :
 	cd unit_test/pinn && make clean && make && make run && cd -
 	cd unit_test/ltc && make clean && make && make run && cd -
 	cd unit_test/cfc && make clean && make && make run && cd -
+	cd unit_test/overflow && make clean && make && make run && cd -
 	cd examples/pinn_heat1d && make clean && make && make release && make run && make train && cd -
 	cd examples/ltc_sequence && make clean && make && make release && make run && cd -
 	cd examples/cfc_sequence && make clean && make && make release && make run && cd -
@@ -471,7 +472,7 @@ warnings-strict :
 CLANG_CXX    ?= clang++
 CLANG_SUITES  = unit_test/nn unit_test/qformat unit_test/qformat_oracle unit_test/qlearn \
                 unit_test/lookuptable unit_test/exhaustive unit_test/quantization unit_test/dual \
-                unit_test/kan unit_test/pinn unit_test/ltc unit_test/cfc
+                unit_test/kan unit_test/pinn unit_test/ltc unit_test/cfc unit_test/overflow
 
 check-clang :
 	@command -v $(CLANG_CXX) >/dev/null 2>&1 || \
@@ -1060,7 +1061,7 @@ MSAN_LIBCXX_CC      = $(CLANG_CXX) -stdlib=libc++ -nostdinc++ \
 MSAN_LIBCXX_SUITES  = unit_test/nn unit_test/qformat unit_test/qformat_oracle unit_test/qlearn \
                       unit_test/lookuptable unit_test/quantization \
                       unit_test/dual unit_test/kan unit_test/pinn \
-                      unit_test/ltc unit_test/cfc
+                      unit_test/ltc unit_test/cfc unit_test/overflow
 
 check-msan-libcxx :
 	@test -n "$(MSAN_LIBCXX_PREFIX)" || \

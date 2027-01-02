@@ -23,7 +23,7 @@ KAN uses more memory per connection than MLP (8 parameters per edge vs 1 weight 
 
 A trainable KAN (2->5->1) in Q8.8 fixed-point is 1,056 bytes -- well within reach for any ARM Cortex-M class device. For inference-only deployment (`IsTrainable=false`), this drops to 312 bytes.
 
-For fixed-point targets, always use `SplineDegree=1` (piecewise linear). Higher-degree polynomials involve multi-step intermediate computations that risk overflow in Q-format arithmetic.
+For fixed-point targets, prefer `SplineDegree=1` (piecewise linear). A higher degree takes more steps per edge, each of them rounded, which costs time and accuracy in a narrow format. No step wraps: a spline's value, its slope and the distance between knots each become the format's largest or smallest value if they do not fit. Any `GridSize` the format can represent works for training; up to v29.6 a grid of more than about 64 intervals overran a buffer.
 
 # Template Declaration
 
@@ -216,4 +216,4 @@ The file holds every layer: the input layer, the inner hidden layers in order an
 
 - **KAN** excels at learning smooth, low-dimensional functions with fewer neurons than an equivalent MLP. The learnable activation shape on each edge gives KAN more expressiveness per connection.
 - **MLP** is more memory-efficient per connection (1 weight vs 8+ parameters per edge) and benefits from decades of optimization. For problems where fixed activations like tanh or ReLU are sufficient, MLP is the better choice on embedded systems.
-- For fixed-point targets, always use `SplineDegree=1` (piecewise linear) to avoid overflow from higher-order polynomial terms.
+- For fixed-point targets, prefer `SplineDegree=1` (piecewise linear): it has the fewest rounded steps.

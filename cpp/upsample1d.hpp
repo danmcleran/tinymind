@@ -158,7 +158,7 @@ namespace tinymind {
         /**
          * Forward pass: linearly interpolate between neighbouring input nodes.
          *
-         * output[o] = input[i0] + (input[i1] - input[i0]) * (k / ScaleFactor)
+         * output[o] = (1 - k / ScaleFactor) * input[i0] + (k / ScaleFactor) * input[i1]
          * where i0 = o / ScaleFactor, k = o % ScaleFactor, and i1 is i0 + 1
          * clamped to the last input element.
          *
@@ -181,7 +181,7 @@ namespace tinymind {
                     const ValueType lo = input[inputOffset + i0];
                     const ValueType hi = input[inputOffset + i1];
 
-                    output[outputOffset + o] = lo + (hi - lo) * weight(k);
+                    output[outputOffset + o] = detail::Interpolation<ValueType>::of(lo, hi, weight(k));
                 }
             }
         }

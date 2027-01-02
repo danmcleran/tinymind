@@ -25,6 +25,8 @@
 #include <cstddef>
 
 #include "include/tinymind_traits.hpp"
+#include "constants.hpp"
+#include "widearithmetic.hpp"
 
 namespace tinymind {
     /**
@@ -65,6 +67,8 @@ namespace tinymind {
              int DecayIntegerPart = 0, unsigned long long DecayFractionalPart = QFractionLsbs<ValueType, 9, 10>::value>
     struct StepDecaySchedule
     {
+        static_assert(HoldsConstant<ValueType, DecayIntegerPart, DecayFractionalPart>::result, "Step decay: this Q format cannot represent the decay factor, or it is negative.");
+
         StepDecaySchedule() : mStepCount(0)
         {
         }
@@ -83,12 +87,24 @@ namespace tinymind {
             if (mStepCount >= StepInterval)
             {
                 mStepCount = 0;
-                return currentRate * decayFactor;
+                return decay(currentRate, decayFactor);
             }
             return currentRate;
         }
 
     private:
+        // Rounded toward zero, so that a small rate goes on falling: to
+        // nearest, 4 LSBs times 0.9 is 4 again. A factor above 1 raises the
+        // rate to the format's largest value at most.
+        static ValueType decay(const ValueType& rate, const ValueType& factor)
+        {
+            typedef typename ValueType::MultiplicationResultFullWidthValueType WideType;
+
+            return detail::LimitToFormat<ValueType>::of(static_cast<WideType>(
+                static_cast<WideType>(static_cast<WideType>(rate.getValue()) * static_cast<WideType>(factor.getValue())) /
+                static_cast<WideType>(static_cast<WideType>(1) << ValueType::NumberOfFractionalBits)));
+        }
+
         size_t mStepCount;
     };
 }
