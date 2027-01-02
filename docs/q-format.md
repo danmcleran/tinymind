@@ -255,7 +255,9 @@ typedef tinymind::QValue<8, 8, true> WrappingQ8_8Type;
 
 `MinMaxSaturatePolicy` is especially important for neural network training with fixed-point, where accumulated gradients or large learning rates can push values beyond the representable range.
 
-The policy applies to the operators of `QValue`. Where a layer adds up many values, or takes a difference that a narrow format often cannot hold, the library uses a wider integer ([`widearithmetic.hpp`](https://github.com/danmcleran/tinymind/blob/master/cpp/widearithmetic.hpp)) and limits only the result, whatever the policy: the mean squared error, the output error that training follows, batch normalization, `DenseHead`, `PrototypeHead` and ANFIS work this way. Inside a `NeuralNetwork`, the sums and the weight updates still follow the policy.
+The policies apply to the operators of `QValue`, and so to code that you write with them. The layers and networks of the library do not add up rounded products: they form a sum of products exactly, in a wider integer ([`widearithmetic.hpp`](https://github.com/danmcleran/tinymind/blob/master/cpp/widearithmetic.hpp)), round it to the nearest value once, and limit it to the format. This holds for weighted sums, convolutions, attention, recurrent cells, gradients and weight updates, whatever the format's policies are.
+
+It matters because `TruncatePolicy` rounds down. A product loses half a step of the format on average, and a sum of 128 products loses 64 steps, which is 0.25 in Q8.8 and 4 in Q4.4. Up to v29.6 the sums inside a network were formed that way, and the [speaker recognition example]({{ site.baseurl }}/examples/elman_vowels) scored 58.92% in Q4.4. It now scores 92.70%, against 92.97% in `double`.
 
 # 128-Bit Support
 

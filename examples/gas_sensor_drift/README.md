@@ -103,18 +103,18 @@ Batch 10 accuracy (seed 7, mean of 10 draws of the shots):
 
 | Method | k=1 | k=2 | k=5 | k=10 | k=20 |
 |---|---|---|---|---|---|
-| `none` | 0.794 | 0.793 | 0.794 | 0.794 | 0.791 |
-| `renorm` | 0.889 | 0.918 | 0.923 | 0.936 | 0.938 |
-| `renorm_all` | 0.937 | 0.937 | 0.936 | 0.936 | 0.937 |
-| `prototype` | 0.987 | 0.994 | 0.999 | 1.000 | 1.000 |
-| `head` | 0.953 | 0.984 | 0.995 | 0.997 | 0.997 |
-| `bias` | 0.848 | 0.896 | 0.967 | 0.986 | 0.990 |
-| `bias_head` | 0.961 | 0.982 | 0.995 | 0.997 | 0.998 |
+| `none` | 0.814 | 0.814 | 0.815 | 0.814 | 0.813 |
+| `renorm` | 0.886 | 0.918 | 0.918 | 0.932 | 0.934 |
+| `renorm_all` | 0.936 | 0.936 | 0.935 | 0.936 | 0.936 |
+| `prototype` | 0.985 | 0.993 | 0.999 | 1.000 | 1.000 |
+| `head` | 0.962 | 0.978 | 0.988 | 0.996 | 0.997 |
+| `bias` | 0.873 | 0.921 | 0.974 | 0.986 | 0.989 |
+| `bias_head` | 0.961 | 0.978 | 0.986 | 0.996 | 0.997 |
 
-Over data seeds 1 to 10 the order is the same: unadapted 0.766 ± 0.097,
-`prototype` 0.985 ± 0.008 from one shot per class, `head` 0.936 ± 0.025 from
-one shot and 0.988 ± 0.005 from five, `bias` 0.876 ± 0.039 from one shot,
-`renorm_all` 0.924 ± 0.052. What the numbers say:
+Over data seeds 1 to 10 the order is the same: unadapted 0.770 ± 0.054,
+`prototype` 0.987 ± 0.007 from one shot per class, `head` 0.937 ± 0.017 from
+one shot and 0.988 ± 0.005 from five, `bias` 0.881 ± 0.022 from one shot,
+`renorm_all` 0.929 ± 0.043. What the numbers say:
 
 - **Every labelled method recovers the drift**, and re-normalizing alone does
   not: the drift flips the sign of some features' gain by batch 10, which no
@@ -123,13 +123,12 @@ one shot and 0.988 ± 0.005 from five, `bias` 0.876 ± 0.039 from one shot,
   rate, one pass. The backbone's embedding still separates the gases after
   drift; they have only moved, and a class mean follows them.
 - **Head-only fine-tuning beats training the backbone's biases**, and training
-  both adds almost nothing over the head alone. The bias method also depends
-  more on the learning rate and epoch count: at learning rate 0.02 it reaches
-  0.804 from one shot, at 0.1 it reaches 0.903, while the head stays between
-  0.910 and 0.959.
+  both adds almost nothing over the head alone. Both depend on the learning
+  rate when there is only one shot: at 0.02 the biases reach 0.824 and the head
+  0.958, at 0.1 the biases reach 0.920 and the head drops to 0.857.
 - **Forgetting differs.** After adapting to batch 10, the DenseHead still
   classifies batch 1 (accuracy 1.000 at seed 7), the PrototypeHead does not
-  (0.77 to 0.98 depending on the shots) and re-normalizing breaks it (0.17).
+  (0.76 to 0.98 depending on the shots) and re-normalizing breaks it (0.17).
   For sensor drift that is harmless, because the sensors never return to
   batch 1; for adding a user or a class it is the property that matters.
 

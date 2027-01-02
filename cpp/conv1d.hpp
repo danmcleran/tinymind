@@ -25,6 +25,7 @@
 #include <cstddef>
 
 #include "include/tinymind_rounding.hpp"
+#include "widearithmetic.hpp"
 
 namespace tinymind {
     /**
@@ -99,14 +100,14 @@ namespace tinymind {
                 for (size_t pos = 0; pos < OutputLength; ++pos)
                 {
                     const size_t inputStart = pos * Stride;
-                    ValueType sum = mWeights[weightOffset + KernelSize]; // bias
+                    detail::ExactSum<ValueType> sum(mWeights[weightOffset + KernelSize]); // bias
 
                     for (size_t k = 0; k < KernelSize; ++k)
                     {
-                        sum += mWeights[weightOffset + k] * input[inputStart + k];
+                        sum.add(mWeights[weightOffset + k], input[inputStart + k]);
                     }
 
-                    output[outputOffset + pos] = sum;
+                    output[outputOffset + pos] = sum.value();
                 }
             }
         }
@@ -119,31 +120,29 @@ namespace tinymind {
          */
         void computeGradients(ValueType const* const outputDeltas, ValueType const* const input)
         {
-            // Zero gradients
-            for (size_t i = 0; i < TotalWeights; ++i)
-            {
-                mGradients[i] = ValueType(0);
-            }
-
             for (size_t f = 0; f < NumFilters; ++f)
             {
                 const size_t weightOffset = f * WeightsPerFilter;
-                const size_t outputOffset = f * OutputLength;
+                ValueType const* const deltas = &outputDeltas[f * OutputLength];
 
+                // Kernel weight gradients
+                for (size_t k = 0; k < KernelSize; ++k)
+                {
+                    detail::ExactSum<ValueType> gradient;
+                    for (size_t pos = 0; pos < OutputLength; ++pos)
+                    {
+                        gradient.add(deltas[pos], input[pos * Stride + k]);
+                    }
+                    mGradients[weightOffset + k] = gradient.value();
+                }
+
+                // Bias gradient
+                detail::ExactSum<ValueType> biasGradient;
                 for (size_t pos = 0; pos < OutputLength; ++pos)
                 {
-                    const size_t inputStart = pos * Stride;
-                    const ValueType delta = outputDeltas[outputOffset + pos];
-
-                    // Kernel weight gradients
-                    for (size_t k = 0; k < KernelSize; ++k)
-                    {
-                        mGradients[weightOffset + k] += delta * input[inputStart + k];
-                    }
-
-                    // Bias gradient
-                    mGradients[weightOffset + KernelSize] += delta;
+                    biasGradient.add(deltas[pos]);
                 }
+                mGradients[weightOffset + KernelSize] = biasGradient.value();
             }
         }
 
@@ -155,7 +154,7 @@ namespace tinymind {
         {
             for (size_t i = 0; i < TotalWeights; ++i)
             {
-                mWeights[i] += multiplyRoundNearest(learningRate, mGradients[i]);
+                mWeights[i] = detail::RoundedOnce<ValueType>::sumWithProduct(mWeights[i], learningRate, mGradients[i]);
             }
         }
 

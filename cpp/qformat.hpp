@@ -63,7 +63,7 @@ namespace tinymind {
             //Round up. The half-LSB mask is built in T: as an int it was
             // undefined for NumberOfFractionalBits > 32 and, at exactly 32, the
             // sign-extended INT_MIN mask picked up every bit above bit 31.
-            result = result + ((result & (static_cast<T>(1) << (NumberOfFractionalBits - 1))) << 1);
+            result = result + ((result & ((static_cast<T>(1) << NumberOfFractionalBits) >> 1)) << 1);
             result >>= NumberOfFractionalBits;
 
             return result;
@@ -968,7 +968,7 @@ namespace tinymind {
         {
             static T shift(const T& value)
             {
-                const T half = static_cast<T>(1) << (NumberOfFractionalBits - 1);
+                const T half = static_cast<T>((static_cast<T>(1) << NumberOfFractionalBits) >> 1);
 
                 if (value < 0)
                 {
@@ -984,7 +984,7 @@ namespace tinymind {
         {
             static T shift(const T& value)
             {
-                const T half = static_cast<T>(1) << (NumberOfFractionalBits - 1);
+                const T half = static_cast<T>((static_cast<T>(1) << NumberOfFractionalBits) >> 1);
 
                 return (value + half) >> NumberOfFractionalBits;
             }

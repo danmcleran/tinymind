@@ -1366,7 +1366,7 @@ tinymind/
     densehead.hpp               # DenseHead: trainable classifier head for on-device fine-tuning
     prototypehead.hpp           # PrototypeHead: nearest-class-mean head, gradient-free adaptation
     qformat.hpp                 # Fixed-point arithmetic
-    widearithmetic.hpp          # Differences and sums of squares in a wider integer (mean squared error, batch norm, prototypes), limited output errors, and steps rounded once (Adam, RMSprop, weight decay, Q-learning)
+    widearithmetic.hpp          # Exact sums of products, differences and squares in a wider integer (every Q-format layer, mean squared error, batch norm, prototypes), limited output errors, and steps rounded once (Adam, RMSprop, weight decay, Q-learning)
     qlearn.hpp                  # Q-learning and DQN
     qaffine.hpp                 # Affine quantization primitives + Requantizer (TINYMIND_ENABLE_QUANTIZATION)
     qexactsum.hpp               # Weight layers' check of biases and requantizer shifts, and the 64-bit path for those that do not fit

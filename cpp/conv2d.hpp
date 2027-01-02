@@ -25,6 +25,7 @@
 #include <cstddef>
 
 #include "include/tinymind_rounding.hpp"
+#include "widearithmetic.hpp"
 
 namespace tinymind {
     /**
@@ -112,7 +113,7 @@ namespace tinymind {
                     for (size_t f = 0; f < NumFilters; ++f)
                     {
                         const size_t weightOffset = f * WeightsPerFilter;
-                        ValueType sum = mWeights[weightOffset + KH * KW * InChannels]; // bias
+                        detail::ExactSum<ValueType> sum(mWeights[weightOffset + KH * KW * InChannels]); // bias
 
                         for (size_t kh = 0; kh < KH; ++kh)
                         {
@@ -125,13 +126,13 @@ namespace tinymind {
 
                                 for (size_t ci = 0; ci < InChannels; ++ci)
                                 {
-                                    sum += mWeights[weightOffset + kPixelOffset + ci]
-                                         * input[inPixelOffset + ci];
+                                    sum.add(mWeights[weightOffset + kPixelOffset + ci],
+                                            input[inPixelOffset + ci]);
                                 }
                             }
                         }
 
-                        output[outPixelOffset + f] = sum;
+                        output[outPixelOffset + f] = sum.value();
                     }
                 }
             }
@@ -144,44 +145,36 @@ namespace tinymind {
          */
         void computeGradients(ValueType const* const outputDeltas, ValueType const* const input)
         {
-            for (size_t i = 0; i < TotalWeights; ++i)
+            for (size_t f = 0; f < NumFilters; ++f)
             {
-                mGradients[i] = ValueType(0);
-            }
+                const size_t weightOffset = f * WeightsPerFilter;
 
-            for (size_t oh = 0; oh < OutputHeight; ++oh)
-            {
-                const size_t ihStart = oh * StrideH;
-                for (size_t ow = 0; ow < OutputWidth; ++ow)
+                for (size_t kh = 0; kh < KH; ++kh)
                 {
-                    const size_t iwStart = ow * StrideW;
-                    const size_t outPixelOffset = (oh * OutputWidth + ow) * NumFilters;
-
-                    for (size_t f = 0; f < NumFilters; ++f)
+                    for (size_t kw = 0; kw < KW; ++kw)
                     {
-                        const size_t weightOffset = f * WeightsPerFilter;
-                        const ValueType delta = outputDeltas[outPixelOffset + f];
-
-                        for (size_t kh = 0; kh < KH; ++kh)
+                        for (size_t ci = 0; ci < InChannels; ++ci)
                         {
-                            const size_t ih = ihStart + kh;
-                            for (size_t kw = 0; kw < KW; ++kw)
+                            detail::ExactSum<ValueType> gradient;
+                            for (size_t oh = 0; oh < OutputHeight; ++oh)
                             {
-                                const size_t iw = iwStart + kw;
-                                const size_t inPixelOffset = (ih * W + iw) * InChannels;
-                                const size_t kPixelOffset = (kh * KW + kw) * InChannels;
-
-                                for (size_t ci = 0; ci < InChannels; ++ci)
+                                for (size_t ow = 0; ow < OutputWidth; ++ow)
                                 {
-                                    mGradients[weightOffset + kPixelOffset + ci]
-                                        += delta * input[inPixelOffset + ci];
+                                    gradient.add(outputDeltas[(oh * OutputWidth + ow) * NumFilters + f],
+                                                 input[((oh * StrideH + kh) * W + ow * StrideW + kw) * InChannels + ci]);
                                 }
                             }
+                            mGradients[weightOffset + (kh * KW + kw) * InChannels + ci] = gradient.value();
                         }
-
-                        mGradients[weightOffset + KH * KW * InChannels] += delta;
                     }
                 }
+
+                detail::ExactSum<ValueType> biasGradient;
+                for (size_t out = 0; out < OutputHeight * OutputWidth; ++out)
+                {
+                    biasGradient.add(outputDeltas[out * NumFilters + f]);
+                }
+                mGradients[weightOffset + KH * KW * InChannels] = biasGradient.value();
             }
         }
 
@@ -189,7 +182,7 @@ namespace tinymind {
         {
             for (size_t i = 0; i < TotalWeights; ++i)
             {
-                mWeights[i] += multiplyRoundNearest(learningRate, mGradients[i]);
+                mWeights[i] = detail::RoundedOnce<ValueType>::sumWithProduct(mWeights[i], learningRate, mGradients[i]);
             }
         }
 

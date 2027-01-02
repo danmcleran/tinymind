@@ -35,7 +35,7 @@ these exactly.
 **GRU XOR learning curve** — Q16.16 GRU; the four-case error falls from chance (~0.5) to ~0.06 and plateaus.
 ![GRU XOR learning curve]({{ site.baseurl }}/assets/plots/gru_xor.png)
 
-**LSTM sinusoid** — Q16.16 LSTM on a held-out, half-sample-shifted sinusoid: one-step-ahead RMS error 0.0076 and auto-regressive free-run 0.011, against 0.111 for persistence.
+**LSTM sinusoid** — Q16.16 LSTM on a held-out, half-sample-shifted sinusoid: one-step-ahead RMS error 0.0081 and auto-regressive free-run 0.0082, against 0.111 for persistence.
 ![LSTM sinusoid prediction]({{ site.baseurl }}/assets/plots/lstm_sinusoid.png)
 
 **LSTM sinusoid, float vs Q16.16** — the same LSTM trained in double and in Q16.16, side by side.

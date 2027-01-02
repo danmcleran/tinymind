@@ -24,6 +24,7 @@
 
 #include "include/tinymind_traits.hpp"
 #include "constants.hpp"
+#include "widearithmetic.hpp"
 
 #include <cstddef>
 
@@ -105,14 +106,14 @@ namespace tinymind {
 
                 for (size_t i = 0; i < InputLength; ++i)
                 {
-                    ValueType sum = ValueType(0);
+                    detail::ExactSum<ValueType> sum;
 
                     for (size_t k = 0; k < ScaleFactor; ++k)
                     {
-                        sum += outputDeltas[outputOffset + i * ScaleFactor + k];
+                        sum.add(outputDeltas[outputOffset + i * ScaleFactor + k]);
                     }
 
-                    inputDeltas[inputOffset + i] = sum;
+                    inputDeltas[inputOffset + i] = sum.value();
                 }
             }
         }
@@ -214,8 +215,8 @@ namespace tinymind {
                     const ValueType w = weight(k);
                     const ValueType grad = outputDeltas[outputOffset + o];
 
-                    inputDeltas[inputOffset + i0] += grad * (one() - w);
-                    inputDeltas[inputOffset + i1] += grad * w;
+                    inputDeltas[inputOffset + i0] = detail::RoundedOnce<ValueType>::sumWithProduct(inputDeltas[inputOffset + i0], grad, one() - w);
+                    inputDeltas[inputOffset + i1] = detail::RoundedOnce<ValueType>::sumWithProduct(inputDeltas[inputOffset + i1], grad, w);
                 }
             }
         }

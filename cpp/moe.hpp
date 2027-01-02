@@ -23,6 +23,7 @@
 #pragma once
 
 #include "include/tinymind_platform.hpp"
+#include "widearithmetic.hpp"
 
 #include <cstddef>
 
@@ -88,13 +89,13 @@ namespace tinymind {
         {
             for (size_t o = 0; o < OutputDim; ++o)
             {
-                ValueType sum = mBiases[o];
+                detail::ExactSum<ValueType> sum(mBiases[o]);
                 const size_t row = o * InputDim;
                 for (size_t i = 0; i < InputDim; ++i)
                 {
-                    sum += mWeights[row + i] * input[i];
+                    sum.add(mWeights[row + i], input[i]);
                 }
-                output[o] = sum;
+                output[o] = sum.value();
             }
         }
 

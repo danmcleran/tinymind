@@ -20,6 +20,21 @@ release :
 	$(CC) -c xornet.cpp -O3 $(WARN) -o ./output/xornet.o $(INCLUDES) $(DEFINES)
 	$(CC) -c ../../cpp/lookupTables.cpp -O3 $(WARN) -o ./output/lookupTables.o $(INCLUDES) $(DEFINES)
 
+# The memory a complete network takes. For a microcontroller:
+#   make size SIZE_CC=arm-none-eabi-g++ SIZE=arm-none-eabi-size SIZE_FLAGS="-mcpu=cortex-m4 -mthumb -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics"
+SIZE_CC=$(CC)
+SIZE=size
+SIZE_OPT=-Os
+SIZE_FLAGS=
+SIZE_DEFINES=-DTINYMIND_USE_SIGMOID_16_16=1 -DTINYMIND_USE_TANH_16_16=1
+
+size :
+	$(MKDIR)
+	$(SIZE_CC) -c xornet_size.cpp $(SIZE_OPT) $(SIZE_FLAGS) $(WARN) -o ./output/trainable.o $(INCLUDES) $(SIZE_DEFINES)
+	$(SIZE_CC) -c xornet_size.cpp $(SIZE_OPT) $(SIZE_FLAGS) $(WARN) -DXOR_IS_TRAINABLE=false -o ./output/inference.o $(INCLUDES) $(SIZE_DEFINES)
+	$(SIZE_CC) -c ../../cpp/lookupTables.cpp $(SIZE_OPT) $(SIZE_FLAGS) $(WARN) -o ./output/tables.o $(INCLUDES) $(SIZE_DEFINES)
+	$(SIZE) ./output/trainable.o ./output/inference.o ./output/tables.o
+
 run :
 	cd ./output && ./xor && cd ../
 

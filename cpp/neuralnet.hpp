@@ -167,7 +167,7 @@ namespace tinymind {
 
             if (0 != this->mPass)
             {
-                sum += layer.getBiasNeuronGradientForConnection(nextNeuron);
+                sum = detail::LimitedAddition<ValueType>::of(layer.getBiasNeuronGradientForConnection(nextNeuron), sum);
             }
 
             if ((BatchSize - 1) == this->mPass)
@@ -185,7 +185,7 @@ namespace tinymind {
 
             if (0 != this->mPass)
             {
-                sum += layer.getGradientForNeuronAndConnection(neuron, nextNeuron);
+                sum = detail::LimitedAddition<ValueType>::of(layer.getGradientForNeuronAndConnection(neuron, nextNeuron), sum);
             }
 
             if ((BatchSize - 1) == this->mPass)
@@ -255,11 +255,11 @@ namespace tinymind {
             const ValueType previousDeltaWeight = previousLayer.getBiasNeuronPreviousDeltaWeightForConnection(neuron);
             const ValueType currentDeltaWeight = previousLayer.getBiasNeuronDeltaWeightForConnection(neuron);
             const ValueType gradient = GradientClippingPolicy::clip(previousLayer.getBiasNeuronGradientForConnection(neuron));
-            const ValueType newDeltaWeight = multiplyRoundNearest(learningRate, gradient) + multiplyRoundTowardZero(momentumRate, currentDeltaWeight) + multiplyRoundTowardZero(accelerationRate, previousDeltaWeight);
+            const ValueType newDeltaWeight = detail::MomentumStep<ValueType>::of(learningRate, gradient, momentumRate, currentDeltaWeight, accelerationRate, previousDeltaWeight);
             const ValueType currentWeight = previousLayer.getBiasNeuronWeightForConnection(neuron);
 
             previousLayer.setBiasNeuronDeltaWeightForConnection(neuron, newDeltaWeight);
-            previousLayer.setBiasNeuronWeightForConnection(neuron, (currentWeight + newDeltaWeight));
+            previousLayer.setBiasNeuronWeightForConnection(neuron, detail::LimitedAddition<ValueType>::of(currentWeight, newDeltaWeight));
         }
     };
 
@@ -317,18 +317,15 @@ namespace tinymind {
         template<typename LayerType, typename NextLayerType>
         static void calculateAndSetNodeDeltas(LayerType& layer, const NextLayerType& nextLayer)
         {
-            ValueType sum;
-            ValueType nodeDelta;
-
             for(size_t neuron = 0; neuron < LayerType::NumberOfNeuronsInLayer;++neuron)
             {
-                sum = 0;
+                detail::ExactSum<ValueType> sum;
                 for (size_t nextNeuron = 0; nextNeuron < NextLayerType::NumberOfNeuronsInLayer; ++nextNeuron)
                 {
-                    sum += (layer.getWeightForNeuronAndConnection(neuron, nextNeuron) * nextLayer.getNodeDeltaForNeuron(nextNeuron));
+                    sum.add(layer.getWeightForNeuronAndConnection(neuron, nextNeuron), nextLayer.getNodeDeltaForNeuron(nextNeuron));
                 }
 
-                nodeDelta = sum * TransferFunctionsPolicy::hiddenNeuronActivationFunctionDerivative(layer.getActivationDerivativeArgumentForNeuron(neuron));
+                const ValueType nodeDelta = detail::LimitedProduct<ValueType>::of(sum.value(), TransferFunctionsPolicy::hiddenNeuronActivationFunctionDerivative(layer.getActivationDerivativeArgumentForNeuron(neuron)));
 
                 layer.setNodeDeltaForNeuron(neuron, nodeDelta);
             }
@@ -340,16 +337,14 @@ namespace tinymind {
         template<typename LayerType, typename NextLayerType>
         static void calculateAndSetRawNodeDeltas(LayerType& layer, const NextLayerType& nextLayer)
         {
-            ValueType sum;
-
             for(size_t neuron = 0; neuron < LayerType::NumberOfNeuronsInLayer;++neuron)
             {
-                sum = 0;
+                detail::ExactSum<ValueType> sum;
                 for (size_t nextNeuron = 0; nextNeuron < NextLayerType::NumberOfNeuronsInLayer; ++nextNeuron)
                 {
-                    sum += (layer.getWeightForNeuronAndConnection(neuron, nextNeuron) * nextLayer.getNodeDeltaForNeuron(nextNeuron));
+                    sum.add(layer.getWeightForNeuronAndConnection(neuron, nextNeuron), nextLayer.getNodeDeltaForNeuron(nextNeuron));
                 }
-                layer.setNodeDeltaForNeuron(neuron, sum);
+                layer.setNodeDeltaForNeuron(neuron, sum.value());
             }
         }
 
@@ -361,41 +356,36 @@ namespace tinymind {
         template<typename LayerType, typename NextLayerType, size_t GateMultiplier>
         static void calculateAndSetRawNodeDeltasFromGates(LayerType& layer, const NextLayerType& nextLayer)
         {
-            ValueType sum;
-
             for(size_t neuron = 0; neuron < LayerType::NumberOfNeuronsInLayer;++neuron)
             {
-                sum = 0;
+                detail::ExactSum<ValueType> sum;
                 for (size_t nextNeuron = 0; nextNeuron < NextLayerType::NumberOfNeuronsInLayer; ++nextNeuron)
                 {
                     for (size_t gate = 0; gate < GateMultiplier; ++gate)
                     {
-                        sum += (layer.getWeightForNeuronAndConnection(neuron, nextNeuron * GateMultiplier + gate) * nextLayer.getGateDeltaForNeuron(nextNeuron, gate));
+                        sum.add(layer.getWeightForNeuronAndConnection(neuron, nextNeuron * GateMultiplier + gate), nextLayer.getGateDeltaForNeuron(nextNeuron, gate));
                     }
                 }
-                layer.setNodeDeltaForNeuron(neuron, sum);
+                layer.setNodeDeltaForNeuron(neuron, sum.value());
             }
         }
 
         template<typename LayerType, typename NextLayerType, size_t GateMultiplier>
         static void calculateAndSetNodeDeltasGated(LayerType& layer, const NextLayerType& nextLayer)
         {
-            ValueType sum;
-            ValueType nodeDelta;
-
             for(size_t neuron = 0; neuron < LayerType::NumberOfNeuronsInLayer;++neuron)
             {
-                sum = 0;
+                detail::ExactSum<ValueType> sum;
                 for (size_t nextNeuron = 0; nextNeuron < NextLayerType::NumberOfNeuronsInLayer; ++nextNeuron)
                 {
                     const ValueType nextDelta = nextLayer.getNodeDeltaForNeuron(nextNeuron);
                     for (size_t gate = 0; gate < GateMultiplier; ++gate)
                     {
-                        sum += (layer.getWeightForNeuronAndConnection(neuron, nextNeuron * GateMultiplier + gate) * nextDelta);
+                        sum.add(layer.getWeightForNeuronAndConnection(neuron, nextNeuron * GateMultiplier + gate), nextDelta);
                     }
                 }
 
-                nodeDelta = sum * TransferFunctionsPolicy::hiddenNeuronActivationFunctionDerivative(layer.getActivationDerivativeArgumentForNeuron(neuron));
+                const ValueType nodeDelta = detail::LimitedProduct<ValueType>::of(sum.value(), TransferFunctionsPolicy::hiddenNeuronActivationFunctionDerivative(layer.getActivationDerivativeArgumentForNeuron(neuron)));
 
                 layer.setNodeDeltaForNeuron(neuron, nodeDelta);
             }
@@ -419,7 +409,7 @@ namespace tinymind {
                 outputValueForNeuron = outputLayer.getOutputValueForNeuron(neuron);
                 error = detail::LimitedDifference<ValueType>::of(targetValues[neuron], outputValueForNeuron);
                 activationFunctionDerivative = TransferFunctionsPolicy::outputNeuronActivationFunctionDerivative(outputLayer.getActivationDerivativeArgumentForNeuron(neuron));
-                nodeDelta = (error * activationFunctionDerivative);
+                nodeDelta = detail::LimitedProduct<ValueType>::of(error, activationFunctionDerivative);
                 
                 outputLayer.setNodeDeltaForNeuron(neuron, nodeDelta);
             }
@@ -485,7 +475,7 @@ namespace tinymind {
             for (size_t nextNeuron = 0; nextNeuron < NextLayerType::NumberOfNeuronsInLayer; ++nextNeuron)
             {
                 nodeDelta = nextLayer.getNodeDeltaForNeuron(nextNeuron);
-                gradient = (biasNeuronOutputValue * nodeDelta);
+                gradient = detail::LimitedProduct<ValueType>::of(biasNeuronOutputValue, nodeDelta);
                 gradientsManager.updateBiasGradients(layer, nextNeuron, gradient);
             }
         }
@@ -521,7 +511,7 @@ namespace tinymind {
             for (size_t nextNeuron = 0; nextNeuron < NextLayerType::NumberOfNeuronsInLayer; ++nextNeuron)
             {
                 nodeDelta = nextLayer.getNodeDeltaForNeuron(nextNeuron);
-                gradient = (biasNeuronOutputValue * nodeDelta);
+                gradient = detail::LimitedProduct<ValueType>::of(biasNeuronOutputValue, nodeDelta);
                 gradientsManager.updateBiasGradients(layer, nextNeuron, gradient);
             }
         }
@@ -540,7 +530,7 @@ namespace tinymind {
             for (size_t nextNeuron = 0; nextNeuron < NextLayerType::NumberOfNeuronsInLayer; ++nextNeuron)
             {
                 nodeDelta = nextLayer.getNodeDeltaForNeuron(nextNeuron);
-                gradient = (biasNeuronOutputValue * nodeDelta);
+                gradient = detail::LimitedProduct<ValueType>::of(biasNeuronOutputValue, nodeDelta);
                 gradientsManager.updateBiasGradients(layer, nextNeuron, gradient);
             }
         }
@@ -575,7 +565,7 @@ namespace tinymind {
                 for (size_t gate = 0; gate < GateMultiplier; ++gate)
                 {
                     const size_t conn = hiddenNeuron * GateMultiplier + gate;
-                    const ValueType gradient = (biasOutput * lstmLayer.getGateDeltaForNeuron(hiddenNeuron, gate));
+                    const ValueType gradient = detail::LimitedProduct<ValueType>::of(biasOutput, lstmLayer.getGateDeltaForNeuron(hiddenNeuron, gate));
                     gradientsManager.updateBiasGradients(layer, conn, gradient);
                 }
             }
@@ -613,7 +603,7 @@ namespace tinymind {
                 for (size_t nextNeuron = 0; nextNeuron < NextLayerType::NumberOfNeuronsInLayer; ++nextNeuron)
                 {
                     nodeDelta = nextLayer.getNodeDeltaForNeuron(nextNeuron);
-                    gradient = (outputValue * nodeDelta);
+                    gradient = detail::LimitedProduct<ValueType>::of(outputValue, nodeDelta);
                     gradientsManager.updateGradients(layer, neuron, nextNeuron, gradient);
                 }
             }
@@ -635,7 +625,7 @@ namespace tinymind {
                     for (size_t gate = 0; gate < GateMultiplier; ++gate)
                     {
                         const size_t conn = hiddenNeuron * GateMultiplier + gate;
-                        gradient = (outputValue * lstmLayer.getGateDeltaForNeuron(hiddenNeuron, gate));
+                        gradient = detail::LimitedProduct<ValueType>::of(outputValue, lstmLayer.getGateDeltaForNeuron(hiddenNeuron, gate));
                         gradientsManager.updateGradients(layer, neuron, conn, gradient);
                     }
                 }
@@ -663,7 +653,7 @@ namespace tinymind {
                     for (size_t gate = 0; gate < GateMultiplier; ++gate)
                     {
                         const size_t conn = hiddenNeuron * GateMultiplier + gate;
-                        gradient = (outputValue * lstmLayer.getRecurrentGateDeltaForNeuron(hiddenNeuron, gate));
+                        gradient = detail::LimitedProduct<ValueType>::of(outputValue, lstmLayer.getRecurrentGateDeltaForNeuron(hiddenNeuron, gate));
                         gradientsManager.updateGradients(layer, neuron, conn, gradient);
                     }
                 }
@@ -685,7 +675,7 @@ namespace tinymind {
                 for (size_t nextNeuron = 0; nextNeuron < NextLayerType::NumberOfNeuronsInLayer; ++nextNeuron)
                 {
                     nodeDelta = outputLayer.getNodeDeltaForNeuron(nextNeuron);
-                    gradient = (outputValue * nodeDelta);
+                    gradient = detail::LimitedProduct<ValueType>::of(outputValue, nodeDelta);
                     gradientsManager.updateGradients(hiddenLayer, neuron, nextNeuron, gradient);
                 }
             }
@@ -806,13 +796,11 @@ namespace tinymind {
                     previousDeltaWeight = previousLayer.getPreviousDeltaWeightForNeuronAndConnection(previousNeuron, neuron);
                     currentDeltaWeight = previousLayer.getDeltaWeightForNeuronAndConnection(previousNeuron, neuron);
                     gradient = GradientClippingPolicy::clip(previousLayer.getGradientForNeuronAndConnection(previousNeuron, neuron));
-                    newDeltaWeight =    multiplyRoundNearest(this->mLearningRate, gradient) +
-                                        multiplyRoundTowardZero(this->mMomentumRate, currentDeltaWeight) +
-                                        multiplyRoundTowardZero(this->mAccelerationRate, previousDeltaWeight);
+                    newDeltaWeight = detail::MomentumStep<ValueType>::of(this->mLearningRate, gradient, this->mMomentumRate, currentDeltaWeight, this->mAccelerationRate, previousDeltaWeight);
                     currentWeight = WeightDecayPolicy::applyDecay(previousLayer.getWeightForNeuronAndConnection(previousNeuron, neuron), this->mLearningRate);
 
                     previousLayer.setDeltaWeightForNeuronAndConnection(previousNeuron, neuron, newDeltaWeight);
-                    previousLayer.setWeightForNeuronAndConnection(previousNeuron, neuron, (currentWeight + newDeltaWeight));
+                    previousLayer.setWeightForNeuronAndConnection(previousNeuron, neuron, detail::LimitedAddition<ValueType>::of(currentWeight, newDeltaWeight));
                 }
 
                 BiasNeuronConnectionWeightUpdaterType::template updateBiasConnectionWeights<GradientClippingPolicy>(previousLayer, neuron, this->mLearningRate, this->mMomentumRate, this->mAccelerationRate);
@@ -868,13 +856,11 @@ namespace tinymind {
 
                         gradient = GradientClippingPolicy::clip(previousLayer.getGradientForNeuronAndConnection(previousNeuron, conn));
 
-                        newDeltaWeight =    multiplyRoundNearest(this->mLearningRate, gradient) +
-                                            multiplyRoundTowardZero(this->mMomentumRate, currentDeltaWeight) +
-                                            multiplyRoundTowardZero(this->mAccelerationRate, previousDeltaWeight);
+                        newDeltaWeight = detail::MomentumStep<ValueType>::of(this->mLearningRate, gradient, this->mMomentumRate, currentDeltaWeight, this->mAccelerationRate, previousDeltaWeight);
                         currentWeight = WeightDecayPolicy::applyDecay(previousLayer.getWeightForNeuronAndConnection(previousNeuron, conn), this->mLearningRate);
 
                         previousLayer.setDeltaWeightForNeuronAndConnection(previousNeuron, conn, newDeltaWeight);
-                        previousLayer.setWeightForNeuronAndConnection(previousNeuron, conn, (currentWeight + newDeltaWeight));
+                        previousLayer.setWeightForNeuronAndConnection(previousNeuron, conn, detail::LimitedAddition<ValueType>::of(currentWeight, newDeltaWeight));
                     }
                 }
 
@@ -1102,13 +1088,10 @@ namespace tinymind {
             return this->mOutputValue;
         }
 
-        ValueType getOutputValueForConnection(const size_t connection) const
+        // sum += output * weight, for the neuron that the connection leads to.
+        void addOutputValueForConnection(const size_t connection, detail::ExactSum<ValueType>& sum) const
         {
-            const size_t bufferIndex = connection * sizeof(ConnectionType);
-            const ConnectionType* pConnection = reinterpret_cast<const ConnectionType*>(&this->mOutgoingConnectionsBuffer[bufferIndex]);
-            const ValueType result = this->mOutputValue * pConnection->getWeight();
-
-            return result;
+            sum.add(this->mOutputValue, this->getWeightForConnection(connection));
         }
         
         ValueType getWeightForConnection(const size_t connection) const
@@ -1892,16 +1875,17 @@ namespace tinymind {
             return this->getOutputValueForNeuron(neuron);
         }
 
-        ValueType getOutputValueForOutgoingConnection(const size_t connection) const
+        // This layer's share of a next neuron's input: the sum of its neurons'
+        // outputs times their weights to that neuron, not rounded yet.
+        detail::ExactSum<ValueType> getWeightedSumForOutgoingConnection(const size_t connection) const
         {
-            size_t bufferIndex;
-            ValueType sum(0);
+            detail::ExactSum<ValueType> sum;
 
             for (size_t neuron = 0; neuron < NumberOfNeurons; ++neuron)
             {
-                bufferIndex = neuron * sizeof(NeuronType);
+                const size_t bufferIndex = neuron * sizeof(NeuronType);
                 const NeuronType* pNeuron = reinterpret_cast<const NeuronType*>(&this->mNeuronsBuffer[bufferIndex]);
-                sum += pNeuron->getOutputValueForConnection(connection);
+                pNeuron->addOutputValueForConnection(connection, sum);
             }
 
             return sum;
@@ -2074,9 +2058,13 @@ namespace tinymind {
             return this->mBiasNeuron.getWeightForConnection(connection);
         }
 
-        ValueType getBiasNeuronValueForOutgoingConnection(const size_t connection) const
+        // The weighted sum above with the bias neuron's share.
+        detail::ExactSum<ValueType> getWeightedSumWithBiasForOutgoingConnection(const size_t connection) const
         {
-            return this->mBiasNeuron.getOutputValueForConnection(connection);
+            detail::ExactSum<ValueType> sum = this->getWeightedSumForOutgoingConnection(connection);
+            this->mBiasNeuron.addOutputValueForConnection(connection, sum);
+
+            return sum;
         }
 
         void initializeNeurons()
@@ -2232,8 +2220,7 @@ namespace tinymind {
 
             for (size_t neuron = 0; neuron < NumberOfNeurons; ++neuron)
             {
-                sum = previousLayer.getBiasNeuronValueForOutgoingConnection(neuron);
-                sum += previousLayer.getOutputValueForOutgoingConnection(neuron);
+                sum = previousLayer.getWeightedSumWithBiasForOutgoingConnection(neuron).value();
 
                 activation = TransferFunctionsPolicy::hiddenNeuronActivationFunction(sum);
                 this->setPreActivationForNeuron(neuron, sum);
@@ -2242,6 +2229,17 @@ namespace tinymind {
                 pNeuron = reinterpret_cast<NeuronType*>(&this->mNeuronsBuffer[bufferIndex]);
                 pNeuron->setOutputValue(activation);
             }
+        }
+
+        // A neuron's (or gate's) input from the previous layer, its bias and
+        // the recurrent layer, rounded once.
+        template<typename PreviousLayerType, typename RecurrentLayerType>
+        static ValueType weightedSum(const PreviousLayerType& previousLayer, const RecurrentLayerType& recurrentLayer, const size_t connection)
+        {
+            detail::ExactSum<ValueType> sum = previousLayer.getWeightedSumWithBiasForOutgoingConnection(connection);
+            sum.add(recurrentLayer.getWeightedSumForOutgoingConnection(connection));
+
+            return sum.value();
         }
 
         /**
@@ -2271,11 +2269,7 @@ namespace tinymind {
 
             for (size_t neuron = 0; neuron < NumberOfNeurons; ++neuron)
             {
-                sum = previousLayer.getBiasNeuronValueForOutgoingConnection(neuron);
-
-                sum += previousLayer.getOutputValueForOutgoingConnection(neuron);
-                
-                sum += recurrentLayer.getOutputValueForOutgoingConnection(neuron);
+                sum = this->weightedSum(previousLayer, recurrentLayer, neuron);
 
                 activation = TransferFunctionsPolicy::hiddenNeuronActivationFunction(sum);
                 this->setPreActivationForNeuron(neuron, sum);
@@ -2397,27 +2391,23 @@ namespace tinymind {
                 const size_t candidateConn    = neuron * GRU_NUMBER_OF_GATES + 2;
 
                 // Update gate: z_t = sigmoid(W_z * x_t + U_z * h_{t-1})
-                updateGateInput = previousLayer.getBiasNeuronValueForOutgoingConnection(updateGateConn);
-                updateGateInput += previousLayer.getOutputValueForOutgoingConnection(updateGateConn);
-                updateGateInput += recurrentLayer.getOutputValueForOutgoingConnection(updateGateConn);
+                updateGateInput = this->weightedSum(previousLayer, recurrentLayer, updateGateConn);
 
                 // Reset gate: r_t = sigmoid(W_r * x_t + U_r * h_{t-1})
-                resetGateInput = previousLayer.getBiasNeuronValueForOutgoingConnection(resetGateConn);
-                resetGateInput += previousLayer.getOutputValueForOutgoingConnection(resetGateConn);
-                resetGateInput += recurrentLayer.getOutputValueForOutgoingConnection(resetGateConn);
+                resetGateInput = this->weightedSum(previousLayer, recurrentLayer, resetGateConn);
 
                 // Candidate: h_hat_t = tanh(W_h * x_t + r_t * (U_h * h_{t-1}))
                 // First compute the recurrent sum for the candidate gate
-                recurrentSum = recurrentLayer.getOutputValueForOutgoingConnection(candidateConn);
-                candidateInput = previousLayer.getBiasNeuronValueForOutgoingConnection(candidateConn);
-                candidateInput += previousLayer.getOutputValueForOutgoingConnection(candidateConn);
+                recurrentSum = recurrentLayer.getWeightedSumForOutgoingConnection(candidateConn).value();
+                detail::ExactSum<ValueType> candidateSum = previousLayer.getWeightedSumWithBiasForOutgoingConnection(candidateConn);
 
                 // Apply gate activations
                 updateGateActivation = UpdateGateActivationPolicy::activationFunction(updateGateInput);
                 resetGateActivation = ResetGateActivationPolicy::activationFunction(resetGateInput);
 
                 // Modulate recurrent contribution by reset gate (reset-after variant)
-                candidateInput += resetGateActivation * recurrentSum;
+                candidateSum.add(resetGateActivation, recurrentSum);
+                candidateInput = candidateSum.value();
                 candidateActivation = CandidateActivationPolicy::activationFunction(candidateInput);
 
                 // Save gate activations for backpropagation
@@ -2426,7 +2416,7 @@ namespace tinymind {
 
                 // h_t = (1 - z_t) * h_{t-1} + z_t * h_hat_t, written without a
                 // literal 1 (ValueType(1) is the raw value 2^-F for a QValue).
-                output = previousOutput + updateGateActivation * (candidateActivation - previousOutput);
+                output = detail::RoundedOnce<ValueType>::sumWithProduct(previousOutput, updateGateActivation, detail::LimitedDifference<ValueType>::of(candidateActivation, previousOutput));
 
                 pNeuron->setOutputValue(output);
             }
@@ -2462,13 +2452,13 @@ namespace tinymind {
                 const ValueType recurrentSum = pNeuron->getRecurrentSum();
 
                 // dL/d(candidateInput) = dL/dh_t * z_t * (1 - hHat^2)
-                const ValueType dLdCandidateInput = dLdh * z * CandidateActivationPolicy::activationFunctionDerivative(hHat);
+                const ValueType dLdCandidateInput = detail::RoundedOnce<ValueType>::product(dLdh, z, CandidateActivationPolicy::activationFunctionDerivative(hHat));
 
                 // Update gate: dL/d(updateGateInput) = dL/dh_t * (hHat - prevH) * z * (1-z)
-                pNeuron->setGateDelta(0, dLdh * (hHat - prevH) * UpdateGateActivationPolicy::activationFunctionDerivative(z));
+                pNeuron->setGateDelta(0, detail::RoundedOnce<ValueType>::product(dLdh, detail::LimitedDifference<ValueType>::of(hHat, prevH), UpdateGateActivationPolicy::activationFunctionDerivative(z)));
 
                 // Reset gate: dL/d(resetGateInput) = dL/d(candidateInput) * recurrentSum * r * (1-r)
-                pNeuron->setGateDelta(1, dLdCandidateInput * recurrentSum * ResetGateActivationPolicy::activationFunctionDerivative(r));
+                pNeuron->setGateDelta(1, detail::RoundedOnce<ValueType>::product(dLdCandidateInput, recurrentSum, ResetGateActivationPolicy::activationFunctionDerivative(r)));
 
                 // Candidate: dL/d(candidateInput)
                 pNeuron->setGateDelta(2, dLdCandidateInput);
@@ -2490,7 +2480,7 @@ namespace tinymind {
             const NeuronType* pNeuron = reinterpret_cast<const NeuronType*>(&this->mNeuronsBuffer[bufferIndex]);
             if (gate == 2)
             {
-                return pNeuron->getGateDelta(gate) * pNeuron->getResetGateActivation();
+                return detail::LimitedProduct<ValueType>::of(pNeuron->getGateDelta(gate), pNeuron->getResetGateActivation());
             }
             return pNeuron->getGateDelta(gate);
         }
@@ -2565,24 +2555,16 @@ namespace tinymind {
                 const size_t outputGateConn    = neuron * LSTM_NUMBER_OF_GATES + 3;
 
                 // Cell candidate: independent weighted sum
-                cellCandidateInput = previousLayer.getBiasNeuronValueForOutgoingConnection(cellCandidateConn);
-                cellCandidateInput += previousLayer.getOutputValueForOutgoingConnection(cellCandidateConn);
-                cellCandidateInput += recurrentLayer.getOutputValueForOutgoingConnection(cellCandidateConn);
+                cellCandidateInput = this->weightedSum(previousLayer, recurrentLayer, cellCandidateConn);
 
                 // Input gate: independent weighted sum
-                inputGateInput = previousLayer.getBiasNeuronValueForOutgoingConnection(inputGateConn);
-                inputGateInput += previousLayer.getOutputValueForOutgoingConnection(inputGateConn);
-                inputGateInput += recurrentLayer.getOutputValueForOutgoingConnection(inputGateConn);
+                inputGateInput = this->weightedSum(previousLayer, recurrentLayer, inputGateConn);
 
                 // Forget gate: independent weighted sum
-                forgetGateInput = previousLayer.getBiasNeuronValueForOutgoingConnection(forgetGateConn);
-                forgetGateInput += previousLayer.getOutputValueForOutgoingConnection(forgetGateConn);
-                forgetGateInput += recurrentLayer.getOutputValueForOutgoingConnection(forgetGateConn);
+                forgetGateInput = this->weightedSum(previousLayer, recurrentLayer, forgetGateConn);
 
                 // Output gate: independent weighted sum
-                outputGateInput = previousLayer.getBiasNeuronValueForOutgoingConnection(outputGateConn);
-                outputGateInput += previousLayer.getOutputValueForOutgoingConnection(outputGateConn);
-                outputGateInput += recurrentLayer.getOutputValueForOutgoingConnection(outputGateConn);
+                outputGateInput = this->weightedSum(previousLayer, recurrentLayer, outputGateConn);
 
                 // Apply gate activations
                 inputActivation = TransferFunctionsPolicy::hiddenNeuronActivationFunction(cellCandidateInput);
@@ -2596,20 +2578,19 @@ namespace tinymind {
                                             previousCellState);
 
                 // Update cell state: c_t = f_t * c_{t-1} + i_t * c_hat_t
-                cellState = (forgetGateActivation * previousCellState) + (inputActivation * inputGateActivation);
+                detail::ExactSum<ValueType> cellSum;
+                cellSum.add(forgetGateActivation, previousCellState);
+                cellSum.add(inputActivation, inputGateActivation);
+                cellState = cellSum.value();
                 pNeuron->setState(cellState);
 
                 // Compute output: o_t * tanh(c_t)
                 output = CellStateActivationPolicy::activationFunction(cellState);
-                output *= outputGateActivation;
+                output = detail::LimitedProduct<ValueType>::of(output, outputGateActivation);
 
                 pNeuron->setOutputValue(output);
             }
         }
-
-        // NOTE: getOutputValueForOutgoingConnection is inherited from Layer,
-        // which correctly iterates over ALL neurons to compute the weighted sum.
-        // A previous override here only accessed a single neuron, which was a bug.
 
         /**
          * Compute per-gate deltas for LSTM backpropagation.
@@ -2650,10 +2631,10 @@ namespace tinymind {
                 const ValueType tanhC = CellStateActivationPolicy::activationFunction(cellState);
 
                 // dL/do_t = dL/dh_t * tanh(c_t)
-                const ValueType dLdo = dLdh * tanhC;
+                const ValueType dLdo = detail::LimitedProduct<ValueType>::of(dLdh, tanhC);
 
                 // dL/dc_t = dL/dh_t * o_t * (1 - tanh(c_t)^2)
-                const ValueType dLdc = dLdh * oGate * CellStateActivationPolicy::activationFunctionDerivative(tanhC);
+                const ValueType dLdc = detail::RoundedOnce<ValueType>::product(dLdh, oGate, CellStateActivationPolicy::activationFunctionDerivative(tanhC));
 
                 // Gate-input deltas through each activation's derivative, taken
                 // from its stored output: sigmoid' = s(1 - s), tanh' = 1 - t^2.
@@ -2661,16 +2642,16 @@ namespace tinymind {
                 // QValue, ValueType(1) is the raw value 2^-F, not 1.0).
 
                 // Cell candidate: dL/d(cellCandidateInput) = dL/dc_t * i_t * act'(cHat)
-                pNeuron->setGateDelta(0, dLdc * iGate * TransferFunctionsPolicy::hiddenNeuronActivationFunctionDerivative(cHat));
+                pNeuron->setGateDelta(0, detail::RoundedOnce<ValueType>::product(dLdc, iGate, TransferFunctionsPolicy::hiddenNeuronActivationFunctionDerivative(cHat)));
 
                 // Input gate: dL/d(inputGateInput) = dL/dc_t * cHat * i_t * (1 - i_t)
-                pNeuron->setGateDelta(1, dLdc * cHat * InputGateActivationPolicy::activationFunctionDerivative(iGate));
+                pNeuron->setGateDelta(1, detail::RoundedOnce<ValueType>::product(dLdc, cHat, InputGateActivationPolicy::activationFunctionDerivative(iGate)));
 
                 // Forget gate: dL/d(forgetGateInput) = dL/dc_t * c_{t-1} * f_t * (1 - f_t)
-                pNeuron->setGateDelta(2, dLdc * prevC * ForgetGateActivationPolicy::activationFunctionDerivative(fGate));
+                pNeuron->setGateDelta(2, detail::RoundedOnce<ValueType>::product(dLdc, prevC, ForgetGateActivationPolicy::activationFunctionDerivative(fGate)));
 
                 // Output gate: dL/d(outputGateInput) = dL/do_t * o_t * (1 - o_t)
-                pNeuron->setGateDelta(3, dLdo * OutputGateActivationPolicy::activationFunctionDerivative(oGate));
+                pNeuron->setGateDelta(3, detail::LimitedProduct<ValueType>::of(dLdo, OutputGateActivationPolicy::activationFunctionDerivative(oGate)));
             }
         }
 
@@ -2743,20 +2724,6 @@ namespace tinymind {
         static const size_t NumberOfBiasNeuronsInLayer = 0;
         static const size_t RecurrentLayerRecurrentConnectionDepth = RecurrentConnectionDepth;
 
-        ValueType getOutputValueForOutgoingConnection(const size_t connection) const
-        {
-            size_t bufferIndex;
-            ValueType sum(0);
-
-            for (size_t neuron = 0; neuron < NumberOfNeurons; ++neuron)
-            {
-                bufferIndex = neuron * sizeof(NeuronType);
-                const NeuronType* pNeuron = reinterpret_cast<const NeuronType*>(&this->mNeuronsBuffer[bufferIndex]);
-                sum += pNeuron->getOutputValueForConnection(connection);
-            }
-
-            return sum;
-        }
         
         void setOutputValueForOutgoingConnection(const size_t connection, const ValueType& value)
         {
@@ -2803,8 +2770,7 @@ namespace tinymind {
 
             for (size_t neuron = 0; neuron < NumberOfNeurons; ++neuron)
             {
-                sum = previousLayer.getBiasNeuronValueForOutgoingConnection(neuron);
-                sum += previousLayer.getOutputValueForOutgoingConnection(neuron);
+                sum = previousLayer.getWeightedSumWithBiasForOutgoingConnection(neuron).value();
 
                 activation = TransferFunctionsPolicy::outputNeuronActivationFunction(sum);
                 this->setPreActivationForNeuron(neuron, sum);
@@ -2838,8 +2804,7 @@ namespace tinymind {
 
             for (size_t neuron = 0; neuron < NumberOfNeurons; ++neuron)
             {
-                values[neuron] = previousLayer.getBiasNeuronValueForOutgoingConnection(neuron);
-                values[neuron] += previousLayer.getOutputValueForOutgoingConnection(neuron);
+                values[neuron] = previousLayer.getWeightedSumWithBiasForOutgoingConnection(neuron).value();
             }
 
             TransferFunctionsPolicy::outputNeuronActivationFunction(&values[0], &results[0], NumberOfNeurons);
@@ -4832,10 +4797,7 @@ namespace tinymind {
         // ClassifierOutputLayer::feedForward.
         ValueType outputPreActivationForNeuron(const size_t outputNeuron) const
         {
-            ValueType sum = this->mLastHiddenLayer.getBiasNeuronValueForOutgoingConnection(outputNeuron);
-            sum += this->mLastHiddenLayer.getOutputValueForOutgoingConnection(outputNeuron);
-
-            return sum;
+            return this->mLastHiddenLayer.getWeightedSumWithBiasForOutgoingConnection(outputNeuron).value();
         }
 
     protected:

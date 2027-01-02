@@ -22,10 +22,9 @@ pollutant signal.
   error is inside `ZeroToleranceCalculator`'s dead-band (1/128 of full scale)
   is skipped, so once every sample is inside it the weights stop moving; the
   state is reset at every epoch start, so any later epoch would repeat that one
-  exactly. On the synthetic series this happens at epoch 28. A tighter band
-  does not help: on this seed, bands of 64, 8 and 1 LSB gave held-out MAEs of
-  0.08 to 0.58 against 0.070, because the learning rate was tuned with the 1/128
-  band in place
+  exactly. On the synthetic series this happens at epoch 26. A tighter band
+  is not reliably better: on this seed, bands of 64, 8 and 1 LSB used all 15000
+  epochs and gave held-out MAEs of 0.058, 0.098 and 0.084 against 0.070
 
 The model is trained on all but the last 200 hours; those held-out hours are then
 forecast **one step ahead** (predict hour `t+1` from the true hour `t`) and
@@ -59,7 +58,7 @@ make run
 make plot      # needs matplotlib; a venv/pyenv works if it is not already in your Python
 ```
 
-`make run` trains for at most 15000 epochs and stops after 28 on the synthetic
+`make run` trains for at most 15000 epochs and stops after 26 on the synthetic
 series (well under a second in release mode). You can override the epoch limit
 and learning rate for quick experiments:
 
@@ -76,8 +75,8 @@ cd output && ./air_quality 8000 0.3    # epochs, learning rate
   loss over epochs, and the forecast vs actual over the held-out hours (annotated
   with the mean absolute error)
 
-Expected (seed = 7, synthetic series): training stops after 28 epochs, the loss
-having fallen from ~0.015 to ~0.0016, and the predicted line clearly tracks the daily
+Expected (seed = 7, synthetic series): training stops after 26 epochs, the loss
+having fallen from ~0.015 to ~0.0015, and the predicted line clearly tracks the daily
 rise-and-fall of the true series (amplitude is mildly damped at the tallest
 peaks, the classic RNN-on-noisy-series behavior), with a one-step-ahead MAE
 around 0.070 in concentration units over a series spanning ~1.3–3.0.

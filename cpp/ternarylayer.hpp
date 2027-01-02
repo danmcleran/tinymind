@@ -126,7 +126,7 @@ namespace tinymind {
         {
             for (size_t j = 0; j < OutputSize; ++j)
             {
-                ValueType sum = mBias[j];
+                detail::ExactSum<ValueType> sum(mBias[j]);
                 const size_t baseIdx = j * InputSize;
 
                 for (size_t i = 0; i < InputSize; ++i)
@@ -134,16 +134,16 @@ namespace tinymind {
                     const uint8_t tw = detail::getTernaryValue(mPackedWeights, baseIdx + i);
                     if (tw == detail::TERNARY_POS)
                     {
-                        sum += input[i];
+                        sum.add(input[i]);
                     }
                     else if (tw == detail::TERNARY_NEG)
                     {
-                        sum -= input[i];
+                        sum.subtract(input[i]);
                     }
                     // TERNARY_ZERO: skip (no operation)
                 }
 
-                output[j] = sum;
+                output[j] = sum.value();
             }
         }
 
@@ -190,7 +190,7 @@ namespace tinymind {
                 {
                     // STE: gradient passes through ternarization
                     // Gradient for latent weight: delta * input[i]
-                    mLatentGradients[baseIdx + i] = delta * input[i];
+                    mLatentGradients[baseIdx + i] = detail::LimitedProduct<ValueType>::of(delta, input[i]);
 
                     // Propagate to input using ternary weight
                     if (inputDeltas != nullptr)
@@ -198,11 +198,11 @@ namespace tinymind {
                         const uint8_t tw = detail::getTernaryValue(mPackedWeights, baseIdx + i);
                         if (tw == detail::TERNARY_POS)
                         {
-                            inputDeltas[i] += delta;
+                            inputDeltas[i] = detail::LimitedAddition<ValueType>::of(inputDeltas[i], delta);
                         }
                         else if (tw == detail::TERNARY_NEG)
                         {
-                            inputDeltas[i] -= delta;
+                            inputDeltas[i] = detail::LimitedDifference<ValueType>::of(inputDeltas[i], delta);
                         }
                     }
                 }
@@ -217,11 +217,11 @@ namespace tinymind {
         {
             for (size_t i = 0; i < TotalTernaryWeights; ++i)
             {
-                mLatentWeights[i] += multiplyRoundNearest(learningRate, mLatentGradients[i]);
+                mLatentWeights[i] = detail::RoundedOnce<ValueType>::sumWithProduct(mLatentWeights[i], learningRate, mLatentGradients[i]);
             }
             for (size_t j = 0; j < OutputSize; ++j)
             {
-                mBias[j] += multiplyRoundNearest(learningRate, mBiasGradients[j]);
+                mBias[j] = detail::RoundedOnce<ValueType>::sumWithProduct(mBias[j], learningRate, mBiasGradients[j]);
             }
 
             // Re-ternarize

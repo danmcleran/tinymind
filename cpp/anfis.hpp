@@ -593,7 +593,7 @@ namespace tinymind {
             : mPremiseParameters(premiseParameters),
               mRuleTable(ruleTable),
               mConsequentParameters(consequentParameters),
-              mTotalFiringStrength(anfis_detail::zero<ValueType>())
+              mTotalFiringStrength()
         {
             for (size_t i = 0; i < NumberOfMembershipFunctions; ++i)
             {
@@ -628,7 +628,7 @@ namespace tinymind {
 
             computeMembershipGrades(input);
 
-            TotalType total(zeroValue);
+            TotalType total;
 
             for (size_t rule = 0; rule < NumberOfRules; ++rule)
             {
@@ -652,7 +652,7 @@ namespace tinymind {
 
             for (size_t out = 0; out < NumberOfOutputs; ++out)
             {
-                TotalType weightedSum(zeroValue);
+                detail::ExactSum<ValueType> weightedSum;
 
                 for (size_t rule = 0; rule < NumberOfRules; ++rule)
                 {
@@ -687,7 +687,7 @@ namespace tinymind {
                 return anfis_detail::zero<ValueType>();
             }
 
-            return TotalType(mFiringStrengths[rule]).dividedBy(mTotalFiringStrength);
+            return detail::ExactSum<ValueType>(mFiringStrengths[rule]).dividedBy(mTotalFiringStrength);
         }
 
         /**
@@ -733,7 +733,7 @@ namespace tinymind {
         // In fixed point, sums over the rules are formed in a wider integer:
         // two rules that both answer 100 already have a weighted sum of 200,
         // which Q8.8 does not have, although the output is 100.
-        typedef detail::LimitedDot<ValueType, NumberOfRules> TotalType;
+        typedef detail::ValueTotal<ValueType> TotalType;
 
         ValueType const* const mPremiseParameters;
         uint8_t const* const mRuleTable;
@@ -783,7 +783,7 @@ namespace tinymind {
                     return zeroValue;
                 }
 
-                firingStrength = firingStrength * grade;
+                firingStrength = detail::LimitedProduct<ValueType>::of(firingStrength, grade);
             }
 
             return firingStrength;
@@ -798,7 +798,7 @@ namespace tinymind {
                 return mConsequentParameters[base];
             }
 
-            detail::LimitedDot<ValueType, NumberOfInputs> result(mConsequentParameters[base + NumberOfInputs]); // constant term
+            detail::ExactSum<ValueType> result(mConsequentParameters[base + NumberOfInputs]); // constant term
 
             for (size_t i = 0; i < NumberOfInputs; ++i)
             {

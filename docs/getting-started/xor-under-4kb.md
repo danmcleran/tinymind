@@ -156,20 +156,22 @@ You can see the weights training through time, as well as the error reducing thr
 
 # Determining Neural Network Size
 
-To determine how much space the neural network code and data occupies:
+[`xornet_size.cpp`](https://github.com/danmcleran/tinymind/blob/master/examples/xor/xornet_size.cpp) holds the same network and every function a program calls on it: construction with random weights, prediction and training. `make size` compiles it and prints what it takes. For an Arm Cortex-M4:
 
 ```bash
-make release
-size output/xornet.o output/lookupTables.o
+cd examples/xor
+make size SIZE_CC=arm-none-eabi-g++ SIZE=arm-none-eabi-size \
+    SIZE_FLAGS="-mcpu=cortex-m4 -mthumb -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics"
 ```
 
 ```
-text   data    bss    dec    hex filename
-1579      0    612   2191    88f output/xornet.o
- 800      0      0    800    320 output/lookupTables.o
+   text	   data	    bss	    dec	    hex	filename
+   2332	      8	    452	   2792	    ae8	./output/trainable.o
+    822	      4	    156	    982	    3d6	./output/inference.o
+    768	      0	      0	    768	    300	./output/tables.o
 ```
 
-The neural network object plus the Q16.16 tanh and sigmoid LUTs occupy roughly **2.4 KB of flash** (`text`) -- comfortably under 4KB. (`bss` is zero-initialized RAM; `data` is initialized RAM.) The exact bytes shift with compiler version and flags; the point is the order of magnitude.
+A network that learns on the device takes 2,332 bytes of code and 768 bytes of sigmoid and tanh tables, **3.1 KB of program memory**, and **460 bytes of RAM** (`data` and `bss`): under 4KB in all. These figures are from GCC 13.2 at `-Os`. At `-O2` the code grows to 3,128 bytes, and the Cortex-M0+ needs 2,502 bytes at `-Os` and 4,264 at `-O2`. Its 64-bit multiplication comes from the compiler's runtime library, which the program links once.
 
 # Trainable vs. Inference-Only Footprint
 
@@ -184,12 +186,12 @@ typedef tinymind::MultilayerPerceptron<ValueType, 2, 1, 4, 1, TransferFunctionsT
 typedef tinymind::MultilayerPerceptron<ValueType, 2, 1, 4, 1, TransferFunctionsType, false> InferenceNet;
 ```
 
-Compiling the same 2->4->1 Q16.16 network both ways (a single translation unit that instantiates the network and exercises it, `g++ -O3`) gives:
+`make size` above compiles the same 2->4->1 Q16.16 network both ways:
 
-| Build | code (`text`) | RAM (`bss`) |
+| Build, Cortex-M4 at `-Os` | code (`text`) | RAM (`data` + `bss`) |
 |-------|---------------|-------------|
-| Trainable (`feedForward` + `trainNetwork`) | ~5,180 bytes | 640 bytes |
-| Inference-only (`feedForward` only)        | ~1,730 bytes | 208 bytes |
+| Trainable (`feedForward` + `trainNetwork`) | 2,332 bytes | 460 bytes |
+| Inference-only (`feedForward` only)        | 822 bytes | 160 bytes |
 
 Inference-only is about **a third of the code and a third of the RAM**. So the "under 4KB" milestone is the cost of a self-contained network that *learns* on the microcontroller; if you train on a host and ship only the weights, the deployed model is dramatically smaller. The usual workflow is exactly that: train (here, or in PyTorch -- see the [PyTorch import examples](https://github.com/danmcleran/tinymind/tree/master/examples/pytorch)), then deploy inference-only.
 

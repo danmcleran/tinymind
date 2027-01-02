@@ -68,17 +68,17 @@ The [gas sensor drift example]({{ site.baseurl }}/examples/gas_sensor_drift) ada
 
 | Method | 1 per class | 5 per class |
 |---|---|---|
-| No adaptation | 0.766 &plusmn; 0.097 | 0.765 &plusmn; 0.097 |
-| `PrototypeHead` | 0.985 &plusmn; 0.008 | 0.998 &plusmn; 0.002 |
-| `DenseHead` | 0.936 &plusmn; 0.025 | 0.988 &plusmn; 0.005 |
-| Backbone biases only | 0.876 &plusmn; 0.039 | 0.969 &plusmn; 0.015 |
-| Biases + `DenseHead` | 0.940 &plusmn; 0.026 | 0.989 &plusmn; 0.006 |
-| Re-normalized inputs (whole batch, unlabelled) | 0.924 &plusmn; 0.052 | 0.924 &plusmn; 0.052 |
+| No adaptation | 0.770 &plusmn; 0.054 | 0.770 &plusmn; 0.054 |
+| `PrototypeHead` | 0.987 &plusmn; 0.007 | 0.998 &plusmn; 0.002 |
+| `DenseHead` | 0.937 &plusmn; 0.017 | 0.988 &plusmn; 0.005 |
+| Backbone biases only | 0.881 &plusmn; 0.022 | 0.966 &plusmn; 0.015 |
+| Biases + `DenseHead` | 0.943 &plusmn; 0.014 | 0.988 &plusmn; 0.005 |
+| Re-normalized inputs (whole batch, unlabelled) | 0.929 &plusmn; 0.043 | 0.929 &plusmn; 0.043 |
 
 How to choose:
 
 - **Start with `PrototypeHead`** when the frozen model's embedding still separates the classes and they have only moved: drift, a new user, few-shot classes. It is the cheapest to run and was the most accurate here.
-- **Use `DenseHead`** when the head must keep what it knew while it learns something new. After adapting to the drifted batch it still classified the original batch perfectly; the `PrototypeHead`, which moves its class means, did not (0.70 to 0.75 over the 10 seeds).
+- **Use `DenseHead`** when the head must keep what it knew while it learns something new. After adapting to the drifted batch it still classified the original batch perfectly; the `PrototypeHead`, which moves its class means, did not (0.72 to 0.77 on average over the 10 seeds).
 - **Adapt more than the head** when the embedding itself stops separating the classes. On this data it never did, so the biases added almost nothing. Published work on real data (TinyTL, MCUNetV3, BioTrain) finds that updating more than the last layer gives higher accuracy than the last layer alone.
 
 ## Memory, against training the whole network

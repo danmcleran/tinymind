@@ -27,6 +27,7 @@
 #include <cstddef>
 #include "constants.hpp"
 #include "interpolate.hpp"
+#include "widearithmetic.hpp"
 
 namespace tinymind {
 
@@ -193,7 +194,10 @@ namespace tinymind {
                     {
                         const ValueType alpha = (x - leftKnot) / denom;
                         const ValueType oneMinusAlpha = Constants<ValueType>::one() - alpha;
-                        d[j] = oneMinusAlpha * d[j - 1] + alpha * d[j];
+                        detail::ExactSum<ValueType> sum;
+                        sum.add(oneMinusAlpha, d[j - 1]);
+                        sum.add(alpha, d[j]);
+                        d[j] = sum.value();
                     }
                 }
             }

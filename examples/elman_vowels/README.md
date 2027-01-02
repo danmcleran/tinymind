@@ -38,13 +38,15 @@ speaker is the argmax.
 | float64 |        4936 B  |        92.97% |
 | Q16.16  |        2468 B  |        92.97% |
 | Q8.8    |     **1234 B** |    **92.97%** |
-| Q4.4    |         617 B  |        58.92% |
+| Q4.4    |      **617 B** |        92.70% |
 
 **Q8.8 matches double-precision accuracy exactly** with 4× smaller weights —
 the entire 617-weight network fits in 1.2 KB, with no FPU required at
-inference. Q4.4 (1/16 resolution, ±8 range) is below what this network needs:
-none of the weights clip, but the accumulated resolution loss through the
-recurrent loop collapses accuracy. The original paper's baseline on this
+inference. Q4.4 (1/16 resolution, ±8 range) loses one utterance more, 343 of
+370 correct against 344, in half the memory. It scored 58.92% up to v29.6, when
+each product in a layer's sum was rounded down before it was added: with 29
+terms per neuron that cost about one whole unit per sum. Sums are now formed
+exactly and rounded once. The original paper's baseline on this
 dataset is 94.1% (Kudo, Toyama & Shimbo, 1999); this 617-weight Elman network
 comes within about a point of it.
 

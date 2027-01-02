@@ -24,6 +24,7 @@
 
 #include "include/tinymind_mean.hpp"
 #include "include/tinymind_traits.hpp"
+#include "widearithmetic.hpp"
 
 #include <cstddef>
 
@@ -115,7 +116,7 @@ namespace tinymind {
 
             for (size_t i = 0; i < OutputSize; ++i)
             {
-                inputDeltas[mArgMaxIndices[i]] += outputDeltas[i];
+                inputDeltas[mArgMaxIndices[i]] = detail::LimitedAddition<ValueType>::of(inputDeltas[mArgMaxIndices[i]], outputDeltas[i]);
             }
         }
 
@@ -216,7 +217,7 @@ namespace tinymind {
 
                     for (size_t k = 0; k < PoolSize; ++k)
                     {
-                        inputDeltas[inputStart + k] += grad;
+                        inputDeltas[inputStart + k] = detail::LimitedAddition<ValueType>::of(inputDeltas[inputStart + k], grad);
                     }
                 }
             }

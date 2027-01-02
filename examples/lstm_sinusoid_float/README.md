@@ -61,8 +61,8 @@ make plot   # renders output/lstm_sinusoid_float.png (needs matplotlib)
 `make run` also prints the RMS error of each curve against the true sinusoid
 (seed 7):
 
-- **one-step-ahead:** double 0.0058, Q16.16 0.0044
-- **free-run:** double 0.0142, Q16.16 0.0116
+- **one-step-ahead:** double 0.0058, Q16.16 0.0051
+- **free-run:** double 0.0142, Q16.16 0.0083
 
 Both precisions lie on the sinusoid in both modes, and the free run holds
 amplitude and phase through both periods. Across seeds 1 to 8 the one-step RMS
@@ -80,8 +80,9 @@ With momentum 0.5 and acceleration 0.0625 the Q16.16 network used to diverge
 when trained on every step: the fixed-point momentum product rounded a one-LSB
 delta weight back to itself, so every weight drifted by an LSB per step whatever
 the gradient. The momentum terms now round toward zero and the network
-converges with momentum as well, but at this learning rate it ends less
-accurate than plain SGD (Q16.16 one-step RMS 0.017 against 0.0044).
+converges with momentum as well, about as accurately one step ahead (Q16.16 RMS
+0.0047 against 0.0051 with plain SGD) and less accurately in the free run
+(0.022 against 0.0083).
 
 The matplotlib style comes from the shared
 [`examples/plotting/tinymind_plot.py`](../plotting) module; install it into an

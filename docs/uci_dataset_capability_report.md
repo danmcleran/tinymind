@@ -55,7 +55,7 @@ offline in float and then sweeps fixed-point formats to find the smallest one
 - **Dataset:** [UCI Optical Recognition of Handwritten Digits](https://archive.ics.uci.edu/dataset/80/optical+recognition+of+handwritten+digits) — 8×8 bitmaps (64 px, 0..16) · 10-class.
 - **Model:** MLP 64→32→10, ReLU hidden, 10 sigmoid (argmax). Per-pixel z-score with constant-zero guard, 60k iters.
 - **Data:** ships real data (`optdigits.tra` 3823 rows + `optdigits.tes` 1797 rows).
-- **Result:** ~96% test accuracy (1729/1797). Real 64-feature image task in fixed-point.
+- **Result:** ~96% test accuracy (1728/1797). Real 64-feature image task in fixed-point.
 - [`examples/optical_digits`](https://github.com/danmcleran/tinymind/tree/master/examples/optical_digits) · [page]({{ site.baseurl }}/examples/optical_digits)
 - **int8 CNN from ONNX:** a residual CNN trained in PyTorch, quantized by ONNX Runtime and run from a generated `model.hpp` reaches 97.0% (1743/1797) with all activations in a 1,024-byte arena. [`examples/onnx_digits_int8`](https://github.com/danmcleran/tinymind/tree/master/examples/onnx_digits_int8) · [page]({{ site.baseurl }}/examples/onnx_digits_int8)
 
@@ -70,14 +70,14 @@ offline in float and then sweeps fixed-point formats to find the smallest one
 - **Dataset:** [UCI HAR Using Smartphones](https://archive.ics.uci.edu/dataset/240) — tri-axial accelerometer · activity classes.
 - **Model:** Q16.16 **LSTM** 3→16 (tanh)→4 sigmoid, stateful per 32-step window, argmax at final step. Classes: WALKING / WALKING_UPSTAIRS / WALKING_DOWNSTAIRS / SITTING.
 - **Data:** optional real data (long-format `har.csv`); else synthesizes accelerometer windows in which upstairs and downstairs are time reversals of each other, so only sample order separates them.
-- **Result:** 76.5% test accuracy (153/200) on the default seed and 89.6% ± 10.4% over 10 seeds, against 50% with only the readout trained and 52.5% for a nearest centroid on per-axis mean + std. `LstmNeuralNetwork<>` for sequence classification.
+- **Result:** 100% test accuracy (200/200) on the default seed and 87.0% ± 20.1% over 10 seeds, against 50% with only the readout trained and 52.5% for a nearest centroid on per-axis mean + std. `LstmNeuralNetwork<>` for sequence classification.
 - [`examples/har_activity`](https://github.com/danmcleran/tinymind/tree/master/examples/har_activity) · [page]({{ site.baseurl }}/examples/har_activity)
 
 ### Japanese Vowels — recurrent (Elman), offline-float → fixed-point sweep
 - **Dataset:** [UCI Japanese Vowels](https://archive.ics.uci.edu/dataset/128/japanese+vowels) — 9 speakers · 12 LPC cepstrum coeffs · 7–29 frame sequences · 270 train / 370 test.
 - **Model:** `ElmanNeuralNetwork` 12→16 (tanh, recurrent)→9 sigmoid, per-frame scores summed over the utterance, argmax speaker. z-score/3 input scaling.
 - **Data:** ships real data (`ae.train` / `ae.test`).
-- **Result:** the deployment-flow demo — trained offline in **double**, then swept across fixed-point formats. **Q8.8 matches double-precision accuracy exactly (92.97%)** in 1.2 KB of weights (4× smaller); Q4.4 collapses. About a point below the Kudo et al. 1999 paper baseline (94.1%).
+- **Result:** the deployment-flow demo — trained offline in **double**, then swept across fixed-point formats. **Q8.8 matches double-precision accuracy exactly (92.97%)** in 1.2 KB of weights (4× smaller); Q4.4 scores 92.70% in 617 bytes. About a point below the Kudo et al. 1999 paper baseline (94.1%).
 - [`examples/elman_vowels`](https://github.com/danmcleran/tinymind/tree/master/examples/elman_vowels) · [page]({{ site.baseurl }}/examples/elman_vowels)
 
 ### Air Quality Forecasting — recurrent (LSTM)
@@ -91,7 +91,7 @@ offline in float and then sweeps fixed-point formats to find the smallest one
 - **Dataset:** [UCI Gas Sensor Array Drift](https://archive.ics.uci.edu/dataset/224) — 16 chemo-resistive sensors × 8 features, 36 months / 10 batches · 6-gas classification.
 - **Model:** MLP 128→32→6, ReLU hidden, 6 sigmoid (argmax). Train on batch 1, evaluate every later batch; normalization fixed to batch-1 stats (deliberately *not* drift-corrected).
 - **Data:** synthetic, UCI-inspired (per-batch multiplicative gain + additive offset stand in for sensor aging).
-- **Result:** accuracy decays from ~1.0 (batch 1) to ~0.79 (batch 10) — the drift curve is the point.
+- **Result:** accuracy decays from ~1.0 (batch 1) to ~0.81 (batch 10) — the drift curve is the point.
 - [`examples/gas_sensor_drift`](https://github.com/danmcleran/tinymind/tree/master/examples/gas_sensor_drift) · [page]({{ site.baseurl }}/examples/gas_sensor_drift)
 
 ---
