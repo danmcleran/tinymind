@@ -168,6 +168,82 @@ def network(torch, rng, shape):
     return Net()
 
 
+def network_1d(torch, rng, shape):
+    """The same for an input of [1, C, L]: PyTorch's 1D layers."""
+    nn, F = torch.nn, torch.nn.functional
+
+    def rand(lo, hi):
+        return int(rng.integers(lo, hi))
+
+    class Net(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.steps, self.parts, x = [], nn.ModuleList(), torch.zeros(shape)
+            for k in range(rand(2, 7)):
+                c, length = x.shape[1:]
+                kernel, stride, act = rand(1, min(length, 6) + 1), rand(1, 4), [F.relu, torch.tanh, lambda v: v][rand(0, 3)]
+                pad, op = rand(0, kernel // 2 + 1), "conv" if k == 0 else str(rng.choice(
+                    ["conv", "dw", "tconv", "residual", "gate", "maxpool", "avgpool", "scale", "slice", "pad", "concat", "prelu"]))
+                part, function = nn.Identity(), None
+                if op == "conv":
+                    part = nn.Conv1d(c, rand(1, 9), kernel, stride, pad, dilation=rand(1, 3))
+                    function = lambda m, v, act=act: act(m(v))
+                elif op == "dw":
+                    part = nn.Conv1d(c, c * rand(1, 3), kernel, stride, pad, groups=c)
+                    function = lambda m, v, act=act: act(m(v))
+                elif op == "tconv":
+                    part = nn.ConvTranspose1d(c, rand(1, 5), kernel, stride, pad)
+                    function = lambda m, v, act=act: act(m(v))
+                elif op == "residual":
+                    part = nn.Conv1d(c, c, 3, padding=1)
+                    function = lambda m, v, act=act: act(v + m(v))
+                elif op == "gate":
+                    part = nn.Conv1d(c, c, 1)
+                    function = lambda m, v: v * torch.sigmoid(m(v.mean(2, keepdim=True)))
+                elif op == "maxpool":
+                    function = lambda m, v, a=(kernel, stride, pad): F.max_pool1d(v, *a)
+                elif op == "avgpool":
+                    function = lambda m, v, a=(kernel, stride, pad): F.avg_pool1d(v, *a)
+                elif op == "scale":
+                    part = nn.ParameterList([nn.Parameter(torch.randn([(1, 1, 1), (1, c, 1), (1, c, length)][rand(0, 3)]))])
+                    function = lambda m, v: v * m[0]
+                elif op == "slice":
+                    function = lambda m, v, axis=rand(1, 3): v.narrow(axis, 1, v.shape[axis] - 1)
+                elif op == "pad":
+                    function = lambda m, v, a=(rand(0, 3), rand(0, 3)): F.pad(v, a)
+                elif op == "concat":
+                    function = lambda m, v: torch.cat([v, torch.sigmoid(v)], 1)
+                elif op == "prelu":
+                    part = nn.PReLU(c)
+                    function = lambda m, v: m(v)
+                try:
+                    with torch.no_grad():
+                        y = function(part.eval(), x)
+                except (RuntimeError, ValueError):      # the kernel does not fit
+                    continue
+                if min(y.shape) < 1 or y.numel() > 3000:
+                    continue
+                self.parts.append(part)
+                self.steps.append((function, len(self.parts) - 1))
+                x = y
+            self.tail = str(rng.choice(["map", "dense", "pooled", "conv"]))
+            self.dense = nn.Linear(x.shape[1] if self.tail == "pooled" else x[0].numel(), 5)
+            self.point = nn.Conv1d(x.shape[1], 2, 1)
+            for p in self.parameters():
+                p.data = torch.randn(p.shape) * 0.5
+
+        def forward(self, x):
+            for function, part in self.steps:
+                x = function(self.parts[part], x)
+            if self.tail == "dense":
+                return self.dense(x.flatten(1))
+            if self.tail == "pooled":
+                return self.dense(F.adaptive_avg_pool1d(x, 1).squeeze(-1))
+            return self.point(x) if self.tail == "conv" else x
+
+    return Net()
+
+
 def run_seed(T, seed, directory):
     """(verdict, detail) for one model."""
     import numpy as np
@@ -177,7 +253,12 @@ def run_seed(T, seed, directory):
     torch.manual_seed(seed)
     shape = (1, int(rng.integers(1, 5)), int(rng.integers(3, 13)), int(rng.integers(3, 13)))
     fmt, per_channel = str(rng.choice(["QDQ", "QOperator"], p=[0.75, 0.25])), bool(rng.random() < 0.5)
-    net, opset = network(torch, rng, shape), int(rng.choice([13, 14, 17]))
+    opset = int(rng.choice([13, 14, 17]))
+    if rng.random() < 0.25:
+        shape = (1, shape[1], int(rng.integers(3, 41)))
+        net = network_1d(torch, rng, shape)
+    else:
+        net = network(torch, rng, shape)
     try:
         path = T.export_and_quantize(net, shape, directory, fmt, per_channel, "m", opset=opset)
     except Exception as e:      # the exporter's or the quantizer's own limits
@@ -202,8 +283,8 @@ def run_seed(T, seed, directory):
         q = np.clip(np.rint(rng.standard_normal(shape) / scale) + zero, -128, 127).astype(int)
         y = session.run(None, {session.get_inputs()[0].name: ((q - zero) * scale).astype(np.float32)})[0]
         y = np.clip(np.rint(y / last.output_scale) + last.output_zp, -128, 127).astype(int)
-        want.append((y.transpose(0, 2, 3, 1) if y.ndim == 4 else y).reshape(-1))
-        text = " ".join(map(str, q.transpose(0, 2, 3, 1).reshape(-1)))
+        want.append(np.moveaxis(y, 1, -1).reshape(-1))
+        text = " ".join(map(str, np.moveaxis(q, 1, -1).reshape(-1)))
         ran = subprocess.run([exe], input=text, capture_output=True, text=True, check=True)
         got.append(np.array([int(v) for v in ran.stdout.split()]))
     want, got = np.array(want), np.array(got)

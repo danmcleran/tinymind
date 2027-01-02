@@ -3059,6 +3059,22 @@ def _emit_adaptation(p: list, layers, adapted: list, chunks: list, step: int, ac
              "    {\n" + ("        (void)arena;\n" if unused_arena else "") + "".join(adapted_chunks) + "    }\n")
 
 
+def largest_pad_band(layers, element_size: int) -> tuple:
+    """(bytes, layer name) of the largest buffer of padded input rows that a
+    convolution keeps on the stack, or (0, ""): KernelHeight rows, of one
+    channel at a time in a depthwise layer."""
+    best = (0, "")
+    for layer in layers:
+        g = layer.geometry
+        if layer.op_type not in ("Conv", "DepthwiseConv") or not any(
+                g.get(k, 0) for k in ("PadTop", "PadLeft", "PadBottom", "PadRight")):
+            continue
+        row = g["InputWidth"] + g["PadLeft"] + g["PadRight"]
+        size = g["KernelHeight"] * row * (g["InputChannels"] if layer.op_type == "Conv" else 1) * element_size
+        best = max(best, (size, ti.sanitize(layer.name)), key=lambda b: b[0])
+    return best
+
+
 def emit_model_header(path: str, namespace: str, layers, weights_header: str,
                       alignment: int = 4, in_place: bool = True, int4_dense: bool = False,
                       nested_namespace: Optional[str] = None, activation_bits: int = 8,
@@ -3493,6 +3509,10 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
     p.append(f"    // Model interface. input and output are caller-owned {act} buffers in\n"
              "    // NHWC order; arena is caller-owned scratch of kModelArenaSize bytes,\n"
              "    // aligned to kModelArenaAlignment, overlapping neither of them.\n")
+    band, name = largest_pad_band(layers, int(act == "int16_t") + 1)
+    p.append("    // forward() also uses the stack, which kModelArenaSize does not count"
+             + (f":\n    // the padded rows of {name} alone take {band} bytes of it." if band else ".") +
+             " Measure it with\n    // -fstack-usage before you size a task's stack.\n")
     p.append(f"    typedef {act} ModelActivationType;\n")
     if train is not None:
         fmt = train_format(train_value_type)

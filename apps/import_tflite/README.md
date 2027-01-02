@@ -23,6 +23,20 @@ tests compare the generated program with TFLM's own interpreter.
 Reading a model needs only numpy: `tflite_flatbuffer.py` decodes the
 flatbuffer without TensorFlow.
 
+## Will my model import?
+
+| Your model | |
+|---|---|
+| int8 from `TFLiteConverter` with a representative dataset and `TFLITE_BUILTINS_INT8` | yes |
+| The same with int16 activations (16x8) | yes, see [16x8 models](#16x8-models) |
+| A float or float16 model, dynamic-range quantization, or uint8 | no: convert it with full-integer quantization first |
+| `Conv2D`, `DepthwiseConv2D`, `Conv1D`, `Dense`, pooling, residual adds, concatenations | yes |
+| An `LSTM` | only as the fused `UNIDIRECTIONAL_SEQUENCE_LSTM`, see [Supported operators](#supported-operators) |
+| More than one input, or more than one output | no, except the outputs of SSD post-processing |
+
+Every refusal is a `ValueError` that names the operator and the reason.
+[Supported operators](#supported-operators) has the full list.
+
 ## Rounding
 
 TFLM rescales an int32 accumulator by a multiplier and a shift. Until
@@ -78,6 +92,10 @@ Then, in C++ (built with `TINYMIND_ENABLE_QUANTIZATION=1`; `FLOAT=0` and
 alignas(mymodel::kModelArenaAlignment) int8_t arena[mymodel::kModelArenaSize];
 mymodel::forward(input, output, arena);   // int8 NHWC in, int8 out
 ```
+
+`kModelArenaSize` does not include the stack; the ONNX importer's README
+explains how to measure it, and a comment at the top of `model.hpp` names the
+model's largest stack buffer.
 
 `--train LAYER=WHAT` (repeatable; `WHAT` is `bias`, `weights` or a list of
 output channels such as `0,2`) generates a trainable model, with

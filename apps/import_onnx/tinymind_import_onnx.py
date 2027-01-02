@@ -327,12 +327,32 @@ def avg_pool_weight(area: int) -> int:
 
 
 def sanitize(name: str) -> str:
-    """Map an ONNX name to a C++ identifier fragment."""
+    """Map an ONNX name to a C++ identifier: "/0/Conv", the first layer of a
+    PyTorch nn.Sequential, is layer_0_Conv."""
     out = []
     for ch in name:
-        out.append(ch if (ch.isalnum() or ch == "_") else "_")
+        out.append(ch if ((ch.isascii() and ch.isalnum()) or ch == "_") else "_")
     text = "".join(out).strip("_")
-    return text if text else "layer"
+    if not text:
+        return "layer"
+    return f"layer_{text}" if text[0].isdigit() else text
+
+
+def unique_names(layers: list) -> None:
+    """Renames layers so that no two have the same C++ name: "fc.1" and
+    "fc_1" are both fc_1, and the second becomes fc_1_2."""
+    taken = {sanitize(layer.name) for layer in layers}
+    seen = set()
+    for layer in layers:
+        name = sanitize(layer.name)
+        if name in seen:
+            k = 2
+            while f"{name}_{k}" in taken:
+                k += 1
+            name = f"{name}_{k}"
+            taken.add(name)
+            layer.name = name
+        seen.add(name)
 
 
 def bias_to_int32(real: float, scale: float, name: str, channel: int) -> int:
@@ -385,6 +405,168 @@ def _finish_weight_layer(op_type, name, input_name, input_scale, input_zp,
         weight=weight_q.astype(np.int8), weight_scale=scales[0], weight_scales=scales,
         per_channel=per_channel, bias=bias_q, bias_scale=input_scale * scales[0],
         multipliers=multipliers, shifts=shifts, geometry=geometry)
+
+# Operators that treat every value of a [N, C, L] tensor alike, or take a
+# constant that broadcasts to it.
+_ONE_D_ELEMENTWISE = ("QuantizeLinear", "DequantizeLinear", "Identity", "Relu", "Sigmoid", "Tanh", "HardSigmoid",
+                      "HardSwish", "LeakyRelu", "Elu", "Gelu", "Clip", "Add", "Sub", "Mul", "Max", "Min", "PRelu",
+                      "QLinearAdd", "QLinearMul", "QLinearSigmoid", "QLinearLeakyRelu", "QLinearConcat", "Concat",
+                      "Split", "Slice", "Pad", "Softmax", "QLinearSoftmax", "ReduceMean", "ReduceMax",
+                      "GlobalAveragePool", "QLinearGlobalAveragePool")
+_ONE_D_POOLS = ("MaxPool", "AveragePool", "QLinearAveragePool")
+
+
+def one_d_to_maps(graph, inits: dict, shapes: dict, folded: set) -> None:
+    """Turns the 1D operators of a graph (PyTorch's Conv1d, MaxPool1d, ...)
+    into 2D ones over maps of height 1, which is how tinymind runs them: each
+    [N, C, L] tensor becomes [N, C, 1, L] in `shapes`, and each operator that
+    reads one gets its kernel, pads and axes for four dimensions. Edits the
+    nodes and the constants in place; `folded` are the tensors whose nodes
+    were evaluated already. Raises ValueError for an operator with
+    no such form. A graph without 1D operators stays as it is."""
+    import numpy as np
+    import onnx
+
+    made_by = {out: node for node in graph.node for out in node.output}
+
+    def label(node):
+        return sanitize(node.name if node.name else node.output[0])
+
+    def constant(tensor):
+        """The initializer behind a tensor, through a DequantizeLinear."""
+        while tensor not in inits and tensor in made_by and made_by[tensor].op_type in ("DequantizeLinear", "Identity"):
+            tensor = made_by[tensor].input[0]
+        return tensor if tensor in inits else None
+
+    def weight(node):
+        index = {"Conv": 1, "ConvTranspose": 1, "QLinearConv": 3}.get(node.op_type)
+        name = constant(node.input[index]) if index is not None else None
+        return name if name is not None and np.ndim(inits[name]) == 3 else None
+
+    def attribute(node, name):
+        return next((onnx.helper.get_attribute_value(a) for a in node.attribute if a.name == name), None)
+
+    def set_attribute(node, name, value):
+        kept = [a for a in node.attribute if a.name != name]
+        del node.attribute[:]
+        node.attribute.extend(kept + [onnx.helper.make_attribute(name, value)])
+
+    def is_one_d(node):
+        return weight(node) is not None or (node.op_type in _ONE_D_POOLS
+                                            and len(attribute(node, "kernel_shape") or []) == 1)
+
+    if not any(is_one_d(node) for node in graph.node):
+        return
+
+    def set_input(node, index, values):
+        name = f"{node.output[0]}::input{index}"
+        inits[name] = np.asarray(values, dtype=np.int64)
+        node.input[index] = name
+
+    def new_axis(axis):
+        return {0: 0, 1: 1, 2: 3}[int(axis) % 3]
+
+    def axes_input(node, index):
+        """Maps the axes in a constant input, or in the attribute of older
+        opsets."""
+        if len(node.input) > index and node.input[index]:
+            if node.input[index] not in inits:
+                raise ValueError(f"{label(node)}: the axes must be constant")
+            axes = np.asarray(inits[node.input[index]]).reshape(-1)
+            set_input(node, index, [new_axis(v) for v in axes])
+        elif attribute(node, "axes") is not None:
+            set_attribute(node, "axes", [new_axis(v) for v in attribute(node, "axes")])
+        else:
+            return False
+        return True
+
+    maps = set()
+    for name, shape in shapes.items():
+        if len(shape) == 3:
+            maps.add(name)
+            shape.insert(2, 1)
+
+    for node in graph.node:
+        op = node.op_type
+        if is_one_d(node):
+            data = node.input[0]
+            if data not in maps:
+                raise ValueError(f"{label(node)}: a 1D {op} reads a tensor that is not a [N, C, L] map; a 1D model's "
+                                 "input has those three dimensions, and a tensor cannot be reshaped into one")
+            name = weight(node)
+            if name is not None:
+                inits[name] = np.expand_dims(inits[name], 2)
+            for key, fill in (("kernel_shape", 1), ("strides", 1), ("dilations", 1), ("output_padding", 0)):
+                if attribute(node, key) is not None:
+                    set_attribute(node, key, [fill] + list(attribute(node, key)))
+            if attribute(node, "pads") is not None:
+                begin, end = attribute(node, "pads")
+                set_attribute(node, "pads", [0, begin, 0, end])
+            maps.add(node.output[0])
+            continue
+        if node.output[0] in folded or not any(tensor in maps for tensor in node.input):
+            continue
+        if op == "Flatten":
+            axis = attribute(node, "axis")
+            set_attribute(node, "axis", 1 if axis is None else int(axis) % 3)
+            continue
+        if op == "Reshape":
+            continue        # to 2D, or refused
+        if op == "Squeeze":
+            # [N, C, 1] to [N, C], as after a global pooling. A Flatten does
+            # the same, and only a length of 1 can be squeezed.
+            node.op_type = "Flatten"
+            del node.input[1:]
+            del node.attribute[:]
+            set_attribute(node, "axis", 1)
+            continue
+        if op not in _ONE_D_ELEMENTWISE:
+            raise ValueError(f"{label(node)}: {op} of a [N, C, L] map is not supported")
+        if op in ("Add", "Sub", "Mul", "Max", "Min", "PRelu", "QLinearAdd", "QLinearMul"):
+            for tensor in node.input:
+                name = constant(tensor)
+                if name is not None and np.ndim(inits[name]) in (2, 3):
+                    inits[name] = np.expand_dims(inits[name], -2)
+        elif op in ("Concat", "QLinearConcat", "Split"):
+            set_attribute(node, "axis", new_axis(attribute(node, "axis") or 0))
+        elif op in ("Softmax", "QLinearSoftmax"):
+            set_attribute(node, "axis", new_axis(-1 if attribute(node, "axis") is None else attribute(node, "axis")))
+        elif op in ("ReduceMean", "ReduceMax"):
+            if not axes_input(node, 1):
+                raise ValueError(f"{label(node)}: {op} over every axis of a [N, C, L] map is not supported")
+            if 3 in reduced_axes(node, inits):
+                # Over L: over H and L, the same values.
+                both = sorted(set(reduced_axes(node, inits)) | {2})
+                if len(node.input) > 1 and node.input[1]:
+                    set_input(node, 1, both)
+                else:
+                    set_attribute(node, "axes", both)
+            keep = attribute(node, "keepdims")
+            if keep is not None and not keep:
+                continue        # [N, C], not a map
+        elif op == "Slice":
+            if not axes_input(node, 3):
+                raise ValueError(f"{label(node)}: a Slice without axes of a [N, C, L] map is not supported")
+        elif op == "Pad":
+            if len(node.input) > 3 and node.input[3]:
+                axes_input(node, 3)
+            elif len(node.input) > 1:
+                if node.input[1] not in inits:
+                    raise ValueError(f"{label(node)}: the pads must be constant")
+                pads = [int(v) for v in np.asarray(inits[node.input[1]]).reshape(-1)]
+                set_input(node, 1, pads[:2] + [0] + pads[2:5] + [0] + pads[5:])
+            else:
+                raise ValueError(f"{label(node)}: a Pad of a [N, C, L] map needs its pads as an input (opset 11 on)")
+        maps.update(node.output)
+
+
+def reduced_axes(node, inits: dict) -> list:
+    """The axes of a ReduceMean or ReduceMax that gives them."""
+    import numpy as np
+    import onnx
+    if len(node.input) > 1 and node.input[1]:
+        return [int(v) for v in np.asarray(inits[node.input[1]]).reshape(-1)]
+    return next(list(onnx.helper.get_attribute_value(a)) for a in node.attribute if a.name == "axes")
 
 
 def parse_onnx_model(model_path: str) -> list[OnnxQuantizedLayer]:
@@ -474,6 +656,12 @@ def parse_onnx_model(model_path: str) -> list[OnnxQuantizedLayer]:
                                  f"{f' ({d.dim_param})' if d.dim_param else ''}; a tinymind model has one size. Fix "
                                  "the shape first, for example with onnxruntime.tools.make_dynamic_shape_fixed")
         shapes[vi.name] = dims
+    if len(shapes) != 1:
+        raise ValueError(f"the model has {len(shapes)} inputs ({', '.join(shapes)}); a tinymind model has one")
+    if len(graph.output) != 1:
+        raise ValueError(f"the model has {len(graph.output)} outputs ({', '.join(o.name for o in graph.output)}); a "
+                         "tinymind model has one, its last layer's")
+    one_d_to_maps(graph, inits, shapes, folded)
 
     def same_shape(dst, src):
         if src in shapes:
@@ -2026,6 +2214,7 @@ def parse_onnx_model(model_path: str) -> list[OnnxQuantizedLayer]:
         if len(shapes.get(o.name) or []) != 4 and channels_last(o.name) is not None:
             raise ValueError(f"model output {o.name} is a flattened [C, H, W] map, which tinymind holds in H, W, C "
                              "order, unlike ONNX; end the model before the Flatten, at the map, whose output is NHWC")
+    unique_names(layers)
     check_layer_graph(graph, inits, layers)
     set_model_input_size(layers, next(int(np.prod(shapes[vi.name])) for vi in graph.input if vi.name not in inits))
     return layers
@@ -2322,6 +2511,9 @@ def check_layer_graph(graph, inits, layers: list[OnnxQuantizedLayer]) -> None:
             else:
                 raise ValueError(f"{layer.name}: reads {tensor}, which no supported layer writes")
         written[origin(layer.output_name)] = i
+    output = graph.output[0].name
+    if layers and written.get(origin(output)) != len(layers) - 1:
+        raise ValueError(f"the model's output {output} is not written by its last layer")
 
 
 # ----------------------------------------------------------------------------
