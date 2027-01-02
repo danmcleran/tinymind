@@ -981,6 +981,20 @@ def constant_operands():
     return tf.keras.Model(x, L.Lambda(lambda t: tf.argmax(t, axis=-1, output_type=tf.int32))(y))
 
 
+def constant_first():
+    """A constant with a value for each of the activation's as the first
+    operand of SUB and MAXIMUM, and as either operand of ADD and MUL."""
+    L = tf.keras.layers
+    k = tf.constant(np.linspace(-1.0, 1.5, 6 * 5 * 4).reshape(1, 6, 5, 4), tf.float32)
+    x = L.Input((6, 5, 3))
+    y = L.Conv2D(4, 3, padding="same", activation="relu")(x)
+    y = L.Lambda(lambda t: k - t)(y)
+    y = L.Lambda(lambda t: tf.maximum(k, t))(y)
+    y = L.Lambda(lambda t: k * t)(y)
+    y = L.Lambda(lambda t: k + t)(y)
+    return tf.keras.Model(x, L.Dense(7)(L.Flatten()(y)))
+
+
 def resize_ops():
     """RESIZE_NEAREST_NEIGHBOR and RESIZE_BILINEAR in every mode TFLite
     Micro runs: neither flag (tf.compat.v1's default), align_corners, and
@@ -2115,6 +2129,24 @@ class EndToEnd(unittest.TestCase):
             exe, _, _ = build_model(blob, d, "constblob", weights_blob=True)
             got = run_exe(exe, qs)
         np.testing.assert_array_equal(got, want)
+
+    def test_constant_first(self):
+        layers, _ = self.check(constant_first(), 25, ["SUB", "MAXIMUM", "MUL", "ADD"])
+        size = 6 * 5 * 4
+        for kind in ("Sub", "Maximum", "Mul", "Add"):
+            layer = next(l for l in layers if l.op_type == kind)
+            self.assertEqual((layer.geometry["Size"], layer.geometry["BroadcastSize"], layer.weight.size),
+                             (size, size, size), kind)
+        self.assertTrue(next(l for l in layers if l.op_type == "Sub").geometry["Reversed"])
+
+        # The same constant minus one value for each map: it cannot be the
+        # operand that is broadcast.
+        L = tf.keras.layers
+        k = tf.constant(np.linspace(-1.0, 1.5, 24).reshape(1, 3, 2, 4), tf.float32)
+        x = L.Input((6, 5, 4))
+        y = L.Lambda(lambda t: k - t)(L.GlobalAveragePooling2D(keepdims=True)(L.Conv2D(4, 3)(x)))
+        with self.assertRaisesRegex(ValueError, "SUB of a constant with more values than the activation"):
+            tt.parse_tflite_model(convert(tf.keras.Model(x, L.Dense(3)(L.Flatten()(y)))))
 
     def test_resize(self):
         layers, _ = self.check(resize_ops(), 23, ["RESIZE_NEAREST_NEIGHBOR", "RESIZE_BILINEAR"])

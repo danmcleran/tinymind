@@ -238,8 +238,8 @@ apps/import_tflite/
 | `ADD` (same shapes) | `QAdd` |
 | `ADD` with a constant (scalar or channel vector) or a broadcast `[1, 1, 1, C]` operand | `QAddBroadcast` |
 | `MUL`: element-wise, by a constant scalar (Keras' `hard_sigmoid`), or by a `[1, 1, 1, C]` channel vector (a squeeze-excite gate) | `QMulBroadcast` |
-| `SUB`: element-wise, by a constant scalar or channel vector, or of a map from a `[1, 1, 1, C]` vector (fused NONE / RELU / RELU6) | `QSubBroadcast` (`Reversed` when the broadcast operand is the minuend): `ADD`'s parameters with the rescaled inputs subtracted |
-| `MAXIMUM`, `MINIMUM`: element-wise, or by a constant scalar or channel vector; every operand on the output's grid | `QMinMaxBroadcast` on the stored values |
+| `SUB`: element-wise, by a constant (scalar, channel vector or one value for each of the map's), or of a map from such a constant or from a `[1, 1, 1, C]` vector (fused NONE / RELU / RELU6) | `QSubBroadcast` (`Reversed` when the broadcast or constant operand is the minuend): `ADD`'s parameters with the rescaled inputs subtracted |
+| `MAXIMUM`, `MINIMUM`: element-wise, or by a constant as for `SUB`; every operand on the output's grid | `QMinMaxBroadcast` on the stored values |
 | `LEAKY_RELU` (any slope, negative included) | a 256-entry table of TFLM's results |
 | `DEQUANTIZE` -> `ELU` -> `QUANTIZE`, as TFLiteConverter writes an ELU (it has no quantized form of it) | one 256-entry table of what TFLM computes for the three, so no float runs on the target. Refused if another operator reads either float tensor |
 | `TFLM_DECODE` (TFLite Micro's LUT compression) | decoded on the host; compressed weights run palettized at the same width (see [Compressed models](#compressed-models-tflm_decode)) |

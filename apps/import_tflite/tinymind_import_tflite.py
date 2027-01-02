@@ -988,11 +988,15 @@ def parse_tflite_model(model) -> list:
         len(a), len(b)), the broadcast operand b. TFLM broadcasts by shape; a
         kernel pairing a[i] with b[i % len(b)] computes the same for a
         scalar and for a vector along the last (channel) axis. reversed: the
-        operands were swapped to put the broadcast one second."""
+        operands were swapped to put the broadcast one, or of two of one size
+        the constant, second."""
         na, nb, ny = (int(np.prod(T[t].shape)) for t in (a, b, y))
         reversed_ = False
-        if na < nb:
+        if na < nb or (na == nb and T[a].data is not None):
             a, b, na, nb, reversed_ = b, a, nb, na, True
+        if T[a].data is not None:
+            raise ValueError(f"{label}: {op.op} of " + ("two constants" if T[b].data is not None else
+                             "a constant with more values than the activation") + " is not supported")
         sa_shape, sb_shape = list(T[a].shape), list(T[b].shape)
         if na != ny:
             raise ValueError(f"{label}: an output of {ny} values from {na} and {nb}")
@@ -1169,29 +1173,13 @@ def parse_tflite_model(model) -> list:
 
         if op.op in ("ADD", "MUL"):
             a, b, y = op.inputs[0], op.inputs[1], op.outputs[0]
-            na, nb, ny = (int(np.prod(T[t].shape)) for t in (a, b, y))
-            if na < nb:
-                a, b, na, nb = b, a, nb, na
-            # TFLM broadcasts by shape; QAddBroadcast / QMulBroadcast pair
-            # a[i] with b[i % len(b)], which is the same for a scalar and for
-            # a vector along the last (channel) axis.
-            sa_shape, sb_shape = list(T[a].shape), list(T[b].shape)
-            if na != ny:
-                raise ValueError(f"{label}: an output of {ny} values from {na} and {nb}")
-            trailing = [d for d in sb_shape if d != 1]
-            if nb != na and not (nb == 1 or (len(trailing) == 1 and sa_shape and sa_shape[-1] == nb
-                                              and sb_shape[-1] == nb)):
-                raise ValueError(f"{label}: broadcasting {sa_shape} and {sb_shape} is supported for a scalar or "
-                                 "a vector along the last axis only")
-            if nb == na and sa_shape != sb_shape:
-                raise ValueError(f"{label}: operands of shapes {sa_shape} and {sb_shape} are not supported")
+            # The order of the operands makes no difference here.
+            a, b, _, na, nb = broadcast_pair(op, label, a, b, y)
             sa, za = qparams(a, label)
             sb, zb = qparams(b, label)
             so, zo = qparams(y, label)
             act_min, act_max = activation_range(o["fused_activation_function"], so, zo, label, bits)
             constant = T[b].data is not None
-            if T[a].data is not None:
-                raise ValueError(f"{label}: an {op.op} of two constants is not supported")
             if op.op == "MUL":
                 refuse_wide(label, "MUL")
             if constant or nb != na:
@@ -1456,8 +1444,6 @@ def parse_tflite_model(model) -> list:
             sa, za = qparams(a, label)
             sb, zb = qparams(b, label)
             so, zo = qparams(y, label)
-            if T[a].data is not None:
-                raise ValueError(f"{label}: a {op.op} of two constants is not supported")
             constant = T[b].data is not None
             geometry = {"Size": na, "BroadcastSize": nb}
             if op.op == "SUB":
