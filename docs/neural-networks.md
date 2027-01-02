@@ -144,6 +144,45 @@ Momentum is still a hyperparameter: an effective step of about `learningRate / (
 
 See the [Advanced Training Techniques]({{ site.baseurl }}/training/training-techniques) page for detailed documentation and examples.
 
+# Training a Pipeline of Layers
+
+The standalone layers (convolutions, self-attention, pooling, upsampling, batch normalization, dropout, binary and ternary dense layers) can stand in front of a `NeuralNetwork` or a `DenseHead` and train with it. They share one convention:
+
+- A **delta** is minus the derivative of the loss. At the end of the pipeline that is `target - output`; anywhere else it is what the next layer passed back.
+- `backward()` takes the deltas of a layer's output, forms the gradients of its weights and writes the deltas of its input.
+- `updateWeights(learningRate)` adds the learning rate times the gradient, so the **learning rate is positive**. With a negative one the loss rises.
+
+`trainNetwork()` updates the network's own weights, and `getInputDeltas()` then returns the deltas of its inputs, formed from the weights before that update. Call `backward()` on every layer before you update any of them.
+
+```cpp
+#include "conv2d.hpp"
+#include "selfattention1d.hpp"
+#include "neuralnet.hpp"
+
+typedef tinymind::Conv2D<double, 1, 12, 1, 1, 3, 1, 1, 3> Conv;      // 12 samples to 10 steps of 3 channels
+typedef tinymind::SelfAttention1D<double, 10, 3, 3> Attention;       // 10 steps of 3 values
+typedef tinymind::NeuralNetwork<double, 30, tinymind::HiddenLayers<6>, 2, TransferFunctions> Network;
+
+// Forward
+conv.forward(input, features);
+attention.forward(features, attended);
+network.feedForward(attended);
+
+// Backward, from the loss to the input
+double attendedDeltas[Attention::OutputSize], featureDeltas[Conv::OutputSize];
+network.trainNetwork(target);
+network.getInputDeltas(attendedDeltas);
+attention.backward(attendedDeltas, featureDeltas);
+conv.backward(featureDeltas, input, nullptr);   // nothing in front of it needs deltas
+
+attention.updateWeights(0.01);
+conv.updateWeights(0.01);
+```
+
+`Conv1D` writes its output filter by filter and `SelfAttention1D` reads step by step, so between those two, swap the axes of the outputs and, on the way back, of the deltas; the channel-last 2D layers need no swap. A network with `BatchSize` above 1 updates itself once per batch, but the standalone layers do not accumulate gradients: each `backward()` replaces them. With a recurrent network the input deltas cover the current time step, as its own training does. `IsTrainable = false` leaves the backward pass out, and a call to it, to `trainNetwork()` or to a setter of a training rate does not compile.
+
+`KolmogorovArnoldNetwork`, `MixtureOfExperts`, `Anfis` and `FFT1D` have no deltas for their inputs, so nothing in front of them can be trained through them.
+
 # How a Fixed-Point Sum Is Formed
 
 Every weighted sum, in the forward pass and in training, is formed exactly in a wider integer, rounded to the nearest value of the format once, and limited to the format (`detail::ExactSum` in `cpp/widearithmetic.hpp`). A sum that does not fit becomes the largest or smallest value instead of wrapping. The value type's own rounding and overflow policies apply to the code you write with `QValue`, not to these sums.

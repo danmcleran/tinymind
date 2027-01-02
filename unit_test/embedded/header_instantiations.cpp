@@ -229,6 +229,23 @@ template class tinymind::RecurrentNeuralNetwork<Q16, 2, tinymind::HiddenLayers<3
 template class tinymind::LstmNeuralNetwork<Q16, 2, tinymind::HiddenLayers<3, 4>, 1, Sgd>;
 template class tinymind::GruNeuralNetwork<Q16, 2, tinymind::HiddenLayers<3, 4>, 1, Adam>;
 
+// The members that train are templates, which an explicit instantiation of the
+// class leaves out.
+template<typename Network, typename Value>
+void train(Network& network, const Value* const targets, Value* const deltas)
+{
+    network.setLearningRate(targets[0]);
+    network.setMomentumRate(targets[0]);
+    network.setAccelerationRate(targets[0]);
+    network.trainNetwork(targets);
+    network.getInputDeltas(deltas);
+}
+template void train(tinymind::NeuralNetwork<Q16, 2, tinymind::HiddenLayers<3>, 1, Sgd>&, const Q16*, Q16*);
+template void train(tinymind::NeuralNetwork<Q16, 2, tinymind::HiddenLayers<3, 4>, 1, Adam>&, const Q16*, Q16*);
+template void train(tinymind::RecurrentNeuralNetwork<Q16, 2, tinymind::HiddenLayers<3, 4>, 1, Sgd>&, const Q16*, Q16*);
+template void train(tinymind::LstmNeuralNetwork<Q16, 2, tinymind::HiddenLayers<3, 4>, 1, Sgd>&, const Q16*, Q16*);
+template void train(tinymind::GruNeuralNetwork<Q16, 2, tinymind::HiddenLayers<3, 4>, 1, Adam>&, const Q16*, Q16*);
+
 #elif defined(INSTANTIATE_NEURALNET_DOUBLE)
 #include "neuralnet.hpp"
 #include "floatingPointTransferFunctions.hpp"
@@ -242,6 +259,22 @@ template class tinymind::NeuralNetwork<float, 2, tinymind::HiddenLayers<3>, 1, S
 template class tinymind::LstmNeuralNetwork<double, 2, tinymind::HiddenLayers<3, 4>, 1, Sgd>;
 template class tinymind::GruNeuralNetwork<float, 2, tinymind::HiddenLayers<3>, 1, SgdFloat>;
 
+// The members that train are templates, which an explicit instantiation of the
+// class leaves out.
+template<typename Network, typename Value>
+void train(Network& network, const Value* const targets, Value* const deltas)
+{
+    network.setLearningRate(targets[0]);
+    network.setMomentumRate(targets[0]);
+    network.setAccelerationRate(targets[0]);
+    network.trainNetwork(targets);
+    network.getInputDeltas(deltas);
+}
+template void train(tinymind::NeuralNetwork<double, 2, tinymind::HiddenLayers<3, 4>, 1, Sgd>&, const double*, double*);
+template void train(tinymind::NeuralNetwork<float, 2, tinymind::HiddenLayers<3>, 1, SgdFloat>&, const float*, float*);
+template void train(tinymind::LstmNeuralNetwork<double, 2, tinymind::HiddenLayers<3, 4>, 1, Sgd>&, const double*, double*);
+template void train(tinymind::GruNeuralNetwork<float, 2, tinymind::HiddenLayers<3>, 1, SgdFloat>&, const float*, float*);
+
 #elif defined(INSTANTIATE_KAN)
 #include "kan.hpp"
 #include "kanTransferFunctions.hpp"
@@ -254,6 +287,18 @@ typedef tinymind::KanTransferFunctions<Q16, tinymind::UniformRandomWeights<Q16>,
 
 template class tinymind::KolmogorovArnoldNetwork<Q16, 2, 1, 5, 1, KanTF, true, 1, 5, 1>;
 template class tinymind::KolmogorovArnoldNetwork<Q16, 2, 2, 5, 1, KanTF, false, 1, 5, 3>;
+
+// The members that train are templates, which an explicit instantiation of the
+// class leaves out.
+template<typename Network, typename Value>
+void train(Network& network, const Value* const targets)
+{
+    network.setLearningRate(targets[0]);
+    network.setMomentumRate(targets[0]);
+    network.setAccelerationRate(targets[0]);
+    network.trainNetwork(targets);
+}
+template void train(tinymind::KolmogorovArnoldNetwork<Q16, 2, 1, 5, 1, KanTF, true, 1, 5, 1>&, const Q16*);
 
 #elif defined(INSTANTIATE_QLEARN)
 #include "qlearn.hpp"

@@ -73,6 +73,10 @@ conv.forward(input, output);
 // output[0] = -2.0, output[1] = -2.0, output[2] = -2.0
 ```
 
+## Training
+
+After `forward()`, `backward(outputDeltas, input, inputDeltas)` computes the gradients of the weights and the deltas of the input (pass `nullptr` if no layer in front needs them), and `updateWeights(learningRate)` takes the step. Deltas are minus the derivative of the loss, so the learning rate is positive. `computeGradients()` and `computeInputDeltas()` are the two halves on their own. `Conv2D`, `DepthwiseConv2D` and `PointwiseConv2D` have the same functions. See [Training a Pipeline of Layers]({{ site.baseurl }}/neural-networks#training-a-pipeline-of-layers).
+
 # MaxPool1D - 1D Max Pooling Layer
 
 MaxPool1D downsamples by selecting the maximum value within each pooling window. It tracks argmax indices for gradient routing during backpropagation.

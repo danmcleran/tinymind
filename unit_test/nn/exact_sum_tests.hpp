@@ -208,6 +208,7 @@ namespace exact_sum_tests
                 layer.forward(in, out);
                 layer.computeGradients(deltas, in);
                 const size_t length = Layer::OutputSize / 2;
+                Exact inputs[9] = {};
                 for (size_t f = 0; f < 2; ++f)
                 {
                     Exact gradients[4] = {0, 0, 0, 0};
@@ -218,6 +219,7 @@ namespace exact_sum_tests
                         {
                             sum += product(layer.getWeight(f * 4 + k), in[p * 2 + k]);
                             gradients[k] += product(deltas[f * length + p], in[p * 2 + k]);
+                            inputs[p * 2 + k] += product(layer.getWeight(f * 4 + k), deltas[f * length + p]);
                         }
                         gradients[3] += single(deltas[f * length + p]);
                         count += differs(out[f * length + p], sum);
@@ -226,6 +228,12 @@ namespace exact_sum_tests
                     {
                         count += differs(layer.getGradient(f * 4 + k), gradients[k]);
                     }
+                }
+                Q inputDeltas[Layer::InputSize];
+                layer.computeInputDeltas(deltas, inputDeltas);
+                for (size_t i = 0; i < Layer::InputSize; ++i)
+                {
+                    count += differs(inputDeltas[i], inputs[i]);
                 }
             }
             {
@@ -241,6 +249,7 @@ namespace exact_sum_tests
                 layer.forward(in, out);
                 layer.computeGradients(deltas, in);
                 Exact gradients[Layer::TotalWeights] = {};
+                Exact inputs[60] = {};
                 for (size_t oh = 0; oh < 4; ++oh)
                 {
                     for (size_t ow = 0; ow < 2; ++ow)
@@ -252,7 +261,9 @@ namespace exact_sum_tests
                             gradients[f * 13 + 12] += single(deltas[at]);
                             for (size_t k = 0; k < 12; ++k)
                             {
-                                const Q& x = in[((oh + k / 6) * 6 + ow * 2 + (k / 2) % 3) * 2 + k % 2];
+                                const size_t from = ((oh + k / 6) * 6 + ow * 2 + (k / 2) % 3) * 2 + k % 2;
+                                const Q& x = in[from];
+                                inputs[from] += product(layer.getWeight(f * 13 + k), deltas[at]);
                                 sum += product(layer.getWeight(f * 13 + k), x);
                                 gradients[f * 13 + k] += product(deltas[at], x);
                             }
@@ -263,6 +274,12 @@ namespace exact_sum_tests
                 for (size_t i = 0; i < Layer::TotalWeights; ++i)
                 {
                     count += differs(layer.getGradient(i), gradients[i]);
+                }
+                Q inputDeltas[Layer::InputSize];
+                layer.computeInputDeltas(deltas, inputDeltas);
+                for (size_t i = 0; i < Layer::InputSize; ++i)
+                {
+                    count += differs(inputDeltas[i], inputs[i]);
                 }
             }
             {
@@ -277,6 +294,7 @@ namespace exact_sum_tests
                 layer.forward(in, out);
                 layer.computeGradients(deltas, in);
                 Exact gradients[Layer::TotalWeights] = {};
+                Exact inputs[60] = {};
                 for (size_t pixel = 0; pixel < 6; ++pixel)
                 {
                     for (size_t c = 0; c < 3; ++c)
@@ -285,7 +303,9 @@ namespace exact_sum_tests
                         gradients[c * 7 + 6] += single(deltas[pixel * 3 + c]);
                         for (size_t k = 0; k < 6; ++k)
                         {
-                            const Q& x = in[(((pixel / 3) * 2 + k / 3) * 5 + pixel % 3 + k % 3) * 3 + c];
+                            const size_t from = (((pixel / 3) * 2 + k / 3) * 5 + pixel % 3 + k % 3) * 3 + c;
+                            const Q& x = in[from];
+                            inputs[from] += product(layer.getWeight(c * 7 + k), deltas[pixel * 3 + c]);
                             sum += product(layer.getWeight(c * 7 + k), x);
                             gradients[c * 7 + k] += product(deltas[pixel * 3 + c], x);
                         }
@@ -295,6 +315,12 @@ namespace exact_sum_tests
                 for (size_t i = 0; i < Layer::TotalWeights; ++i)
                 {
                     count += differs(layer.getGradient(i), gradients[i]);
+                }
+                Q inputDeltas[Layer::InputSize];
+                layer.computeInputDeltas(deltas, inputDeltas);
+                for (size_t i = 0; i < Layer::InputSize; ++i)
+                {
+                    count += differs(inputDeltas[i], inputs[i]);
                 }
             }
             {
@@ -309,6 +335,7 @@ namespace exact_sum_tests
                 layer.forward(in, out);
                 layer.computeGradients(deltas, in);
                 Exact gradients[Layer::TotalWeights] = {};
+                Exact inputs[24] = {};
                 for (size_t pixel = 0; pixel < 6; ++pixel)
                 {
                     for (size_t f = 0; f < 3; ++f)
@@ -318,6 +345,7 @@ namespace exact_sum_tests
                         for (size_t c = 0; c < 4; ++c)
                         {
                             sum += product(layer.getWeight(f * 5 + c), in[pixel * 4 + c]);
+                            inputs[pixel * 4 + c] += product(layer.getWeight(f * 5 + c), deltas[pixel * 3 + f]);
                             gradients[f * 5 + c] += product(deltas[pixel * 3 + f], in[pixel * 4 + c]);
                         }
                         count += differs(out[pixel * 3 + f], sum);
@@ -326,6 +354,12 @@ namespace exact_sum_tests
                 for (size_t i = 0; i < Layer::TotalWeights; ++i)
                 {
                     count += differs(layer.getGradient(i), gradients[i]);
+                }
+                Q inputDeltas[Layer::InputSize];
+                layer.computeInputDeltas(deltas, inputDeltas);
+                for (size_t i = 0; i < Layer::InputSize; ++i)
+                {
+                    count += differs(inputDeltas[i], inputs[i]);
                 }
             }
         }

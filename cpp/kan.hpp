@@ -1347,8 +1347,12 @@ namespace tinymind {
             return TransferFunctionsPolicy::calculateError(targetValues, pLearnedValues);
         }
 
+        // Training and the setters of the rates below are refused at compile
+        // time for a network with IsTrainable = false, as in neuralnet.hpp.
+        template<bool Trains = IsTrainable>
         void trainNetwork(ValueType const* const targetValues)
         {
+            static_assert(Trains, "This network was declared with IsTrainable = false: it cannot be trained.");
             this->mTrainingPolicy.trainNetwork(*this, targetValues);
         }
 
@@ -1374,9 +1378,27 @@ namespace tinymind {
         ValueType getLearningRate() const { return this->mTrainingPolicy.getLearningRate(); }
         ValueType getMomentumRate() const { return this->mTrainingPolicy.getMomentumRate(); }
         ValueType getAccelerationRate() const { return this->mTrainingPolicy.getAccelerationRate(); }
-        void setLearningRate(const ValueType& value) { this->mTrainingPolicy.setLearningRate(value); }
-        void setMomentumRate(const ValueType& value) { this->mTrainingPolicy.setMomentumRate(value); }
-        void setAccelerationRate(const ValueType& value) { this->mTrainingPolicy.setAccelerationRate(value); }
+
+        template<bool Trains = IsTrainable>
+        void setLearningRate(const ValueType& value)
+        {
+            static_assert(Trains, "This network was declared with IsTrainable = false: it has no learning rate.");
+            this->mTrainingPolicy.setLearningRate(value);
+        }
+
+        template<bool Trains = IsTrainable>
+        void setMomentumRate(const ValueType& value)
+        {
+            static_assert(Trains, "This network was declared with IsTrainable = false: it has no momentum rate.");
+            this->mTrainingPolicy.setMomentumRate(value);
+        }
+
+        template<bool Trains = IsTrainable>
+        void setAccelerationRate(const ValueType& value)
+        {
+            static_assert(Trains, "This network was declared with IsTrainable = false: it has no acceleration rate.");
+            this->mTrainingPolicy.setAccelerationRate(value);
+        }
 
     protected:
         void feedForwardHiddenLayers()

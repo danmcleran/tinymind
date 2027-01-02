@@ -116,8 +116,8 @@ namespace tinymind {
          * Gradients for dropped elements are zeroed; survivors are
          * scaled by the same 1/(1-p) factor.
          *
-         * @param outputDeltas Array of Size gradient values from downstream
-         * @param inputDeltas  Array of Size gradient values to propagate upstream
+         * @param outputDeltas Array of Size deltas from the next layer
+         * @param inputDeltas  Array of Size deltas for the layer in front
          */
         void backward(ValueType const* const outputDeltas, ValueType* inputDeltas) const
         {

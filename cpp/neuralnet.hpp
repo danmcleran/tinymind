@@ -3433,28 +3433,52 @@ namespace tinymind {
     // for delta, gradient, and weight-update passes.
     // =========================================================================
 
-    template<typename InnerChainType>
-    struct InputLayerDeltaConnector;
+    // The input layer's deltas, minus the derivative of the loss with respect
+    // to each input, for a layer in front of the network (getInputDeltas()).
+    // The input layer has no activation, so they are the weighted sums alone. A
+    // gated (LSTM, GRU) layer reads an input through one weight per gate.
+    template<size_t GateMultiplier>
+    struct InputLayerDeltas
+    {
+        template<typename NodeDeltasCalcType, typename InputLayerType, typename HiddenLayerType>
+        static void calculate(InputLayerType& input, const HiddenLayerType& hidden)
+        {
+            NodeDeltasCalcType::template calculateAndSetRawNodeDeltasFromGates<InputLayerType, HiddenLayerType, GateMultiplier>(input, hidden);
+        }
+    };
 
     template<>
-    struct InputLayerDeltaConnector<EmptyLayerChain>
+    struct InputLayerDeltas<1>
+    {
+        template<typename NodeDeltasCalcType, typename InputLayerType, typename HiddenLayerType>
+        static void calculate(InputLayerType& input, const HiddenLayerType& hidden)
+        {
+            NodeDeltasCalcType::calculateAndSetRawNodeDeltas(input, hidden);
+        }
+    };
+
+    template<typename InnerChainType, size_t GateMultiplier>
+    struct InputLayerDeltaConnector;
+
+    template<size_t GateMultiplier>
+    struct InputLayerDeltaConnector<EmptyLayerChain, GateMultiplier>
     {
         template<typename NodeDeltasCalcType, typename InputLayerType, typename LastHiddenLayerType>
         static void connect(InputLayerType& input, EmptyLayerChain& chain, LastHiddenLayerType& lastHidden)
         {
             (void)chain;
-            NodeDeltasCalcType::calculateAndSetNodeDeltas(input, lastHidden);
+            InputLayerDeltas<GateMultiplier>::template calculate<NodeDeltasCalcType>(input, lastHidden);
         }
     };
 
-    template<typename LayerType, typename RestChainType>
-    struct InputLayerDeltaConnector<LayerChain<LayerType, RestChainType> >
+    template<typename LayerType, typename RestChainType, size_t GateMultiplier>
+    struct InputLayerDeltaConnector<LayerChain<LayerType, RestChainType>, GateMultiplier>
     {
         template<typename NodeDeltasCalcType, typename InputLayerType, typename LastHiddenLayerType>
         static void connect(InputLayerType& input, LayerChain<LayerType, RestChainType>& chain, LastHiddenLayerType& lastHidden)
         {
             (void)lastHidden;
-            NodeDeltasCalcType::calculateAndSetNodeDeltas(input, chain.layer);
+            InputLayerDeltas<GateMultiplier>::template calculate<NodeDeltasCalcType>(input, chain.layer);
         }
     };
 
@@ -3540,7 +3564,7 @@ namespace tinymind {
 
             ChainBackwardDeltaCalculator<InnerChainType>::template calculate<NodeDeltasCalculatorType>(innerChain, lastHiddenLayer);
 
-            InputLayerDeltaConnector<InnerChainType>::template connect<NodeDeltasCalculatorType>(inputLayer, innerChain, lastHiddenLayer);
+            InputLayerDeltaConnector<InnerChainType, 1>::template connect<NodeDeltasCalculatorType>(inputLayer, innerChain, lastHiddenLayer);
         }
     };
 
@@ -3753,7 +3777,7 @@ namespace tinymind {
 
             ChainRecurrentBackward<InnerChainType, InnerRecurrentChainType>::template calculateDeltas<NeuralNetworkType::HiddenLayerGateMultiplier, NodeDeltasCalculatorType>(innerChain, lastHiddenLayer);
 
-            InputLayerDeltaConnector<InnerChainType>::template connect<NodeDeltasCalculatorType>(inputLayer, innerChain, lastHiddenLayer);
+            InputLayerDeltaConnector<InnerChainType, NeuralNetworkType::HiddenLayerGateMultiplier>::template connect<NodeDeltasCalculatorType>(inputLayer, innerChain, lastHiddenLayer);
         }
     };
 
@@ -4653,6 +4677,26 @@ namespace tinymind {
             }
         }
 
+        /**
+         * The deltas of the network's inputs, for training a layer in front of
+         * it: pass them to that layer's backward(). trainNetwork() forms them
+         * from the weights as they were before its update. They are minus the
+         * derivative of the sample's loss with respect to each input. With a
+         * recurrent network they cover the current time step, as its training
+         * does.
+         * @param deltas Array with room for one delta per input
+         */
+        template<bool Trains = IsTrainable>
+        void getInputDeltas(ValueType* deltas) const
+        {
+            static_assert(Trains, "This network was declared with IsTrainable = false: it has no deltas.");
+
+            for (size_t input = 0; input < InputLayerType::NumberOfNeuronsInLayer; ++input)
+            {
+                deltas[input] = this->mInputLayer.getNodeDeltaForNeuron(input);
+            }
+        }
+
         // The output layer's pre-activations (the logits) for the last
         // feedForward(), recomputed from the last hidden layer with the same
         // sum the output layer forms, so they match it bit for bit. Rank these
@@ -4708,18 +4752,27 @@ namespace tinymind {
             return this->mInputLayer.getWeightForNeuronAndConnection(neuron, connection);
         }
 
+        // Setting a rate or training is refused at compile time for a network
+        // with IsTrainable = false, where it would do nothing. These are
+        // templates so that such a network can still be instantiated explicitly.
+        template<bool Trains = IsTrainable>
         void setAccelerationRate(const ValueType& value)
         {
+            static_assert(Trains, "This network was declared with IsTrainable = false: it has no acceleration rate.");
             this->mTrainingPolicy.setAccelerationRate(value);
         }
 
+        template<bool Trains = IsTrainable>
         void setLearningRate(const ValueType& value)
         {
+            static_assert(Trains, "This network was declared with IsTrainable = false: it has no learning rate.");
             this->mTrainingPolicy.setLearningRate(value);
         }
 
+        template<bool Trains = IsTrainable>
         void setMomentumRate(const ValueType& value)
         {
+            static_assert(Trains, "This network was declared with IsTrainable = false: it has no momentum rate.");
             this->mTrainingPolicy.setMomentumRate(value);
         }
 
@@ -4811,8 +4864,10 @@ namespace tinymind {
             this->mInnerRecurrentLayerChain.copyWeightsFrom(other.mInnerRecurrentLayerChain);
         }
 
+        template<bool Trains = IsTrainable>
         void trainNetwork(ValueType const* const targetValues)
         {
+            static_assert(Trains, "This network was declared with IsTrainable = false: it cannot be trained.");
             this->mTrainingPolicy.trainNetwork(*this, targetValues);
         }
 

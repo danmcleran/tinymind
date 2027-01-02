@@ -63,6 +63,7 @@ namespace tinymind {
     public:
         static const size_t OutputLength = (InputLength - KernelSize) / Stride + 1;
         static const size_t OutputSize = NumFilters * OutputLength;
+        static const size_t InputSize = InputLength;
         static const size_t WeightsPerFilter = KernelSize + 1; // kernel + bias
         static const size_t TotalWeights = NumFilters * WeightsPerFilter;
 
@@ -117,9 +118,11 @@ namespace tinymind {
         }
 
         /**
-         * Compute gradients given output deltas and the input that produced them.
-         * Call after forward pass and error computation.
-         * @param outputDeltas Array of OutputSize gradient values from the next layer
+         * Compute the gradients of the weights from the output's deltas and the
+         * input that produced it.
+         * Deltas are minus the derivative of the loss: target - output at the
+         * end of a network, elsewhere what the next layer passes back.
+         * @param outputDeltas Array of OutputSize deltas
          * @param input        The same input array used in the forward pass
          */
         void computeGradients(ValueType const* const outputDeltas, ValueType const* const input)
@@ -153,8 +156,46 @@ namespace tinymind {
         }
 
         /**
-         * Update weights using SGD with learning rate.
-         * @param learningRate Step size for weight update
+         * The deltas of the input, for the layer in front of this one.
+         * @param outputDeltas Array of OutputSize deltas
+         * @param inputDeltas  Array of InputSize deltas, overwritten
+         */
+        void computeInputDeltas(ValueType const* const outputDeltas, ValueType* inputDeltas) const
+        {
+            for (size_t i = 0; i < InputLength; ++i)
+            {
+                // The outputs that read input i.
+                const size_t first = (i < KernelSize) ? 0 : (i - KernelSize) / Stride + 1;
+
+                detail::ExactSum<ValueType> sum;
+                for (size_t pos = first; pos < OutputLength && pos * Stride <= i; ++pos)
+                {
+                    for (size_t f = 0; f < NumFilters; ++f)
+                    {
+                        sum.add(mWeights.weights[f * WeightsPerFilter + i - pos * Stride], outputDeltas[f * OutputLength + pos]);
+                    }
+                }
+                inputDeltas[i] = sum.value();
+            }
+        }
+
+        /**
+         * The whole backward pass: computeGradients(), and computeInputDeltas()
+         * unless inputDeltas is nullptr. Call it before updateWeights().
+         */
+        void backward(ValueType const* const outputDeltas, ValueType const* const input, ValueType* inputDeltas)
+        {
+            this->computeGradients(outputDeltas, input);
+            if (inputDeltas != nullptr)
+            {
+                this->computeInputDeltas(outputDeltas, inputDeltas);
+            }
+        }
+
+        /**
+         * One step of gradient descent: adds learningRate * gradient to each
+         * weight. The gradients are made from deltas, which already point
+         * downhill, so the learning rate is positive.
          */
         void updateWeights(const ValueType& learningRate)
         {

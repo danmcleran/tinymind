@@ -94,8 +94,8 @@ namespace tinymind {
          * Backward pass: accumulate the gradients of the ScaleFactor outputs
          * that each input element produced back onto that element.
          *
-         * @param outputDeltas Array of OutputSize gradient values
-         * @param inputDeltas  Array of InputSize gradient values (zeroed then populated)
+         * @param outputDeltas Array of OutputSize deltas
+         * @param inputDeltas  Array of InputSize deltas, overwritten
          */
         void backward(ValueType const* const outputDeltas, ValueType* inputDeltas) const
         {
@@ -191,8 +191,8 @@ namespace tinymind {
          * nodes it interpolated, by the same weights used in the forward pass
          * (the transpose of forward).
          *
-         * @param outputDeltas Array of OutputSize gradient values
-         * @param inputDeltas  Array of InputSize gradient values (zeroed then populated)
+         * @param outputDeltas Array of OutputSize deltas
+         * @param inputDeltas  Array of InputSize deltas, overwritten
          */
         void backward(ValueType const* const outputDeltas, ValueType* inputDeltas) const
         {

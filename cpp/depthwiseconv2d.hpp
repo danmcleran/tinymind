@@ -123,6 +123,12 @@ namespace tinymind {
             }
         }
 
+        /**
+         * Compute the gradients of the weights from the output's deltas and the
+         * input that produced it.
+         * Deltas are minus the derivative of the loss: target - output at the
+         * end of a network, elsewhere what the next layer passes back.
+         */
         void computeGradients(ValueType const* const outputDeltas, ValueType const* const input)
         {
             static_assert(IsTrainable, "DepthwiseConv2D: this layer was declared with IsTrainable = false, so it has no gradients.");
@@ -157,6 +163,55 @@ namespace tinymind {
             }
         }
 
+        /**
+         * The deltas of the input, for the layer in front of this one.
+         * @param outputDeltas Array of OutputSize deltas
+         * @param inputDeltas  Array of InputSize deltas, overwritten
+         */
+        void computeInputDeltas(ValueType const* const outputDeltas, ValueType* inputDeltas) const
+        {
+            for (size_t ih = 0; ih < H; ++ih)
+            {
+                // The output rows, and below the columns, that read this pixel.
+                const size_t firstRow = (ih < KH) ? 0 : (ih - KH) / StrideH + 1;
+                for (size_t iw = 0; iw < W; ++iw)
+                {
+                    const size_t firstColumn = (iw < KW) ? 0 : (iw - KW) / StrideW + 1;
+                    for (size_t c = 0; c < Channels; ++c)
+                    {
+                        detail::ExactSum<ValueType> sum;
+                        for (size_t oh = firstRow; oh < OutputHeight && oh * StrideH <= ih; ++oh)
+                        {
+                            for (size_t ow = firstColumn; ow < OutputWidth && ow * StrideW <= iw; ++ow)
+                            {
+                                sum.add(mWeights.weights[c * WeightsPerChannel + (ih - oh * StrideH) * KW + iw - ow * StrideW],
+                                        outputDeltas[(oh * OutputWidth + ow) * Channels + c]);
+                            }
+                        }
+                        inputDeltas[(ih * W + iw) * Channels + c] = sum.value();
+                    }
+                }
+            }
+        }
+
+        /**
+         * The whole backward pass: computeGradients(), and computeInputDeltas()
+         * unless inputDeltas is nullptr. Call it before updateWeights().
+         */
+        void backward(ValueType const* const outputDeltas, ValueType const* const input, ValueType* inputDeltas)
+        {
+            this->computeGradients(outputDeltas, input);
+            if (inputDeltas != nullptr)
+            {
+                this->computeInputDeltas(outputDeltas, inputDeltas);
+            }
+        }
+
+        /**
+         * One step of gradient descent: adds learningRate * gradient to each
+         * weight. The gradients are made from deltas, which already point
+         * downhill, so the learning rate is positive.
+         */
         void updateWeights(const ValueType& learningRate)
         {
             static_assert(IsTrainable, "DepthwiseConv2D: this layer was declared with IsTrainable = false, so it has no gradients.");
