@@ -126,7 +126,16 @@ Layout notes:
     dense weights `[out][in]` (`MatMul` stores `[in][out]`).
   * tinymind tensors are NHWC; feed the network NHWC input even though the
     ONNX model takes NCHW. A dense layer fed by a flattened 4D tensor gets
-    its weight columns permuted from ONNX's NCHW flattening order to NHWC.
+    its weight columns permuted from ONNX's NCHW flattening order to NHWC,
+    and a constant with one value for each of a map's, flattened or not, is
+    permuted the same way. A model whose output is a flattened map is refused,
+    because its values would come out in H, W, C order where ONNX's are in
+    C, H, W: end the model at the map. So is an element-wise op of a flattened
+    map and a dense layer's output, which tinymind holds in different orders.
+    Maps of one channel or one pixel are accepted, since the orders agree.
+  * Every size of the input but the batch's must be fixed. A model exported
+    with a dynamic height or width is refused; give it a shape first, for
+    example with `python -m onnxruntime.tools.make_dynamic_shape_fixed`.
   * ONNX Runtime fuses a `Relu` after a `Conv` or `Gemm` into that layer's
     output range (zero point at the bottom of the int8 range), so the
     requantizer's clamp applies it and no separate layer appears.

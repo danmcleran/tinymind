@@ -981,6 +981,20 @@ def constant_operands():
     return tf.keras.Model(x, L.Lambda(lambda t: tf.argmax(t, axis=-1, output_type=tf.int32))(y))
 
 
+def constant_first():
+    """A constant with a value for each of the activation's as the first
+    operand of SUB and MAXIMUM, and as either operand of ADD and MUL."""
+    L = tf.keras.layers
+    k = tf.constant(np.linspace(-1.0, 1.5, 6 * 5 * 4).reshape(1, 6, 5, 4), tf.float32)
+    x = L.Input((6, 5, 3))
+    y = L.Conv2D(4, 3, padding="same", activation="relu")(x)
+    y = L.Lambda(lambda t: k - t)(y)
+    y = L.Lambda(lambda t: tf.maximum(k, t))(y)
+    y = L.Lambda(lambda t: k * t)(y)
+    y = L.Lambda(lambda t: k + t)(y)
+    return tf.keras.Model(x, L.Dense(7)(L.Flatten()(y)))
+
+
 def resize_ops():
     """RESIZE_NEAREST_NEIGHBOR and RESIZE_BILINEAR in every mode TFLite
     Micro runs: neither flag (tf.compat.v1's default), align_corners, and
@@ -1348,6 +1362,7 @@ class FlatbufferReader(unittest.TestCase):
         for t, r in zip(mine.tensors, sg.tensors):
             self.assertEqual(t.name, r.name.decode())
             self.assertEqual(t.shape, [] if r.shape is None else [int(v) for v in r.shape])
+            self.assertEqual(t.signature, [] if r.shapeSignature is None else [int(v) for v in r.shapeSignature])
             self.assertEqual(t.type, r.type)
             data = ref.buffers[r.buffer].data
             if data is None or len(data) == 0:
@@ -2114,6 +2129,24 @@ class EndToEnd(unittest.TestCase):
             exe, _, _ = build_model(blob, d, "constblob", weights_blob=True)
             got = run_exe(exe, qs)
         np.testing.assert_array_equal(got, want)
+
+    def test_constant_first(self):
+        layers, _ = self.check(constant_first(), 25, ["SUB", "MAXIMUM", "MUL", "ADD"])
+        size = 6 * 5 * 4
+        for kind in ("Sub", "Maximum", "Mul", "Add"):
+            layer = next(l for l in layers if l.op_type == kind)
+            self.assertEqual((layer.geometry["Size"], layer.geometry["BroadcastSize"], layer.weight.size),
+                             (size, size, size), kind)
+        self.assertTrue(next(l for l in layers if l.op_type == "Sub").geometry["Reversed"])
+
+        # The same constant minus one value for each map: it cannot be the
+        # operand that is broadcast.
+        L = tf.keras.layers
+        k = tf.constant(np.linspace(-1.0, 1.5, 24).reshape(1, 3, 2, 4), tf.float32)
+        x = L.Input((6, 5, 4))
+        y = L.Lambda(lambda t: k - t)(L.GlobalAveragePooling2D(keepdims=True)(L.Conv2D(4, 3)(x)))
+        with self.assertRaisesRegex(ValueError, "SUB of a constant with more values than the activation"):
+            tt.parse_tflite_model(convert(tf.keras.Model(x, L.Dense(3)(L.Flatten()(y)))))
 
     def test_resize(self):
         layers, _ = self.check(resize_ops(), 23, ["RESIZE_NEAREST_NEIGHBOR", "RESIZE_BILINEAR"])
@@ -3790,6 +3823,34 @@ class Refusals(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, pattern):
             tt.parse_tflite_model(blob)
 
+
+    def test_dynamic_sizes(self):
+        """The converter writes a size that is not fixed as 1 and keeps -1 in
+        the shape signature: only the batch may be free."""
+        L = tf.keras.layers
+
+        def model(height, width):
+            x = L.Input((height, width, 3))
+            y = L.Conv2D(4, 1)(x)           # 1x1: the shapes agree even for the 1 x 1 map
+            return tf.keras.Model(x, L.Dense(5)(L.GlobalAveragePooling2D()(y)))
+
+        def blob(height, width):
+            c = tf.lite.TFLiteConverter.from_keras_model(model(height, width))
+            c.optimizations = [tf.lite.Optimize.DEFAULT]
+            rng = np.random.default_rng(4)
+            c.representative_dataset = lambda: ([rng.standard_normal((1, height or 9, width or 7, 3)).astype(np.float32)]
+                                                for _ in range(8))
+            c.target_spec.supported_ops = [tf.lite.OpsSet.TFLITE_BUILTINS_INT8]
+            c.inference_input_type = c.inference_output_type = tf.int8
+            return c.convert()
+
+        fixed = blob(9, 7)
+        m = fb.read_tflite(fixed)
+        self.assertEqual(m.tensors[m.inputs[0]].signature, [-1, 9, 7, 3])
+        self.assertTrue(tt.parse_tflite_model(fixed))
+        for height, width, axis in ((None, None, 1), (None, 7, 1), (9, None, 2)):
+            with self.assertRaisesRegex(ValueError, f"axis {axis} has no fixed size"):
+                tt.parse_tflite_model(blob(height, width))
 
     def test_unsupported_op(self):
         L = tf.keras.layers

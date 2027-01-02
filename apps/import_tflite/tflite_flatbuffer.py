@@ -239,6 +239,7 @@ class Tensor:
     zero_points: list = field(default_factory=list)
     quantized_dimension: int = 0
     is_variable: bool = False      # a state the runtime keeps between calls (SVDF's)
+    signature: list = field(default_factory=list)  # shape with -1 for a size that is not fixed; [] if all are
 
     @property
     def type_name(self) -> str:
@@ -382,7 +383,8 @@ def read_tflite(data) -> TfliteModel:
         ttype = t.scalar(1, "b", 0)
         bidx = t.scalar(2, "I", 0)
         name = t.string(3)
-        tensor = Tensor(index=i, name=name, shape=shape, type=ttype, is_variable=bool(t.scalar(5, "B", 0)))
+        tensor = Tensor(index=i, name=name, shape=shape, type=ttype, is_variable=bool(t.scalar(5, "B", 0)),
+                        signature=[int(v) for v in t.numbers(7, np.int32)])
         raw = buffers[bidx] if bidx < len(buffers) else b""
         if raw:
             dtype = _NUMPY_TYPES.get(ttype)
