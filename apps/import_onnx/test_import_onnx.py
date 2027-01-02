@@ -670,6 +670,37 @@ if HAVE_STACK:
                 h = self.c[1](h - self.k)
             return self.f(h.flatten(1))
 
+    class FlatOps(nn.Module):
+        """Element-wise ops with one constant for each value of a flattened
+        [C, H, W] map, which tinymind holds in H, W, C order. part 0: Add and
+        Mul. part 1: Sub, both ways round. part 2: Max and Min. part 3: a
+        PRelu, and an Add of two flattened maps."""
+
+        def __init__(self, part):
+            super().__init__()
+            self.part = part
+            self.a = nn.Conv2d(3, 6, 3, padding=1)
+            self.b = nn.Conv2d(3, 6, 1)
+            n = 6 * 8 * 7
+            self.k = nn.Parameter(torch.linspace(-1.5, 2.0, n).reshape(1, n))
+            self.m = nn.Parameter(torch.linspace(0.1, 1.5, n).reshape(1, n))
+            self.f = nn.Linear(n, 5)
+
+        def forward(self, x):
+            # ONNX Runtime quantizes LeakyRelu, so it separates two ops that
+            # it leaves in float; it keeps the map's order.
+            leaky = nn.functional.leaky_relu
+            h = self.a(x).flatten(1)
+            if self.part == 0:
+                h = (h + self.k) * self.m
+            elif self.part == 1:
+                h = self.m - leaky(h - self.k, 0.5)
+            elif self.part == 2:
+                h = torch.minimum(leaky(torch.maximum(h, self.k), 0.5), self.m)
+            else:
+                h = torch.prelu(h, self.m.reshape(-1)) + self.b(x).flatten(1)
+            return self.f(h)
+
 def _out_size(layer, sizes):
     g = layer.geometry
     if layer.op_type in ("Conv", "DepthwiseConv", "AveragePool"):
@@ -1215,6 +1246,87 @@ class GraphModels(unittest.TestCase):
                     self.assertTrue(any(l.geometry.get("Reversed") for l in subs), "a broadcast minuend")
                     self.assertTrue(any(l.weight is not None and l.geometry["BroadcastSize"] == 6 for l in subs),
                                     "a per-channel constant")
+
+    def test_constants_of_a_flattened_map(self):
+        for part, want in enumerate(({"Add": 1, "Mul": 1}, {"Sub": 2}, {"Maximum": 1, "Minimum": 1},
+                                     {"PRelu": 1, "Add": 1})):
+            for fmt in ("QDQ", "QOperator"):
+                torch.manual_seed(5)
+                layers = self.check_against_ort(FlatOps(part), SE_INPUT_SHAPE, f"flat{part}_{fmt}", fmt)
+                kinds = [l.op_type for l in layers]
+                for kind, count in want.items():
+                    self.assertEqual(kinds.count(kind), count, f"part {part} {fmt} {kind}: {kinds}")
+                full = [l for l in layers if l.weight is not None and l.geometry.get("BroadcastSize") == 6 * 8 * 7]
+                self.assertEqual(len(full), 1 if part == 3 else 2, "one constant for each value of the map")
+
+    def test_flattened_map_refusals(self):
+        """What ONNX orders C, H, W and tinymind H, W, C must not leave the
+        model, meet a tensor in another order or be reshaped by rows. Each
+        is accepted when the two orders are the same."""
+        from onnx import helper, numpy_helper
+
+        def op(kind, *shape_of_target):
+            def build(nodes, inits, x):
+                if kind == "Flatten":
+                    nodes.append(helper.make_node("Flatten", [x], ["f"], axis=1))
+                elif kind == "Reshape":
+                    inits.append(numpy_helper.from_array(np.array(shape_of_target, np.int64), "to"))
+                    nodes.append(helper.make_node("Reshape", [x, "to"], ["f"]))
+                return "f"
+            return build
+
+        flat = [("flatten", op("Flatten")), ("reshape", op("Reshape", 1, -1)), ("keep", op("Reshape", 0, -1))]
+        for qop in (False, True):
+            for name, build in flat:
+                for shape in ([1, 3, 2, 2], [1, 3, 4, 1]):
+                    with self.assertRaisesRegex(ValueError, "model output .* is a flattened", msg=name):
+                        ti.parse_onnx_model(self.layout_graph("refuse_out", shape, build, qop))
+                for shape in ([1, 1, 2, 4], [1, 5, 1, 1]):
+                    ti.parse_onnx_model(self.layout_graph("accept_out", shape, build, qop))
+            for target in ((3, 4), (3, -1), (-1, 4), (2, 6)):
+                with self.assertRaisesRegex(ValueError, "not a flatten", msg=str(target)):
+                    ti.parse_onnx_model(self.layout_graph("refuse_rows", [1, 3, 2, 2], op("Reshape", *target), qop))
+
+        for kind in ("Add", "Sub", "Max"):
+            class Mixed(nn.Module):
+                def __init__(self):
+                    super().__init__()
+                    self.a = nn.Conv2d(3, 6, 1)
+                    self.d = nn.Linear(6 * 8 * 7, 6 * 8 * 7)
+                    self.f = nn.Linear(6 * 8 * 7, 5)
+
+                def forward(self, x):
+                    h = self.a(x).flatten(1)
+                    g = self.d(h)
+                    return self.f(h + g if kind == "Add" else h - g if kind == "Sub" else torch.maximum(h, g))
+            path = export_and_quantize(Mixed(), SE_INPUT_SHAPE, self.workdir, "QDQ", True, f"mixed_{kind}")
+            with self.assertRaisesRegex(ValueError, "another order"):
+                ti.parse_onnx_model(path)
+
+    def test_dynamic_input_sizes(self):
+        """A batch without a fixed size is 1; any other axis is refused."""
+        from onnx import helper
+
+        def relu(nodes, inits, x):
+            nodes.append(helper.make_node("LeakyRelu", [x], ["r"], alpha=0.3))
+            return "r"
+        path = self.layout_graph("dynamic", [1, 3, 5, 6], relu, False)
+
+        def loosened(axis, name):
+            m = onnx.load(path)
+            d = m.graph.input[0].type.tensor_type.shape.dim[axis]
+            d.Clear()
+            if name:
+                d.dim_param = name
+            out = os.path.join(self.workdir, f"dynamic_{axis}.onnx")
+            onnx.save(m, out)
+            return out
+        for name in ("N", ""):
+            self.assertEqual([l.op_type for l in ti.parse_onnx_model(loosened(0, name))],
+                             [l.op_type for l in ti.parse_onnx_model(path)])
+            for axis in (1, 2, 3):
+                with self.assertRaisesRegex(ValueError, f"axis {axis} has no fixed size"):
+                    ti.parse_onnx_model(loosened(axis, name))
 
     def qdq_graph(self, tag, body, outputs, domain_ops=False):
         """A float model of one [1, 1, 16, 16] input: x -> QuantizeLinear ->

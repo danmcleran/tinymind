@@ -774,6 +774,10 @@ def parse_tflite_model(model) -> list:
         raise ValueError(f"the model has {len(m.inputs)} inputs and {len(m.outputs)} outputs; "
                          "only one input and one output (four after a detection post-processing step) are "
                          "supported")
+    free = [axis for axis, size in enumerate(T[m.inputs[0]].signature) if axis > 0 and size < 0]
+    if free:
+        raise ValueError(f"model input {T[m.inputs[0]].name!r}: axis {free[0]} has no fixed size; a tinymind model has "
+                         "one size. Convert the model with a fixed input shape")
     if detection is not None and (ops[-1] is not detection or sorted(m.outputs) != sorted(detection.outputs)):
         raise ValueError(f"{DETECTION_POSTPROCESS} must be the last operator and write the model's four outputs")
 

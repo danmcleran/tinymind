@@ -1348,6 +1348,7 @@ class FlatbufferReader(unittest.TestCase):
         for t, r in zip(mine.tensors, sg.tensors):
             self.assertEqual(t.name, r.name.decode())
             self.assertEqual(t.shape, [] if r.shape is None else [int(v) for v in r.shape])
+            self.assertEqual(t.signature, [] if r.shapeSignature is None else [int(v) for v in r.shapeSignature])
             self.assertEqual(t.type, r.type)
             data = ref.buffers[r.buffer].data
             if data is None or len(data) == 0:
@@ -3790,6 +3791,34 @@ class Refusals(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, pattern):
             tt.parse_tflite_model(blob)
 
+
+    def test_dynamic_sizes(self):
+        """The converter writes a size that is not fixed as 1 and keeps -1 in
+        the shape signature: only the batch may be free."""
+        L = tf.keras.layers
+
+        def model(height, width):
+            x = L.Input((height, width, 3))
+            y = L.Conv2D(4, 1)(x)           # 1x1: the shapes agree even for the 1 x 1 map
+            return tf.keras.Model(x, L.Dense(5)(L.GlobalAveragePooling2D()(y)))
+
+        def blob(height, width):
+            c = tf.lite.TFLiteConverter.from_keras_model(model(height, width))
+            c.optimizations = [tf.lite.Optimize.DEFAULT]
+            rng = np.random.default_rng(4)
+            c.representative_dataset = lambda: ([rng.standard_normal((1, height or 9, width or 7, 3)).astype(np.float32)]
+                                                for _ in range(8))
+            c.target_spec.supported_ops = [tf.lite.OpsSet.TFLITE_BUILTINS_INT8]
+            c.inference_input_type = c.inference_output_type = tf.int8
+            return c.convert()
+
+        fixed = blob(9, 7)
+        m = fb.read_tflite(fixed)
+        self.assertEqual(m.tensors[m.inputs[0]].signature, [-1, 9, 7, 3])
+        self.assertTrue(tt.parse_tflite_model(fixed))
+        for height, width, axis in ((None, None, 1), (None, 7, 1), (9, None, 2)):
+            with self.assertRaisesRegex(ValueError, f"axis {axis} has no fixed size"):
+                tt.parse_tflite_model(blob(height, width))
 
     def test_unsupported_op(self):
         L = tf.keras.layers

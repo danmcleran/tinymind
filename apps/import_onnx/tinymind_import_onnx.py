@@ -453,8 +453,15 @@ def parse_onnx_model(model_path: str) -> list[OnnxQuantizedLayer]:
         if vi.name in inits:
             continue
         dims = []
-        for d in vi.type.tensor_type.shape.dim:
-            dims.append(d.dim_value if d.HasField("dim_value") and d.dim_value > 0 else 1)
+        for axis, d in enumerate(vi.type.tensor_type.shape.dim):
+            if d.HasField("dim_value") and d.dim_value > 0:
+                dims.append(d.dim_value)
+            elif axis == 0:
+                dims.append(1)      # the batch
+            else:
+                raise ValueError(f"model input {vi.name}: axis {axis} has no fixed size"
+                                 f"{f' ({d.dim_param})' if d.dim_param else ''}; a tinymind model has one size. Fix "
+                                 "the shape first, for example with onnxruntime.tools.make_dynamic_shape_fixed")
         shapes[vi.name] = dims
 
     def same_shape(dst, src):
@@ -462,6 +469,24 @@ def parse_onnx_model(model_path: str) -> list[OnnxQuantizedLayer]:
             shapes[dst] = list(shapes[src])
         if src in flat_chw:
             flat_chw[dst] = flat_chw[src]
+
+    def channels_last(tensor):
+        """The channel count C of a [C, H, W] map, flattened or not, whose
+        values tinymind holds in another order than ONNX (H, W, C instead of
+        C, H, W); None when the two orders are the same. The order depends on
+        C and H * W only."""
+        shape = shapes.get(tensor) or []
+        chw = tuple(shape[1:]) if len(shape) == 4 else flat_chw.get(tensor)
+        if chw is None or chw[0] == 1 or chw[1] * chw[2] == 1:
+            return None
+        return int(chw[0])
+
+    def same_order(label, kind, a, b):
+        """Refuses an element-wise op of two activations of one size whose
+        values tinymind holds in different orders."""
+        if channels_last(a) != channels_last(b):
+            raise ValueError(f"{label}: a {kind} of a map, which tinymind holds in H, W, C order, and a tensor in "
+                             "another order is not supported")
 
     def flatten_to_2d(dst, src):
         shape = shapes.get(src)
@@ -1021,8 +1046,10 @@ def parse_onnx_model(model_path: str) -> list[OnnxQuantizedLayer]:
         if nb == na:
             if list(sa) != list(sb):
                 raise ValueError(f"{label}: {kind} of shapes {sa} and {sb} is not supported")
-            if b_values is not None and len(sa) == 4:
-                b_values = np.transpose(b_values.reshape(sa), (0, 2, 3, 1))  # NCHW -> NHWC
+            if b_values is not None:
+                b_values = nhwc_constant(b_values, a, na)
+            else:
+                same_order(label, kind, a, b)
         elif nb != 1:
             channel_vector = (len(sa) == 4 and len(sb) in (3, 4) and int(sa[1]) == nb
                               and [int(d) for d in sb[-2:]] == [1, 1])
@@ -1167,15 +1194,18 @@ def parse_onnx_model(model_path: str) -> list[OnnxQuantizedLayer]:
             raise ValueError(f"{label}: a {node.op_type} of two constants is not supported")
         return out
 
-    def broadcast_layout(label, kind, sa, sb):
+    def broadcast_layout(label, kind, sa, sb, a, b=None):
         """(len(a), len(b)) for an element-wise op whose operand b is the
         same shape as a, a scalar, or a channel vector ([1, C, 1, 1] or
         [C, 1, 1]) over an NCHW map; tinymind pairs a[i] with b[i % len(b)]
-        over NHWC, which is a channel vector's broadcast."""
+        over NHWC, which is a channel vector's broadcast. b is the operand's
+        tensor, or None for a constant."""
         na, nb = int(np.prod(sa)), int(np.prod(sb))
         if nb == na:
             if [d for d in sa if d != 1] != [d for d in sb if d != 1]:
                 raise ValueError(f"{label}: {kind} of shapes {sa} and {sb} is not supported")
+            if b is not None:
+                same_order(label, kind, a, b)
         elif nb != 1:
             channel_vector = (len(sa) == 4 and int(sa[1]) == nb and len(sb) in (3, 4)
                               and [int(d) for d in sb[-2:]] == [1, 1])
@@ -1184,12 +1214,15 @@ def parse_onnx_model(model_path: str) -> list[OnnxQuantizedLayer]:
                                  "[1, C, 1, 1] channel vector only")
         return na, nb
 
-    def nhwc_constant(values, sa, na):
-        """A constant operand's values in tinymind's order: a full-size one
-        transposed from NCHW to NHWC, a scalar or channel vector as is."""
+    def nhwc_constant(values, a, na):
+        """A constant operand's values in the order in which tinymind holds
+        activation a, of na values: one value for each of a map's, flattened
+        or not, moved from C, H, W to H, W, C order; a scalar or channel
+        vector as is."""
         v = np.asarray(values).reshape(-1)
-        if v.size == na and len(sa) == 4:
-            v = np.transpose(v.reshape(sa), (0, 2, 3, 1)).reshape(-1)
+        c = channels_last(a)
+        if v.size == na and c is not None:
+            v = v.reshape(shapes[a][0], c, -1).transpose(0, 2, 1).reshape(-1)
         return v
 
     lookup_count = [0]
@@ -1228,12 +1261,12 @@ def parse_onnx_model(model_path: str) -> list[OnnxQuantizedLayer]:
         shape_b = list(k.shape) if k is not None else shapes.get(b)
         if shape_a is None or shape_b is None:
             raise ValueError(f"{label}: {node.op_type} operand shapes are unknown")
-        na, nb = broadcast_layout(label, node.op_type, shape_a, shape_b)
+        na, nb = broadcast_layout(label, node.op_type, shape_a, shape_b, a, b)
         if np.float32(sa_) != np.float32(y_scale) or za != y_zp:
             a = lookup_record(label, a, sa_, za, y_scale, y_zp, requantize_lut(sa_, za, y_scale, y_zp), "a")
         weight = None
         if k is not None:
-            weight = np.clip(np.rint(nhwc_constant(k, shape_a, na) / np.float32(y_scale)) + y_zp,
+            weight = np.clip(np.rint(nhwc_constant(k, a, na) / np.float32(y_scale)) + y_zp,
                              -128, 127).astype(np.int8)
         elif np.float32(sb_) != np.float32(y_scale) or zb != y_zp:
             b = lookup_record(label, b, sb_, zb, y_scale, y_zp, requantize_lut(sb_, zb, y_scale, y_zp), "b")
@@ -1265,7 +1298,7 @@ def parse_onnx_model(model_path: str) -> list[OnnxQuantizedLayer]:
         shape_b = list(k.shape) if k is not None else shapes.get(b)
         if shape_a is None or shape_b is None:
             raise ValueError(f"{label}: Sub operand shapes are unknown")
-        na, nb = broadcast_layout(label, "Sub", shape_a, shape_b)
+        na, nb = broadcast_layout(label, "Sub", shape_a, shape_b, a, b)
         same_shape(y_name, a)
         if k is not None and k.size == 1:
             kv = np.float32(k.reshape(-1)[0])
@@ -1278,7 +1311,7 @@ def parse_onnx_model(model_path: str) -> list[OnnxQuantizedLayer]:
             return
         weight, b_scale, b_zp = None, sb_, zb
         if k is not None:
-            kv = nhwc_constant(k, shape_a, na).astype(np.float64)
+            kv = nhwc_constant(k, a, na).astype(np.float64)
             peak = float(np.max(np.abs(kv)))
             b_scale, b_zp = (peak / 127.0 if peak > 0 else 1.0), 0
             weight = np.clip(np.rint(kv / b_scale), -127, 127).astype(np.int8)
@@ -1307,8 +1340,8 @@ def parse_onnx_model(model_path: str) -> list[OnnxQuantizedLayer]:
         shape_x = shapes.get(x)
         if shape_x is None:
             raise ValueError(f"{label}: PRelu input shape is unknown")
-        n, nb = broadcast_layout(label, "PRelu", shape_x, list(slope.shape))
-        sv = nhwc_constant(slope, shape_x, n).astype(np.float64)
+        n, nb = broadcast_layout(label, "PRelu", shape_x, list(slope.shape), x)
+        sv = nhwc_constant(slope, x, n).astype(np.float64)
         peak = float(np.max(np.abs(sv)))
         s_al = peak / 127.0 if peak > 0 else 1.0
         alpha = np.clip(np.rint(sv / s_al), -127, 127).astype(np.int8)
@@ -1862,6 +1895,12 @@ def parse_onnx_model(model_path: str) -> list[OnnxQuantizedLayer]:
             if target.size != 2:
                 raise ValueError(f"{node_label(node)}: only a Reshape to 2D (a flatten) is supported")
             flatten_to_2d(node.output[0], node.input[0])
+            rows, columns = shapes[node.output[0]]
+            first = shapes[node.input[0]][0] if int(target[0]) == 0 and not attrs(node).get("allowzero", 0) \
+                else int(target[0])
+            if first not in (rows, -1) or int(target[1]) not in (columns, -1):
+                raise ValueError(f"{node_label(node)}: a Reshape of {shapes[node.input[0]]} to {target.tolist()} is "
+                                 f"not a flatten ([{rows}, {columns}])")
             continue
         if op == "MatMul" and not is_constant(node.input[1]):
             parse_activation_matmul(node)
@@ -1958,6 +1997,10 @@ def parse_onnx_model(model_path: str) -> list[OnnxQuantizedLayer]:
                          "Tanh, Softmax, HardSigmoid, HardSwish, LeakyRelu, PRelu, Elu, Gelu (opset 20), Pad, "
                          "Resize, Split, Slice, Transpose, ReduceMax, ArgMax, MatMul of two activations, "
                          "Flatten, Reshape-to-2D and their QOperator forms")
+    for o in graph.output:
+        if len(shapes.get(o.name) or []) != 4 and channels_last(o.name) is not None:
+            raise ValueError(f"model output {o.name} is a flattened [C, H, W] map, which tinymind holds in H, W, C "
+                             "order, unlike ONNX; end the model before the Flatten, at the map, whose output is NHWC")
     check_layer_graph(graph, inits, layers)
     return layers
 
@@ -2100,9 +2143,9 @@ def fold_shape_arithmetic(model, inits: dict) -> set:
             if tt.HasField("shape"):
                 static[vi.name] = [d.dim_value if d.HasField("dim_value") and d.dim_value > 0 else None
                                    for d in tt.shape.dim]
-        for vi in model.graph.input:   # a dynamic model-input dimension is 1, as the parser takes it
-            if vi.name in static:
-                static[vi.name] = [1 if d is None else d for d in static[vi.name]]
+        for vi in model.graph.input:   # a dynamic batch is 1, as the parser takes it
+            if static.get(vi.name) and static[vi.name][0] is None:
+                static[vi.name][0] = 1
         progress = False
         for node in nodes:
             if node.op_type not in FOLDABLE_OPS or node.output[0] in folded:

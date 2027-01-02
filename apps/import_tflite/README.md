@@ -434,6 +434,10 @@ layers have 64 channels of few weights each, 4-bit tables take the weights
 only from 22,016 to 18,448 bytes, and at 5 bits they outgrow the int8
 weights.
 
+Every size of the input but the batch's must be fixed. The converter writes a
+free size as 1 and marks it only in the tensor's shape signature; a model with
+one is refused. Convert it with a fixed input shape.
+
 Two layouts are refused, because TFLite Micro's kernel reads them
 otherwise than the tool wrote them: the kernel ignores the table axis in
 the metadata and takes one table per quantization scale along the
