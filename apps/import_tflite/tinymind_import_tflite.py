@@ -2075,6 +2075,7 @@ def parse_tflite_model(model) -> list:
             raise ValueError(f"{DETECTION_POSTPROCESS} is not the last layer")
     elif model_out not in origin or origin[model_out] != len(layers) - 1:
         raise ValueError("the model's output is not written by its last layer")
+    ti.unique_names(layers)
     ti.set_model_input_size(layers, int(np.prod(T[model_in].shape)))
     return layers
 

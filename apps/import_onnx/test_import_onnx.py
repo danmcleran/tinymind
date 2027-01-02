@@ -876,8 +876,9 @@ def run_graph(model_path, layers, exe, n_samples=24, seed=5):
         else:
             q_in = rng.integers(-128, 128, size=shape).astype(np.int64)
         x = ((q_in - zp_in) * s_in).astype(np.float32)
-        ref.append(sess.run(None, {in_meta.name: x})[0].reshape(-1))
-        stdin = "\n".join(str(v) for v in np.transpose(q_in, (0, 2, 3, 1)).reshape(-1).tolist()) + "\n"
+        # Channels last, as tinymind holds maps.
+        ref.append(np.moveaxis(sess.run(None, {in_meta.name: x})[0], 1, -1).reshape(-1))
+        stdin = "\n".join(str(v) for v in np.moveaxis(q_in, 1, -1).reshape(-1).tolist()) + "\n"
         out = subprocess.run([exe], input=stdin, capture_output=True, text=True, check=True).stdout
         got.append(np.array([int(v) for v in out.split()], dtype=np.int64))
     return np.array(ref), np.array(got)
@@ -1295,6 +1296,151 @@ class GraphModels(unittest.TestCase):
                     self.assertEqual(kinds.count(kind), count, f"part {part} {fmt} {kind}: {kinds}")
                 full = [l for l in layers if l.weight is not None and l.geometry.get("BroadcastSize") == 6 * 8 * 7]
                 self.assertEqual(len(full), 1 if part == 3 else 2, "one constant for each value of the map")
+
+    def test_one_dimensional_models(self):
+        """PyTorch's Conv1d, MaxPool1d and AvgPool1d over [N, C, L]: maps of
+        height 1, in L, C order."""
+        class Blocks(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.a = nn.Conv1d(3, 8, 5, padding=2)
+                self.dw = nn.Conv1d(8, 8, 3, groups=8, stride=2)
+                self.c = nn.Conv1d(8, 12, 3, dilation=2, padding=2)
+                self.scale = nn.Parameter(torch.rand(1, 12, 1) + 0.5)
+                self.f = nn.Linear(12 * 10, 10)
+
+            def forward(self, x):
+                x = nn.functional.max_pool1d(torch.relu(self.dw(torch.relu(self.a(x)))), 2)
+                return self.f((torch.relu(self.c(x)) * self.scale).flatten(1))
+
+        class Residual(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.a, self.b = nn.Conv1d(3, 8, 5, padding=2), nn.Conv1d(8, 8, 3, padding=1)
+                self.slope = nn.PReLU(8)
+                self.f = nn.Linear(8, 10)
+
+            def forward(self, x):
+                x = torch.relu(self.a(x))
+                x = torch.relu(x + self.slope(self.b(x)))
+                return self.f(nn.functional.adaptive_avg_pool1d(x, 1).squeeze(-1))
+
+        class Mean(Residual):
+            def forward(self, x):
+                return self.f(torch.relu(self.b(torch.relu(self.a(x)))).mean(2))
+
+        class Map(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.a, self.b = nn.Conv1d(3, 8, 3, padding=1), nn.Conv1d(16, 5, 1)
+
+            def forward(self, x):
+                x = torch.relu(self.a(x))
+                x = torch.cat([x[:, :, 2:9], x[:, :, 9:16]], 1)
+                return self.b(nn.functional.avg_pool1d(x, 3, padding=1, stride=1, count_include_pad=True))
+
+        for net, length in ((Blocks, 44), (Residual, 40), (Mean, 40), (Map, 21)):
+            for fmt in ("QDQ", "QOperator"):
+                if fmt == "QOperator" and net in (Residual, Map):
+                    continue        # a float PRelu or Slice in QOperator form
+                with self.subTest(net=net.__name__, fmt=fmt):
+                    torch.manual_seed(3)
+                    layers = self.check_against_ort(net(), (1, 3, length), f"one_d_{net.__name__}_{fmt}", fmt)
+                    for layer in layers:
+                        if layer.op_type in ("Conv", "DepthwiseConv"):
+                            self.assertEqual((layer.geometry["InputHeight"], layer.geometry["KernelHeight"]), (1, 1))
+
+        class Swap(Map):
+            def forward(self, x):
+                return torch.relu(self.a(x)).transpose(1, 2)
+        path = export_and_quantize(Swap(), (1, 3, 21), self.workdir, "QDQ", False, "one_d_swap")
+        with self.assertRaisesRegex(ValueError, r"Transpose of a \[N, C, L\] map is not supported"):
+            ti.parse_onnx_model(path)
+
+        class Reshaped(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.f, self.c = nn.Linear(6, 12), nn.Conv1d(3, 2, 3)
+
+            def forward(self, x):
+                return self.c(self.f(x).view(1, 3, 4))
+        path = export_and_quantize(Reshaped(), (1, 6), self.workdir, "QDQ", False, "one_d_reshaped")
+        with self.assertRaisesRegex(ValueError, r"reads a tensor that is not a \[N, C, L\] map"):
+            ti.parse_onnx_model(path)
+
+    def test_several_inputs_or_outputs_are_refused(self):
+        """Such a model was imported as one that reads its first input
+        everywhere, and wrote only its last output."""
+        class Two(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.a, self.b = nn.Linear(6, 4), nn.Linear(4, 3)
+
+            def forward(self, x):
+                y = torch.relu(self.a(x))
+                return self.b(y)
+        path = export_and_quantize(Two(), (1, 6), self.workdir, "QDQ", False, "two_io")
+        self.assertEqual(len(ti.parse_onnx_model(path)), 2)
+
+        def edited(name, edit):
+            m = onnx.load(path)
+            edit(m)
+            out = os.path.join(self.workdir, f"two_io_{name}.onnx")
+            onnx.save(m, out)
+            return out
+        value = onnx.helper.make_tensor_value_info
+
+        def second_input(m):
+            m.graph.input.append(value("other", onnx.TensorProto.FLOAT, [1, 6]))
+
+        def second_output(m):
+            inner = next(n.output[0] for n in m.graph.node if n.op_type in ("Gemm", "MatMul"))
+            m.graph.output.append(value(inner, onnx.TensorProto.FLOAT, [1, 4]))
+
+        def inner_output(m):
+            second_output(m)
+            del m.graph.output[0]
+        for name, edit, needle in (("in", second_input, "2 inputs"), ("out", second_output, "2 outputs"),
+                                   ("inner", inner_output, "not written by its last layer")):
+            with self.assertRaisesRegex(ValueError, needle, msg=name):
+                ti.parse_onnx_model(edited(name, edit))
+
+    def test_layer_names(self):
+        """A torch.nn.Sequential's nodes are /0/Conv, /2/Gemm, ..., and no C++
+        name starts with a digit; fc.1 and fc_1 are two layers."""
+        net = nn.Sequential(nn.Conv2d(2, 4, 3, padding=1), nn.ReLU(), nn.MaxPool2d(2), nn.Flatten(), nn.Linear(4 * 9, 10))
+        layers = self.check_against_ort(net, (1, 2, 6, 6), "sequential")
+        self.assertEqual(layers[0].name, "layer_0_Conv")
+        self.assertEqual(ti.sanitize("/\u00e9t\u00e9/1"), "t__1")
+        self.assertEqual(ti.sanitize("//"), "layer")
+
+        path = export_and_quantize(nn.Sequential(nn.Linear(6, 8), nn.ReLU(), nn.Linear(8, 8), nn.ReLU(), nn.Linear(8, 10)),
+                                   (1, 6), self.workdir, "QDQ", False, "same")
+        m = onnx.load(path)
+        for node, name in zip([n for n in m.graph.node if n.op_type in ("Gemm", "MatMul")], ("fc.1", "fc_1", "fc_1_2")):
+            node.name = name
+        same = os.path.join(self.workdir, "same_names.onnx")
+        onnx.save(m, same)
+        layers = ti.parse_onnx_model(same)
+        self.assertEqual([l.name for l in layers if l.op_type == "Dense"], ["fc_1", "fc_1_3", "fc_1_2"])
+        exe, _ = compile_model(layers, self.workdir, "same_names")
+        ref, got = run_graph(same, layers, exe)
+        q_ref = np.rint(ref / layers[-1].output_scale).astype(np.int64) + layers[-1].output_zp
+        self.assertLessEqual(int(np.abs(q_ref - got).max()), 2)
+
+    def test_generated_header_names_the_stack(self):
+        """The largest band of padded rows, against the kernel's own."""
+        net = nn.Sequential(nn.Conv2d(2, 6, 3, padding=1), nn.ReLU(), nn.Conv2d(6, 4, (5, 3), padding=(2, 1)))
+        layers = ti.parse_onnx_model(export_and_quantize(net, (1, 2, 6, 7), self.workdir, "QDQ", False, "stack"))
+        self.assertEqual(cg.largest_pad_band(layers, 1), (5 * (7 + 2) * 6, "layer_2_Conv"))
+        self.assertEqual(cg.largest_pad_band(layers, 2)[0], 2 * 5 * (7 + 2) * 6)
+        compile_model(layers, self.workdir, "stack")
+        text = open(os.path.join(self.workdir, "stack_model.hpp")).read()
+        self.assertIn("the padded rows of layer_2_Conv alone take 270 bytes", text)
+        limit = ["-DTINYMIND_CONV_PAD_BAND_MAX_BYTES={}"]
+        compile_model(layers, self.workdir, "stack_fits", extra=[limit[0].format(270)])
+        with self.assertRaises(subprocess.CalledProcessError):
+            compile_model(layers, self.workdir, "stack_over", extra=[limit[0].format(269)])
 
     def test_window_larger_than_its_input(self):
         """PyTorch's ceil_mode can export a pool whose output ONNX Runtime
@@ -2821,7 +2967,7 @@ def nhwc_inputs(shape, layer, n=24, seed=7):
             q = np.clip(np.rint(0.5 * rng.standard_normal(shape) / s_in) + zp_in, -128, 127).astype(np.int64)
         else:
             q = rng.integers(-128, 128, size=shape).astype(np.int64)
-        qs.append(np.transpose(q, (0, 2, 3, 1)) if q.ndim == 4 else q)
+        qs.append(np.moveaxis(q, 1, -1))
     return qs
 
 

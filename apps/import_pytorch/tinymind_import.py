@@ -1394,6 +1394,7 @@ def model_records(layers: Sequence[Layer], input_name: str,
         record.sources = [index[in_name]]
         index[out_name] = len(records)
         records.append(record)
+    ti.unique_names(records)
     return records
 
 

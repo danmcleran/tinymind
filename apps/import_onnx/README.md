@@ -11,6 +11,27 @@ tinymind-format `weights.hpp` for tinymind's int8 layers:
   * the Requantizer `(multiplier, shift)` for every weight layer, so the
     deployable build needs no float at start-up
 
+## Will my model import?
+
+| Your model | |
+|---|---|
+| int8 from `quantize_static`, with `QuantType.QInt8` for activations and weights | yes |
+| A float model, a dynamically quantized one, or uint8 activations | no: quantize it statically to int8 first |
+| Two-dimensional convolutions over `[N, C, H, W]`, fully connected layers | yes |
+| One-dimensional convolutions over `[N, C, L]` (PyTorch's `Conv1d`, `MaxPool1d`, `AvgPool1d`) | yes, as maps of height 1 |
+| `Conv3d`, `LSTM`, `GRU` | no |
+| `BatchNorm` | yes, once it is folded into its convolution, as torch's exporter does in evaluation mode |
+| Residual adds, concatenations, squeeze-and-excite gates | yes |
+| More than one input, or more than one output | no |
+| An input whose height, width or length is not fixed | no: fix it first, see below |
+
+Every refusal is a `ValueError` that names the node and the reason. The full
+list of operators is under [Supported ops](#supported-ops).
+
+tinymind holds a map with its channels last. Give a `[N, C, H, W]` model its
+input in H, W, C order and a `[N, C, L]` model in L, C order; an output that is
+a map comes back the same way.
+
 ## Layout
 
 ```
@@ -28,6 +49,7 @@ apps/import_onnx/
 |---|---|
 | `Conv` / `QLinearConv` (group 1, dilation 1; explicit pads or `auto_pad` `SAME_UPPER` / `SAME_LOWER` / `VALID`) | `QConv2D`, or `QConv2DPerChannel` for per-channel weights |
 | `Conv` / `QLinearConv` with group = channels = filters (depthwise) | `QDepthwiseConv2D` (weights `[C][KH][KW]`, one requantizer per channel) |
+| The 1D forms of `Conv`, `ConvTranspose`, `MaxPool` and `AveragePool` over `[N, C, L]`, with the element-wise operators, constants, `Concat` of channels, `Slice`, `Split`, `Pad`, `Softmax`, `ReduceMean` / `ReduceMax`, `GlobalAveragePool`, `Flatten` and `Squeeze` between them | the 2D records, over maps of height 1 |
 | `ConvTranspose` (QDQ; group 1, dilation 1, explicit pads and `output_padding`) | `QConvTranspose2D` (OHWI weights, per-channel along the output channels); ONNX Runtime has no `QLinearConvTranspose`, so a QOperator model keeps it in float, which is refused |
 | `Conv` / `QLinearConv` with dilations, or a group other than 1 and depthwise (grouped, depth multiplier, dilated depthwise) | `QConv2DGeneral` (OHWI weights over C / group input channels per filter) |
 | `MaxPool` (QDQ, or on the int8 tensor in QOperator form; padded, `auto_pad` `SAME_*` or `ceil_mode` 1, whose overhanging last window becomes end padding) | `QMaxPool2D`, padded taps skipped; input and output share one grid |
@@ -176,6 +198,14 @@ alignas(my_model::kModelArenaAlignment) static int8_t arena[my_model::kModelAren
 
 my_model::forward(input, output, arena);   // int8 NHWC in, int8 out
 ```
+
+`kModelArenaSize` does not include the stack. A padded convolution keeps
+`KernelHeight` padded input rows there, at most
+`TINYMIND_CONV_PAD_BAND_MAX_BYTES` (4,096 by default; a larger layer does not
+compile), and a comment at the top of `model.hpp` names the largest such buffer
+of your model. The call frames come on top and depend on the compiler: build
+`forward()` with `-fstack-usage` and your own flags, and read the `.su` file
+before you choose the stack size of an RTOS task, which is often only 1 to 2 KB.
 
 `model.hpp` contains:
 
