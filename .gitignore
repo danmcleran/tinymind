@@ -20,6 +20,7 @@ examples/transformer_encoder_stack_softmax_int8/output/
 examples/seq2seq_int8/output/
 examples/tiny_generate_int8/output/
 examples/dqn_maze/output/
+examples/dqn_cartpole/output/
 examples/maze/output/
 examples/xor/output/
 examples/kan_xor/output/

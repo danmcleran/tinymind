@@ -9,7 +9,7 @@ nav_order: 3
 
 In the [previous tutorial]({{ site.baseurl }}/getting-started/q-learning-under-1kb) I showed how to build a maze-solving Q-learner using a table-based Q-learning method. In this post, I show how to solve the same maze using DQN (Deep Q-Learning). The code for this example program is found [here](https://github.com/danmcleran/tinymind/tree/master/examples/dqn_maze).
 
-While the table-based approach is ideal for small state spaces (653 bytes for 6 states), DQN replaces the Q-table with a neural network, enabling reinforcement learning in environments with hundreds or thousands of states where a Q-table would be prohibitively large. The entire DQN implementation here -- neural network, Q-learning logic, and lookup tables -- fits in under 18 KB. In standard frameworks like PyTorch or TensorFlow, a DQN of any size requires tens of megabytes of runtime before the first weight is allocated.
+While the table-based approach is ideal for small state spaces (653 bytes for 6 states), DQN replaces the Q-table with a neural network, enabling reinforcement learning in environments with hundreds or thousands of states where a Q-table would be prohibitively large. The states are still numbered. For states that are measurements, use [`DeepQLearner`]({{ site.baseurl }}/examples/dqn_cartpole). The entire DQN implementation here -- neural network, Q-learning logic, and lookup tables -- fits in about 16 KB. In standard frameworks like PyTorch or TensorFlow, a DQN of any size requires tens of megabytes of runtime before the first weight is allocated.
 
 # Reinforcement Learning
 
@@ -110,10 +110,10 @@ size output/dqn_mazelearner.o
 
 ```
    text	   data	    bss	    dec	    hex	filename
-  14667	      8	   5148	  19823	   4d6f	output/dqn_mazelearner.o
+  13309	      8	   2776	  16093	   3edd	output/dqn_mazelearner.o
 ```
 
-The entire DQN fits within **~19.8 KB**. Pretty small as DQN goes.
+The entire DQN fits within **~16.1 KB**. Pretty small as DQN goes. The target network never trains, so it is stored without gradients or weight changes.
 
 # Conclusion
 

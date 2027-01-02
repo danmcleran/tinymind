@@ -225,7 +225,8 @@ Fixed-point activations use pre-computed lookup tables for speed. Floating-point
 ### Q-Learning
 
 - Tabular Q-learning with configurable reward and learning policies
-- Deep Q-Network (DQN) with neural network function approximation
+- Deep Q-Network (DQN) for numbered states, with a network in place of the Q-table (`QValueNeuralNetworkPolicy`)
+- Deep Q-learning on observations such as sensor readings (`DeepQLearner` in `deepqlearn.hpp`) -- a replay memory of fixed size, transitions that end an episode, Double DQN targets, and a target network that carries nothing only training needs; [`examples/dqn_cartpole/`](examples/dqn_cartpole/) balances a pole with it in Q16.16
 
 ### Benchmark Harness (`cpp/include/bench/`)
 
@@ -1370,7 +1371,8 @@ tinymind/
     qformat.hpp                 # Fixed-point arithmetic
     layerweights.hpp            # Weights and optional gradients of the standalone layers
     widearithmetic.hpp          # Exact sums of products, differences and squares in a wider integer (every Q-format layer, mean squared error, batch norm, prototypes), limited output errors, and steps rounded once (Adam, RMSprop, weight decay, Q-learning)
-    qlearn.hpp                  # Q-learning and DQN
+    qlearn.hpp                  # Q-learning and DQN on numbered states
+    deepqlearn.hpp              # DeepQLearner: deep Q-learning on observations, with a replay memory
     qaffine.hpp                 # Affine quantization primitives + Requantizer (TINYMIND_ENABLE_QUANTIZATION)
     qexactsum.hpp               # Weight layers' check of biases and requantizer shifts, and the 64-bit path for those that do not fit
     qconv2d.hpp                 # Quantized 2D convolution (per-tensor + per-channel)
@@ -1475,6 +1477,7 @@ tinymind/
     elman_vowels/               # Elman speaker ID: offline float training -> Q8.8 fixed-point inference
     maze/                       # Tabular Q-learning maze solver
     dqn_maze/                   # Deep Q-Network maze solver
+    dqn_cartpole/               # Deep Q-learning on measured values: a pole balanced on a cart
     kws_cortex_m/               # Depthwise-separable CNN pipeline with bench harness
     kws_cortex_m_int8/          # int8 quantized counterpart of kws_cortex_m (parallel Q* layers)
     predictive_maintenance/     # Binary classifier on AI4I 2020 dataset (Q16.16 MLP)

@@ -237,3 +237,6 @@ for which example uses which dataset.
 **DQN maze** — greedy rollouts of the trained value network from every start room.
 ![DQN maze trajectories]({{ site.baseurl }}/assets/plots/dqn_maze.png)
 
+**DQN cart-pole** — a pole balanced from four measured values: test episodes during training, and one episode of the best controller.
+![DQN cart-pole]({{ site.baseurl }}/assets/plots/dqn_cartpole.png)
+

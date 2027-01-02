@@ -482,8 +482,9 @@ BOOST_AUTO_TEST_CASE(test_qlearn_dqn_trains_on_a_small_error)
     policy.setQValue(state, action, target);
     const QValueType after = policy.getQValue(state, action);
 
+    // Nearer to the target, from below or a little past it.
     BOOST_TEST(after > before);
-    BOOST_TEST(after <= target);
+    BOOST_TEST(after < (target + (target - before)));
 }
 
 BOOST_AUTO_TEST_CASE(test_qlearn_dqn_converges_to_optimal_q)

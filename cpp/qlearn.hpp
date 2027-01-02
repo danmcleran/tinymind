@@ -201,9 +201,17 @@ namespace tinymind {
         static const StateType EnvironmentInvalidState = tinymind::limits<StateType>::max;
         static const ActionType EnvironmentInvalidAction = tinymind::limits<ActionType>::max;
 
+        /**
+         * One transition: taking action in state gave reward and led to
+         * newState. Set terminal when that ended the episode: the update then
+         * learns the reward alone, and no value of newState. Without it, the
+         * episode goes on, unless getValidActionsForState() returns no action
+         * for newState. A Q-table whose final state is never updated has the
+         * value 0 there in any case, but a network has an arbitrary one.
+         */
         struct experience_t
         {
-            experience_t() : state(EnvironmentInvalidState), action(EnvironmentInvalidAction), reward(0), newState(EnvironmentInvalidState) {};
+            experience_t() : state(EnvironmentInvalidState), action(EnvironmentInvalidAction), reward(0), newState(EnvironmentInvalidState), terminal(false) {};
 
             experience_t(const experience_t& other)
             {
@@ -211,6 +219,7 @@ namespace tinymind {
                 this->action = other.action;
                 this->reward = other.reward;
                 this->newState = other.newState;
+                this->terminal = other.terminal;
             }
 
             experience_t& operator=(const experience_t& other)
@@ -219,6 +228,7 @@ namespace tinymind {
                 this->action = other.action;
                 this->reward = other.reward;
                 this->newState = other.newState;
+                this->terminal = other.terminal;
 
                 return *this;
             }
@@ -227,6 +237,7 @@ namespace tinymind {
             ActionType action;
             ValueType reward;
             StateType newState;
+            bool terminal;
         };
 
         QLearningEnvironment(const ValueType& learningRate, const ValueType& discountFactor, const size_t randomActionDecisionPoint)
@@ -471,6 +482,13 @@ namespace tinymind {
         alignas(ValueType) unsigned char mQTableBuffer[sizeof(ValueType) * NumberOfStates * NumberOfActions];
     };
 
+    /**
+     * Q values from a neural network for QLearner, whose states are numbers
+     * below NumberOfStates. The environment's getInputValues() turns a state
+     * into the network's inputs. For states that cannot be numbered, such as
+     * sensor readings, and for learning from a replay memory, see DeepQLearner
+     * in deepqlearn.hpp.
+     */
     template<typename EnvironmentType, typename NeuralNetworkType, size_t NumberOfIterationsBeforeTargetNetworkUpdate>
     class QValueNeuralNetworkPolicy
     {
@@ -594,7 +612,8 @@ namespace tinymind {
     private:
         size_t mIterations;
         mutable NeuralNetworkType mNeuralNet;
-        NeuralNetworkType mTargetNeuralNet;
+        // Never trained, so it is stored without what training needs.
+        typename NeuralNetworkType::InferenceOnlyType mTargetNeuralNet;
         mutable StateType mFedState;
         mutable bool mFedStateValid;
     };
@@ -707,7 +726,7 @@ namespace tinymind {
 
                 oldQValue = this->mQValuePolicy.getQValue(experience.state, experience.action);
 
-                futureQValue = calculateFutureQValue(experience.newState);
+                futureQValue = experience.terminal ? static_cast<ValueType>(0) : calculateFutureQValue(experience.newState);
 
                 // Each of the two steps is rounded to nearest once and stays
                 // inside the format. Rounded product by product with the
@@ -733,8 +752,9 @@ namespace tinymind {
         // update learn the value of the exploration policy instead of Q*).
         // StateToActionPolicy selects the action, so a DQN picks it with the
         // online network and evaluates it with the target network (Double
-        // DQN). A state with no valid actions is terminal and contributes 0, and
-        // so does one out of range, which the environment is not asked about.
+        // DQN). A state with no valid actions ends the episode and contributes 0,
+        // and so does one out of range, which the environment is not asked
+        // about. An experience marked terminal never gets here.
         ValueType calculateFutureQValue(const StateType state)
         {
             if (!(state < NumberOfStates))
