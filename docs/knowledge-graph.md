@@ -51,7 +51,7 @@ Communities labeled `Community N` (an integer) are real clusters that simply wer
 
 Tracing the graph surfaced one finding worth keeping:
 
-**The Q-format / neural-network pipeline and the int8 affine quantization pipeline are fully independent subgraphs.** They share exactly one seam — `cpp/qbridge.hpp` — which imports `qformat.hpp` on one side and `qaffine.hpp` on the other. Remove that single bridge header and the two worlds fall into disconnected components. This confirms the architectural design rule stated throughout the docs: *"None of the existing layers, `QValue`, or `NeuralNet<>` change; quantized models are built from a parallel layer family."*
+**The Q-format / neural-network pipeline and the int8 affine quantization pipeline are fully independent subgraphs.** They share exactly one seam — `cpp/qbridge.hpp` — which imports `qformat.hpp` on one side and `qaffine.hpp` on the other. Remove that single bridge header and the two worlds fall into disconnected components. This confirms the architectural design rule stated throughout the docs: *"None of the existing layers, `QValue`, or `NeuralNetwork<>` change; quantized models are built from a parallel layer family."*
 
 {: .note }
 > **A caveat when reading the graph.** Generic template type names (`ValueType`, `size_t`, `InputType`) appear once per file in the AST pass, but the connectivity report groups them by *label*. That makes a shared typedef like `ValueType` look like a single high-degree hub spanning many communities, when it is really 58 separate per-file typedefs with no edges between them. Treat any "most connected" claim on a generic type name skeptically — the node's source file disambiguates it.

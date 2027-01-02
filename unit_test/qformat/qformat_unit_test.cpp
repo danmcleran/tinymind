@@ -67,6 +67,12 @@ typedef tinymind::QValue<24, 40, true> SignedQ24_40Type;
 
 typedef tinymind::QValue<8, 8, false> UnsignedTruncatingQType;
 
+// A QValue copies like the integer it holds, and has its size.
+static_assert(std::is_trivially_copyable<UnsignedQ8_8Type>::value, "QValue must be trivially copyable.");
+static_assert(std::is_trivially_copyable<tinymind::QValue<16, 16, true> >::value, "QValue must be trivially copyable.");
+static_assert(std::is_trivially_copyable<tinymind::QValue<32, 32, true> >::value, "QValue must be trivially copyable.");
+static_assert(sizeof(tinymind::QValue<16, 16, true>) == sizeof(int32_t), "QValue must have the size of its word.");
+
 static_assert((std::numeric_limits<uint8_t>::max() == UnsignedQ8_8Type::MaxFixedPartValue), "Incorrect max fixed value.");
 static_assert((std::numeric_limits<uint8_t>::max() == UnsignedQ8_8Type::MaxFractionalPartValue), "Incorrect max fractional value.");
 static_assert((std::numeric_limits<uint8_t>::min() == UnsignedQ8_8Type::MinFixedPartValue), "Incorrect min fixed value.");

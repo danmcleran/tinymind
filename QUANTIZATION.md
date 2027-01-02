@@ -56,7 +56,7 @@ New headers, mirror existing API but template on `<InputType, WeightType, AccumT
 - `cpp/qdepthwiseconv2d.hpp` — `QDepthwiseConv2D` (per-channel scale critical here — TFLite mandates)
 - `cpp/qpointwiseconv2d.hpp` — `QPointwiseConv2D`
 - `cpp/qpool2d.hpp` — `QMaxPool2D` / `QAvgPool2D` (avg needs requantize, max is rescale-free if same scale)
-- `cpp/qdense.hpp` — quantized fully-connected (standalone, not coupled to `NeuralNet<>`)
+- `cpp/qdense.hpp` — quantized fully-connected (standalone, not coupled to `NeuralNetwork<>`)
 
 Each layer carries its own `Requantizer` in member state. No changes to non-`Q*` siblings.
 
@@ -440,7 +440,7 @@ CPU complex and SIMD capability are orthogonal — the rows below describe *typi
 
 ## Phase 17 — Pure-Integer Q-format <-> int8 Bridge + Hybrid Importer [SHIPPED]
 
-**Goal:** close the gap for the offline-training -> embedded-inference story where a model wants the int8 affine grid at the boundaries (PyTorch / TF / ONNX QDQ export shape) but a Q-format middle tier (existing `NeuralNet<Q8.8>` MCU code, or a hidden layer that prefers `QValue`'s compile-time fixed/fractional bit split). Phase 9 added the float-mediated `qValueToAffine` / `affineToQValue` bridges; Phase 17 ships the pure-integer counterparts so the inference path needs no `<cmath>` and no float at runtime.
+**Goal:** close the gap for the offline-training -> embedded-inference story where a model wants the int8 affine grid at the boundaries (PyTorch / TF / ONNX QDQ export shape) but a Q-format middle tier (existing `NeuralNetwork<Q8.8>` MCU code, or a hidden layer that prefers `QValue`'s compile-time fixed/fractional bit split). Phase 9 added the float-mediated `qValueToAffine` / `affineToQValue` bridges; Phase 17 ships the pure-integer counterparts so the inference path needs no `<cmath>` and no float at runtime.
 
 **Scope (shipped):**
 - `cpp/qbridge.hpp` additions: `AffineToQValueIntParams<QV>` / `QValueToAffineIntParams<QV>` (integer triples) plus `affineToQValueInt` / `qValueToAffineInt` (+ buffer variants). Uses the same Q0.31 `multiplyByQuantizedMultiplier` primitive that `Requantizer` does — no new runtime dependency. Gated on `TINYMIND_ENABLE_QUANTIZATION`, independent of `TINYMIND_ENABLE_FLOAT`. Host-side helper builders `buildAffineToQValueIntParams<QV>` / `buildQValueToAffineIntParams<QV>` gated on `FLOAT && STD`.

@@ -270,3 +270,81 @@ BOOST_AUTO_TEST_CASE(test_case_weight_decay_below_one_lsb)
 }
 
 BOOST_AUTO_TEST_SUITE_END()
+
+namespace rounded_once_tests
+{
+    // A 1-1-1 linear network whose input weight and bias weights start one
+    // step from an end of the format and are pushed past it.
+    template<typename Optimizer>
+    void checkWeightsStopAtTheEnd(const int sign)
+    {
+        typedef tinymind::QValue<8, 8, true> Q;
+        typedef tinymind::FixedPointTransferFunctions<Q,
+                                                      tinymind::UniformRandomWeights<Q>,
+                                                      tinymind::LinearActivationPolicy<Q>,
+                                                      tinymind::LinearActivationPolicy<Q>,
+                                                      1,
+                                                      tinymind::DefaultNetworkInitializer<Q>,
+                                                      tinymind::MeanSquaredErrorCalculator<Q, 1>,
+                                                      tinymind::ZeroToleranceCalculator<Q>,
+                                                      tinymind::NullGradientClippingPolicy<Q>,
+                                                      tinymind::NullWeightDecayPolicy<Q>,
+                                                      tinymind::FixedLearningRatePolicy<Q>,
+                                                      Optimizer> Functions;
+        typedef tinymind::NeuralNetwork<Q, 1, tinymind::HiddenLayers<1>, 1, Functions> Network;
+        const Q nearTheEnd = raw<Q>(sign * 32760);
+        const Q end = (sign > 0) ? raw<Q>(32767) : raw<Q>(-32768);
+        const Q input = raw<Q>(256);
+        Network network;
+
+        network.setLearningRate(raw<Q>(64));
+        network.getInputLayer().setWeightForNeuronAndConnection(0, 0, nearTheEnd);
+        network.getInputLayer().setBiasNeuronWeightForConnection(0, nearTheEnd);
+        network.getLastHiddenLayer().setWeightForNeuronAndConnection(0, 0, raw<Q>(2));
+        network.getLastHiddenLayer().setBiasNeuronWeightForConnection(0, raw<Q>(0));
+
+        const Q target = raw<Q>(sign * 25600);
+        network.feedForward(&input);
+        network.trainNetwork(&target);
+
+        const Q weight = network.getInputLayer().getWeightForNeuronAndConnection(0, 0);
+        const Q bias = network.getInputLayer().getBiasNeuronWeightForConnection(0);
+        BOOST_TEST(weight.getValue() == end.getValue());
+        BOOST_TEST(bias.getValue() == end.getValue());
+    }
+}
+
+BOOST_AUTO_TEST_CASE(test_case_weights_stop_at_the_end_of_the_format)
+{
+    using namespace rounded_once_tests;
+    typedef tinymind::QValue<8, 8, true> Q;
+
+    for (int sign = -1; sign <= 1; sign += 2)
+    {
+        checkWeightsStopAtTheEnd<tinymind::NullOptimizerPolicy<Q> >(sign);
+        checkWeightsStopAtTheEnd<tinymind::AdamOptimizer<Q> >(sign);
+        checkWeightsStopAtTheEnd<tinymind::RmsPropOptimizer<Q> >(sign);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(test_case_mean_rounded_to_nearest)
+{
+    using namespace rounded_once_tests;
+    typedef tinymind::QValue<8, 8, true> Q;
+    typedef tinymind::QValue<16, 16, true> Wide;
+    unsigned wrongValues = 0;
+
+    for (long long value = -32768; value <= 32767; ++value)
+    {
+        for (size_t count = 1; count <= 33u; ++count)
+        {
+            const Q mean = tinymind::detail::divideByCountNearest(raw<Q>(value), count);
+            wrongValues += (static_cast<long long>(mean.getValue()) != nearest<Q>(value, static_cast<Exact>(count))) ? 1u : 0u;
+        }
+    }
+    BOOST_TEST(wrongValues == 0u);
+
+    const Wide mean = tinymind::detail::divideByCountNearest(raw<Wide>(-2147483647LL - 1LL), 7u);
+    BOOST_TEST(static_cast<long long>(mean.getValue()) == nearest<Wide>(static_cast<Exact>(-2147483647LL - 1LL), 7));
+    BOOST_TEST(tinymind::detail::divideByCountNearest(1.0, 4u) == 0.25);
+}

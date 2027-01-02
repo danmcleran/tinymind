@@ -334,7 +334,11 @@ static constexpr int DRAWS = 10;
 static constexpr unsigned ADAPT_EPOCHS = 30U;
 static constexpr double ADAPT_LEARNING_RATE = 0.05;
 
-typedef std::vector<ValueType> Vec;
+// A hidden neuron's weighted sum before it is rounded. The library's layers
+// round a sum, bias included, once, so the cached part has to be exact for
+// the same embedding to come out.
+typedef tinymind::detail::ExactSum<ValueType> ExactSum;
+typedef std::vector<ExactSum> SumVec;
 
 // The frozen backbone: the MLP's input-to-hidden weights and biases, read
 // out of the trained network.
@@ -357,26 +361,28 @@ struct Backbone
 
     // W x without the bias, cached per sample so that a bias change costs
     // 32 additions instead of a 128 x 32 product.
-    void preActivation(const ValueType* input, ValueType* pre) const
+    void preActivation(const ValueType* input, ExactSum* pre) const
     {
         for (size_t k = 0; k < EMBEDDING; ++k)
         {
-            ValueType sum(0);
+            ExactSum sum;
             for (size_t i = 0; i < NUMBER_OF_INPUTS; ++i)
             {
-                sum += weights[k][i] * input[i];
+                sum.add(weights[k][i], input[i]);
             }
             pre[k] = sum;
         }
     }
 };
 
-static inline void embed(const ValueType* pre, const ValueType* bias, ValueType* h)
+static inline void embed(const ExactSum* pre, const ValueType* bias, ValueType* h)
 {
     const ValueType zero(0);
     for (size_t k = 0; k < EMBEDDING; ++k)
     {
-        const ValueType z = pre[k] + bias[k];
+        ExactSum sum = pre[k];
+        sum.add(bias[k]);
+        const ValueType z = sum.value();
         h[k] = (z > zero) ? z : zero;
     }
 }
@@ -401,7 +407,7 @@ static inline void toInputWith(const Sample& s, const FeatureStats& st, ValueTyp
 // Accuracy of `head` (or `proto` when not null) on the samples whose cached
 // pre-activations are `pre`, with backbone biases `bias`.
 static double scoreHead(const HeadType& head, const PrototypeType* proto,
-                        const std::vector<Vec>& pre, const std::vector<int>& labels,
+                        const std::vector<SumVec>& pre, const std::vector<int>& labels,
                         const ValueType* bias)
 {
     ValueType h[EMBEDDING];
@@ -417,7 +423,7 @@ static double scoreHead(const HeadType& head, const PrototypeType* proto,
 
 // Trains the backbone biases (when trainBias) and the head (when trainHead)
 // on the shots for ADAPT_EPOCHS epochs of per-sample SGD.
-static void adapt(HeadType& head, ValueType* bias, const std::vector<Vec>& shotPre,
+static void adapt(HeadType& head, ValueType* bias, const std::vector<SumVec>& shotPre,
                   const std::vector<int>& shotLabels, const bool trainBias, const bool trainHead,
                   std::mt19937& rng)
 {
@@ -439,7 +445,7 @@ static void adapt(HeadType& head, ValueType* bias, const std::vector<Vec>& shotP
         }
         for (size_t j : order)
         {
-            const ValueType* pre = shotPre[j].data();
+            const ExactSum* pre = shotPre[j].data();
             embed(pre, bias, h);
             if (trainHead)
             {
@@ -460,9 +466,9 @@ static void adapt(HeadType& head, ValueType* bias, const std::vector<Vec>& shotP
                 // dL/db through the ReLU: the hidden delta where the unit is on.
                 for (size_t k = 0; k < EMBEDDING; ++k)
                 {
-                    if ((pre[k] + bias[k]) > zero)
+                    if (h[k] > zero)
                     {
-                        bias[k] += tinymind::multiplyRoundNearest(rate, hDeltas[k]);
+                        bias[k] = tinymind::detail::LimitedAddition<ValueType>::of(bias[k], tinymind::multiplyRoundNearest(rate, hDeltas[k]));
                     }
                 }
             }
@@ -489,7 +495,7 @@ static void runAdaptation(NeuralNetworkType& net, const std::vector<Sample>& dat
 
     // Cache every sample's input and pre-activation under the batch-1 stats.
     ValueType input[NUMBER_OF_INPUTS];
-    std::vector<Vec> pre(data.size(), Vec(EMBEDDING));
+    std::vector<SumVec> pre(data.size(), SumVec(EMBEDDING));
     std::vector<int> labels(data.size());
     for (size_t j = 0; j < data.size(); ++j)
     {
@@ -497,7 +503,7 @@ static void runAdaptation(NeuralNetworkType& net, const std::vector<Sample>& dat
         backbone.preActivation(input, pre[j].data());
         labels[j] = data[j].label;
     }
-    std::vector<Vec> valPre(val.size(), Vec(EMBEDDING));
+    std::vector<SumVec> valPre(val.size(), SumVec(EMBEDDING));
     std::vector<int> valLabels(val.size());
     for (size_t j = 0; j < val.size(); ++j)
     {
@@ -506,8 +512,9 @@ static void runAdaptation(NeuralNetworkType& net, const std::vector<Sample>& dat
         valLabels[j] = val[j].label;
     }
 
-    // The split must reproduce the network exactly: Q16.16 sums are exact,
-    // so the hidden layer and the logits agree bit for bit with the MLP's.
+    // The split must reproduce the network exactly: both form each sum
+    // exactly and round it once, so the hidden layer and the logits agree bit
+    // for bit with the MLP's.
     {
         HeadType head;
         head.loadWeights(shippedWeights, shippedBiases);
@@ -529,6 +536,11 @@ static void runAdaptation(NeuralNetworkType& net, const std::vector<Sample>& dat
         std::cout << "\nBackbone + DenseHead vs the MLP over " << data.size()
                   << " samples: " << hiddenMismatches << " hidden values differ; "
                   << argmaxMismatches << " predictions differ." << std::endl;
+        if ((hiddenMismatches != 0) || (argmaxMismatches != 0))
+        {
+            std::cerr << "The backbone and the head do not reproduce the trained network." << std::endl;
+            std::exit(1);
+        }
     }
 
     std::vector<size_t> byBatchClass[NUM_BATCHES + 1][NUM_CLASSES];
@@ -578,10 +590,10 @@ static void runAdaptation(NeuralNetworkType& net, const std::vector<Sample>& dat
                     testIdx.insert(testIdx.end(), pool.begin() + shots, pool.end());
                 }
 
-                std::vector<Vec> shotPre;
+                std::vector<SumVec> shotPre;
                 std::vector<int> shotLabels;
                 for (size_t j : shotIdx) { shotPre.push_back(pre[j]); shotLabels.push_back(labels[j]); }
-                std::vector<Vec> testPre;
+                std::vector<SumVec> testPre;
                 std::vector<int> testLabels;
                 for (size_t j : testIdx) { testPre.push_back(pre[j]); testLabels.push_back(labels[j]); }
 
@@ -600,14 +612,14 @@ static void runAdaptation(NeuralNetworkType& net, const std::vector<Sample>& dat
                     FeatureStats shotStats;
                     if (m == METHOD_RENORM) statsFrom(data, shotIdx, shotStats);
                     const FeatureStats& st = (m == METHOD_RENORM) ? shotStats : allStats;
-                    std::vector<Vec> rp(testIdx.size(), Vec(EMBEDDING));
+                    std::vector<SumVec> rp(testIdx.size(), SumVec(EMBEDDING));
                     for (size_t j = 0; j < testIdx.size(); ++j)
                     {
                         toInputWith(data[testIdx[j]], st, input);
                         backbone.preActivation(input, rp[j].data());
                     }
                     acc[m] = scoreHead(shipped, nullptr, rp, testLabels, backbone.biases);
-                    std::vector<Vec> vp(val.size(), Vec(EMBEDDING));
+                    std::vector<SumVec> vp(val.size(), SumVec(EMBEDDING));
                     for (size_t j = 0; j < val.size(); ++j)
                     {
                         toInputWith(val[j], st, input);

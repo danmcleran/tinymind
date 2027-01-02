@@ -74,6 +74,12 @@ namespace tinymind {
         template<typename ValueType, size_t MaxCount, bool IsFloat = tinymind::is_floating_point<ValueType>::value>
         class MeanSum
         {
+            static constexpr unsigned WordBits = static_cast<unsigned>(8u * sizeof(typename ValueType::FullWidthValueType));
+            static constexpr bool Fits32 =
+                (WordBits <= 16u) && (static_cast<uint64_t>(MaxCount) <= (static_cast<uint64_t>(1) << (31u - ((WordBits <= 16u) ? WordBits : 0u))));
+
+            typedef typename MeanSumType<ValueType, WordBits, Fits32>::Type SumType;
+
         public:
             MeanSum() : mSum(0)
             {
@@ -91,20 +97,27 @@ namespace tinymind {
              */
             ValueType over(const size_t count) const
             {
-                const SumType quotient = mSum / static_cast<SumType>(count);
-                const SumType lowest = static_cast<SumType>(ValueType::QFormatMinValue());
-                const SumType highest = static_cast<SumType>(ValueType::QFormatMaxValue());
-                const SumType limited = (quotient < lowest) ? lowest : ((quotient > highest) ? highest : quotient);
-                return ValueType(static_cast<typename ValueType::FullWidthFieldType>(
-                    static_cast<typename ValueType::FullWidthValueType>(limited)));
+                return limited(mSum / static_cast<SumType>(count));
+            }
+
+            /** sum / count, rounded to nearest and limited in the same way. */
+            ValueType overNearest(const size_t count) const
+            {
+                const SumType half = static_cast<SumType>(count / 2u);
+                const SumType shifted = (mSum < 0) ? static_cast<SumType>(mSum - half) : static_cast<SumType>(mSum + half);
+
+                return limited(shifted / static_cast<SumType>(count));
             }
 
         private:
-            static constexpr unsigned WordBits = static_cast<unsigned>(8u * sizeof(typename ValueType::FullWidthValueType));
-            static constexpr bool Fits32 =
-                (WordBits <= 16u) && (static_cast<uint64_t>(MaxCount) <= (static_cast<uint64_t>(1) << (31u - ((WordBits <= 16u) ? WordBits : 0u))));
-
-            typedef typename MeanSumType<ValueType, WordBits, Fits32>::Type SumType;
+            static ValueType limited(const SumType quotient)
+            {
+                const SumType lowest = static_cast<SumType>(ValueType::QFormatMinValue());
+                const SumType highest = static_cast<SumType>(ValueType::QFormatMaxValue());
+                const SumType result = (quotient < lowest) ? lowest : ((quotient > highest) ? highest : quotient);
+                return ValueType(static_cast<typename ValueType::FullWidthFieldType>(
+                    static_cast<typename ValueType::FullWidthValueType>(result)));
+            }
 
             static_assert(static_cast<uint64_t>(MaxCount) <= (static_cast<uint64_t>(1) << 31),
                           "MeanSum: too many values for the sum's integer type.");
@@ -130,6 +143,11 @@ namespace tinymind {
                 return mSum / static_cast<ValueType>(count);
             }
 
+            ValueType overNearest(const size_t count) const
+            {
+                return this->over(count);
+            }
+
         private:
             ValueType mSum;
         };
@@ -141,6 +159,15 @@ namespace tinymind {
             MeanSum<ValueType, 1> sum;
             sum.add(value);
             return sum.over(count);
+        }
+
+        /** value / count, rounded to nearest. */
+        template<typename ValueType>
+        inline ValueType divideByCountNearest(const ValueType& value, const size_t count)
+        {
+            MeanSum<ValueType, 1> sum;
+            sum.add(value);
+            return sum.overNearest(count);
         }
     }
 }

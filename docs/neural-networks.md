@@ -22,6 +22,7 @@ tinymind takes the opposite approach. Because everything is a C++ template, the 
 
 - **Using only tanh activation?** Only the tanh lookup table is compiled (192 bytes for Q8.8). Sigmoid, exp, and log tables are excluded entirely.
 - **Inference only (no training)?** Set `IsTrainable=false` and all backpropagation code, gradient storage, and delta weight tracking are eliminated. A 1,008-byte trainable MLP becomes a 360-byte inference engine -- a 64% reduction.
+- **Where the weights are.** A `NeuralNetwork` holds its weights, so they take RAM even with `IsTrainable=false`: loading them from a constant array copies them out of flash. A 32-64-8 network in Q8.8 takes about 5.5 KB of RAM for inference and 21.5 KB for training. If the weights do not fit in RAM and the device does not train, use the int8 layers (`QDense`, `QConv2D` and the others), which read constant weights where they are, and need RAM only for activations.
 - **Single hidden layer?** Multi-layer management code is never generated.
 - **No recurrent connections?** LSTM/GRU gate logic is never compiled.
 
@@ -62,7 +63,7 @@ class NeuralNetwork
 
 **IsTrainable** - Compile time flag to indicate whether or not the neural network is trainable. Non-trainable neural networks consume less space as code and data required for trainable neural networks is not compiled into the binary image. tinymind neural networks can have their weights, biases, etc. loaded from the outside world so that non-trainable neural networks can have their values initialized to trained ones. Training neural networks offline and instantiating untrainable neural networks within the embedded device can save a lot of code and data space.
 
-**BatchSize** - Mini-batch size for trainable neural networks. Each `trainNetwork` call computes its sample's gradient; with `BatchSize` = B the gradients of B consecutive calls are summed, and on the B-th call the weights (biases included) move once by the mean gradient. `BatchSize` = 1 updates on every call.
+**BatchSize** - Mini-batch size for trainable neural networks. Each `trainNetwork` call computes its sample's gradient; with `BatchSize` = B the gradients of B consecutive calls are summed, and on the B-th call the weights (biases included) move once by the mean gradient, rounded to nearest. In fixed point the sum is limited to the format. `BatchSize` = 1 updates on every call.
 
 **HasRecurrentLayer** - Compile time flag which configures the neural network's hidden as either purely feed-forward or recurrent.
 
@@ -198,7 +199,7 @@ The exact sum has a price on a microcontroller. Instruction counts for a 16-16-4
 | Cortex-M0+ | Q8.8 | 4,156 → 5,252 | 15,536 → 8,181 |
 | Cortex-M0+ | Q16.16 | 6,484 → 12,308 | 18,828 → 15,054 |
 
-One training step takes 1.4 to 1.7 times as many instructions as before at `-O2`, and 0.5 to 0.8 times as many at `-Os`. With 8-bit weights and activations, the int8 layers (`cpp/q*.hpp`) are faster and smaller than any Q format.
+One training step takes 1.4 to 1.7 times as many instructions as before at `-O2`, and 0.5 to 0.8 times as many at `-Os`. At `-O3` the difference is larger, because the old sums were unrolled into very little code: on a NUCLEO-F411RE (Cortex-M4), an 8-4-8 network in Q16.16 went from 539 to 1,236 cycles for a prediction and from 5,336 to 7,852 for a training step. With 8-bit weights and activations, the int8 layers (`cpp/q*.hpp`) are faster and smaller than any Q format.
 
 # Activation Functions
 

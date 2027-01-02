@@ -29,7 +29,7 @@
 //     (Dual / nested Dual -> du/dx, d2u/dx2), differentiates w.r.t. its weights
 //     (MultiDual -> the loss gradient), and runs plain inference (double or
 //     fixed-point QValue). It addresses "make the network Dual-differentiable":
-//     the stock NeuralNet<> cannot be (its activation policies are QValue-typed),
+//     the stock NeuralNetwork<> cannot be (its activation policies are QValue-typed),
 //     so this is a PINN-appropriate net that is differentiable by construction.
 //   - sgdStep: a PDE-agnostic momentum-SGD step that gets the EXACT loss
 //     gradient w.r.t. all weights in one forward pass via MultiDual, then

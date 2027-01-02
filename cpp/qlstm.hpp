@@ -34,7 +34,7 @@
  *
  * Standalone layer mirroring the affine quantization model used by
  * TFLite / CMSIS-NN reference kernels. Does NOT integrate with the
- * NeuralNet<> template; weights, biases, requantizer constants, and the
+ * NeuralNetwork<> template; weights, biases, requantizer constants, and the
  * sigmoid/tanh LUTs are caller-owned. The cell processes one time step
  * and updates the hidden and cell state buffers in place; the caller
  * drives the time loop.

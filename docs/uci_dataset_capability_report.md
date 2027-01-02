@@ -27,7 +27,7 @@ Each example states one of three data modes:
   rules of the UCI dataset; no real-data loader (the dataset's *phenomenon* is
   the subject, not its exact rows).
 
-Most examples are the `NeuralNet<>` / `LstmNeuralNetwork<>` train-and-deploy
+Most examples are the `NeuralNetwork<>` / `LstmNeuralNetwork<>` train-and-deploy
 path run entirely in `QValue` **Q16.16 fixed-point**, the on-MCU shape. The
 Japanese Vowels example is the exception that proves the rule: it trains
 offline in float and then sweeps fixed-point formats to find the smallest one
@@ -100,7 +100,7 @@ offline in float and then sweeps fixed-point formats to find the smallest one
 
 | Example | UCI dataset | Task | Capability | Data mode |
 |---|---|---|---|---|
-| Iris | Iris | 3-class | `NeuralNet<>` MLP | ships real |
+| Iris | Iris | 3-class | `NeuralNetwork<>` MLP | ships real |
 | Energy Efficiency | Energy Efficiency | 2-target regression | MLP, linear readout | ships real |
 | Optical Digits | Optical Digits (8×8) | 10-class image | MLP | ships real |
 | Predictive Maintenance | AI4I 2020 | binary | MLP + physics features | optional real |

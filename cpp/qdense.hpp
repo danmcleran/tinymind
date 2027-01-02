@@ -35,7 +35,7 @@
  *
  * Standalone layer that mirrors the affine quantization model used by
  * TFLite reference / CMSIS-NN kernels. It does NOT integrate with the
- * NeuralNet<> template; weights, biases, and the per-output Requantizer
+ * NeuralNetwork<> template; weights, biases, and the per-output Requantizer
  * are caller-owned and the forward pass is a single function call.
  *
  * Type contract (matches the canonical int8 deployment shape):

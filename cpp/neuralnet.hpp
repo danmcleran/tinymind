@@ -32,6 +32,7 @@
 #include "learningRateSchedule.hpp"
 #include "adam.hpp"
 #include "widearithmetic.hpp"
+#include "include/tinymind_mean.hpp"
 
 namespace tinymind {
     namespace detail {
@@ -142,7 +143,9 @@ namespace tinymind {
      *
      * Each connection's gradient field accumulates the per-sample gradients of
      * one batch: the first sample of a batch overwrites it, later samples add
-     * to it, and the last sample divides the sum by BatchSize. The training
+     * to it, and the last sample divides the sum by BatchSize, rounded to
+     * nearest. In fixed point the sum is limited to the format, so the mean
+     * gradient is at most the format's largest value over BatchSize. The training
      * policy updates the weights only after that last sample
      * (isLastSampleOfBatch), so the weights move once per BatchSize samples by
      * the mean gradient, biases included. endSample() moves on to the next
@@ -172,7 +175,7 @@ namespace tinymind {
 
             if ((BatchSize - 1) == this->mPass)
             {
-                sum = sum / static_cast<int>(BatchSize);
+                sum = detail::divideByCountNearest(sum, BatchSize);
             }
 
             layer.setBiasNeuronGradientForConnection(nextNeuron, sum);
@@ -190,7 +193,7 @@ namespace tinymind {
 
             if ((BatchSize - 1) == this->mPass)
             {
-                sum = sum / static_cast<int>(BatchSize);
+                sum = detail::divideByCountNearest(sum, BatchSize);
             }
 
             layer.setGradientForNeuronAndConnection(neuron, nextNeuron, sum);
@@ -494,12 +497,12 @@ namespace tinymind {
     };
 
     template<typename ValueType, typename GradientsManagerType, outputLayerConfiguration_e OutputLayerConfiguration, size_t NumberOfBiasNeurons>
-    struct OuputLayerBiasGradientsCalculator
+    struct OutputLayerBiasGradientsCalculator
     {
     };
     
     template<typename ValueType, typename GradientsManagerType>
-    struct OuputLayerBiasGradientsCalculator<ValueType, GradientsManagerType, FeedForwardOutputLayerConfiguration, 1>
+    struct OutputLayerBiasGradientsCalculator<ValueType, GradientsManagerType, FeedForwardOutputLayerConfiguration, 1>
     {
         template<typename LayerType, typename NextLayerType>
         static void calculateAndUpdateGradients(LayerType& layer, const NextLayerType& nextLayer, GradientsManagerType& gradientsManager)
@@ -518,7 +521,7 @@ namespace tinymind {
     };
     
     template<typename ValueType, typename GradientsManagerType>
-    struct OuputLayerBiasGradientsCalculator<ValueType, GradientsManagerType, ClassifierOutputLayerConfiguration, 1>
+    struct OutputLayerBiasGradientsCalculator<ValueType, GradientsManagerType, ClassifierOutputLayerConfiguration, 1>
     {
         template<typename LayerType, typename NextLayerType>
         static void calculateAndUpdateGradients(LayerType& layer, const NextLayerType& nextLayer, GradientsManagerType& gradientsManager)
@@ -537,7 +540,7 @@ namespace tinymind {
     };
     
     template<typename ValueType, typename GradientsManagerType, outputLayerConfiguration_e OutputLayerConfiguration>
-    struct OuputLayerBiasGradientsCalculator<ValueType, GradientsManagerType, OutputLayerConfiguration, 0>
+    struct OutputLayerBiasGradientsCalculator<ValueType, GradientsManagerType, OutputLayerConfiguration, 0>
     {
         template<typename LayerType, typename NextLayerType>
         static void calculateAndUpdateGradients(LayerType& layer, const NextLayerType& nextLayer, GradientsManagerType& gradientsManager)
@@ -663,7 +666,7 @@ namespace tinymind {
         template<typename LayerType, typename NextLayerType>
         static void calculateAndUpdateOutputLayerGradients(LayerType& hiddenLayer, const NextLayerType& outputLayer, GradientsManagerType& gradientsManager)
         {
-            typedef OuputLayerBiasGradientsCalculator<ValueType, GradientsManagerType, NextLayerType::OutputLayerConfiguration, LayerType::NumberOfBiasNeuronsInLayer> BiasGradientsCalculatorType;
+            typedef OutputLayerBiasGradientsCalculator<ValueType, GradientsManagerType, NextLayerType::OutputLayerConfiguration, LayerType::NumberOfBiasNeuronsInLayer> BiasGradientsCalculatorType;
             ValueType outputValue;
             ValueType nodeDelta;
             ValueType gradient;
