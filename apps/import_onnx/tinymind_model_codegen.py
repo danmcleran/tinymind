@@ -248,8 +248,9 @@ def row_stream_window_rows(layer) -> int:
 def row_stream_prefix(layers, excluded=frozenset()) -> int:
     """How many leading layers may run as one row-streamed stage: a chain
     from the model's input of convolutions, depthwise layers and pools, each
-    output read by the next layer only, ending before the last layer.
-    excluded: layers whose generated form QRowBandRun does not take (int4 or
+    output read by the next layer only and as the same map (a reshape
+    between them leaves the values but not the rows), ending before the last
+    layer. excluded: layers whose generated form QRowBandRun does not take (int4 or
     palettized weights)."""
     readers: dict = {}
     for i, layer in enumerate(layers):
@@ -261,6 +262,10 @@ def row_stream_prefix(layers, excluded=frozenset()) -> int:
             break
         if list(layer.sources) != [i - 1] or (i > 0 and readers.get(i - 1) != [i]):
             break
+        g = layer.geometry
+        if i > 0 and (g["InputHeight"], g["InputWidth"], g["InputChannels"]) != written:
+            break
+        written = (g["OutputHeight"], g["OutputWidth"], g.get("NumFilters", g["InputChannels"]))
         n = i + 1
     return n
 
@@ -1056,7 +1061,7 @@ def input_size(layer) -> Optional[int]:
             return g["Size"]
         if len(layer.sources) > 1 and layer.sources[1] == -1:
             return g.get("BroadcastSize", g["Size"])
-    return None
+    return layer.model_input_size
 
 
 
@@ -4127,6 +4132,8 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
                  f"    inline void forward({pp}const {act}* input, {out_param}, {sp}{act}* arena, Hook& hook)\n    {{\n")
         if unused_arena:
             p.append("        (void)arena;\n")
+        if pa and "params." not in "".join(chunks):
+            p.append("        (void)params;\n")   # a model of layers without constants
         p.append(hooked())
         p.append("    }\n\n")
         p.append(f"    inline void forward({pp}const {act}* input, {out_param}, {sp}{act}* arena)\n    {{\n"

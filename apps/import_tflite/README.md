@@ -234,7 +234,7 @@ apps/import_tflite/
 | `DEPTHWISE_CONV_2D` with a depth multiplier over a one-channel input (as `person_detect` starts) | `QConv2D` / `QConv2DPerChannel`, the plain convolution it is |
 | `TRANSPOSE_CONV` (a constant or run-time-computed output shape, SAME or VALID, an optional bias) | `QConvTranspose2D`, with TFLM's padding |
 | `CONV_2D` / `DEPTHWISE_CONV_2D` with dilation, groups (a filter depth that divides the input's) or a depth multiplier above 1; the `SPACE_TO_BATCH_ND` -> convolution -> `BATCH_TO_SPACE_ND` the converter writes for a Keras dilated convolution | `QConv2DGeneral` |
-| `FULLY_CONNECTED` | `QDense`, or `QConv2DPerChannel` with a 1x1 kernel for per-channel weights |
+| `FULLY_CONNECTED` | `QDense`, or `QConv2DPerChannel` with a 1x1 kernel for per-channel weights; on a sequence or a map (a Keras `Dense` on `[1, T, C]`), a 1x1 convolution over its rows |
 | `ADD` (same shapes) | `QAdd` |
 | `ADD` with a constant (scalar or channel vector) or a broadcast `[1, 1, 1, C]` operand | `QAddBroadcast` |
 | `MUL`: element-wise, by a constant scalar (Keras' `hard_sigmoid`), or by a `[1, 1, 1, C]` channel vector (a squeeze-excite gate) | `QMulBroadcast` |
@@ -259,12 +259,14 @@ apps/import_tflite/
 | `TFLite_Detection_PostProcess` (custom; the model's last operator, after a `DEQUANTIZE` of each int8 head) | `QDetectionPostProcess`: box decoding and fast or regular non-maximum suppression into a `ModelDetections` (see below) |
 | `HARD_SWISH` | a 256-entry table of TFLM's int16 fixed-point results |
 | `GELU` (exact or `approximate`) | a 256-entry table from `buildQGeluLUT`'s Python mirror: the table TensorFlow Lite's int8 GELU kernel builds. TFLM has no GELU kernel, so these models are checked against TensorFlow Lite's reference kernels |
-| `MAX_POOL_2D`, `AVERAGE_POOL_2D` (`VALID` or `SAME`) | `QMaxPool2D`, `QAvgPool2D` / `QGlobalAvgPool2D`; a padded window covers its input taps only, and an average divides by their count, as TFLM's do |
-| `MEAN` over H and W (Keras' `GlobalAveragePooling2D`) | a window sum through one `Requantizer`, as TFLM computes it; past 8,421,504 positions (65,536 at 16x8), where TFLM's 32-bit sum can overflow, the sum and the `Requantizer` are 64-bit |
+| `MAX_POOL_2D`, `AVERAGE_POOL_2D` (`VALID` or `SAME`) | `QMaxPool2D`, with a table after it for a fused activation that clamps; `QAvgPool2D` / `QGlobalAvgPool2D`; a padded window covers its input taps only, and an average divides by their count, as TFLM's do |
+| `MEAN` over H and W (Keras' `GlobalAveragePooling2D`), or over other neighboring axes with only 1s before them (`GlobalAveragePooling1D`) | a window sum through one `Requantizer`, as TFLM computes it; past 8,421,504 positions (65,536 at 16x8), where TFLM's 32-bit sum can overflow, the sum and the `Requantizer` are 64-bit |
 | `SOFTMAX` (the model's output), over the last axis | `QSoftmaxFixedPoint1D`, one row per position of the other axes: a `[1, H, W, C]` map (a FOMO model's per-cell class scores) is H x W rows; `--fomo N` also writes `ModelFomoDecoder` (`cpp/qfomo.hpp`) for that grid |
 | `LOGISTIC`, `TANH` | 256-entry tables of TFLM's fixed-point results |
-| `RELU` (same grid in and out) | `qrelu` |
-| `RESHAPE`, `SQUEEZE`, `EXPAND_DIMS` | no layer |
+| `RELU` | `qrelu` when input and output share a grid, otherwise a 256-entry table |
+| `RELU6` | a 256-entry table of TensorFlow Lite's results. TFLM's kernel clamps without rescaling, so it is wrong when the grids differ; the two agree when they do not |
+| `TILE` along one axis, if the axis has size 1 or only 1s before it (the converter writes Keras' `UpSampling2D` and `UpSampling1D` with it) | `QResizeNearest2D`. TFLM has no TILE kernel |
+| `RESHAPE`, `SQUEEZE`, `EXPAND_DIMS` between sizes fixed in the model | no layer |
 | `QUANTIZE` / `DEQUANTIZE` at the model's input / output | dropped (see above) |
 | `SHAPE` / `STRIDED_SLICE` / `PACK` feeding a `RESHAPE`'s shape | ignored (Keras' `Flatten` computes its shape at run time) |
 
@@ -382,7 +384,7 @@ such, and `model.hpp` runs it on int16 activations, bit-exact with TFLM:
 
 The weights header holds the int64 (or int32) biases, and `model.hpp` takes
 `int16_t` input, output and arena. A 16x8 model's other operators are refused
-by name (`MUL`, `SUB`, `MAXIMUM`, `MINIMUM`, `LEAKY_RELU`, `PRELU`, `PAD`, `RESIZE_NEAREST_NEIGHBOR`, `RESIZE_BILINEAR`, `SPLIT`, `SPLIT_V`, `TRANSPOSE`, `BATCH_MATMUL`, `UNIDIRECTIONAL_SEQUENCE_LSTM`, `SVDF`, `STRIDED_SLICE`, `SLICE`, `REDUCE_MAX`, `ARG_MAX`, `CONCATENATION`, `HARD_SWISH`, `GELU`, `TRANSPOSE_CONV`, `TFLite_Detection_PostProcess`, a broadcast
+by name (`MUL`, `SUB`, `MAXIMUM`, `MINIMUM`, `LEAKY_RELU`, `PRELU`, `PAD`, `RESIZE_NEAREST_NEIGHBOR`, `RESIZE_BILINEAR`, `SPLIT`, `SPLIT_V`, `TRANSPOSE`, `BATCH_MATMUL`, `UNIDIRECTIONAL_SEQUENCE_LSTM`, `SVDF`, `STRIDED_SLICE`, `SLICE`, `REDUCE_MAX`, `ARG_MAX`, `CONCATENATION`, `HARD_SWISH`, `GELU`, `TRANSPOSE_CONV`, `TFLite_Detection_PostProcess`, `TILE`, `RELU6`, a `RELU` that changes the grid, a dense layer on a sequence, a clamped max pool, a broadcast
 or constant `ADD`, a dilated or grouped convolution, a depth multiplier above
 1), as are a model that mixes int8 and int16 activations and the code
 generator's int8-only options (`int4_dense`, `int4_conv`, `palette_bits`,
@@ -498,10 +500,26 @@ estimate it carries from frame to frame equals TFLM's state: call `reset()`
 where TFLM's interpreter would be reset. `make test-frontend` checks this
 (next section).
 
+## A fixed batch size
+
+A Keras model converted with its batch size left open can compute shapes at
+run time (`UpSampling2D`, a `Reshape` with a free size, a dense layer on a
+sequence). The file then states -1 for those sizes, and the numbers beside them
+are only the converter's guess, so the importer refuses the model. Give the
+model a batch size of 1, which fixes every size. For a model that is already
+trained:
+
+```python
+x = tf.keras.Input(batch_shape=(1, *model.input_shape[1:]))
+converter = tf.lite.TFLiteConverter.from_keras_model(tf.keras.Model(x, model(x)))
+```
+
+A new model can say so itself: `tf.keras.Input(shape, batch_size=1)`.
+
 ## Refusals
 
 Anything else raises `ValueError` naming the operator and the reason; a layer
-is never skipped. Refused: uint8
+is never skipped. Refused: sizes known only at run time (see above), uint8
 tensors, a weight zero point other than 0, an `ADD` or `MUL` broadcast other than a scalar or a last-axis vector, a softmax that is not the model's output, a
 `QUANTIZE` between two layers (but around an `ELU`), models with more than one subgraph or input,
 or more than one output (but for a detection model's four), and every
@@ -529,7 +547,27 @@ as a 16x8 model instead.
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 make test PY=.venv/bin/python
+make test-random PY=.venv/bin/python COUNT=300
 ```
+
+A nightly CI job (`.github/workflows/importers-nightly.yml`) runs both, with
+each of the two `tflite-micro` versions.
+
+Random models (`make test-random`, `random_models.py`): each seed is a small
+random Keras model, converted, imported, compiled and run on random inputs.
+Its outputs must equal one of TensorFlow Lite's reference kernels, TensorFlow
+Lite's optimized kernels and TFLite Micro exactly. Three references are needed
+because they differ from one another: TensorFlow Lite's reference kernels round
+a dense layer once and the optimized ones twice, and TFLite Micro lacks some
+operators. Where TFLite Micro cannot run the model or computes it wrongly
+(`TILE`, `GELU`, `RELU6`), TensorFlow Lite may round a layer differently from
+tinymind, and later layers can add to that. There the double-rounding build is
+compared, and its outputs may be 2.5 steps from the closest reference on
+average, or a tenth of them more than one step; a wrong order, size or constant
+gives more.
+A model the
+importer refuses passes, and the reasons are counted. `SEED=N COUNT=1` repeats
+one model.
 
 Front end (`make test-frontend PY=.venv/bin/python`, `test_import_frontend.py`):
 

@@ -100,7 +100,7 @@ The rules for headers under `cpp/` (include `tinymind_platform.hpp` first, featu
 | `cpp/` | `make check-cxx14`, `make check-clang`, `make header-selfcheck` |
 | `cpp/` or `fuzz/` | `make check-ci-image` |
 | `fuzz/` | `make -C fuzz agree` and `make -C fuzz check-coverage` |
-| `apps/` | `make check-host-tools`, and `make -C apps/<importer> test` for the changed importer, which CI cannot run |
+| `apps/` | `make check-host-tools`, and `make -C apps/<importer> test test-random` for the changed importer, which CI runs only at night |
 | Embedded corners, SIMD, sanitizers | the targets named in that directory's `AGENTS.md` |
 | An example's output | re-run it, re-measure every number quoted in its README and `docs/examples/` page, regenerate its plot |
 

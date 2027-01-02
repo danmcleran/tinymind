@@ -52,7 +52,8 @@ Mapping onto tinymind's int8 layers:
                                 -> an "AvgPool2D" record: QAvgPool2D's padded
                                    form, each window divided by its own tap
                                    count; input and output share one grid
-    AveragePool / GlobalAveragePool (unpadded, or count_include_pad = 1)
+    AveragePool / GlobalAveragePool (unpadded, or count_include_pad = 1),
+    ReduceMean over H and W
                                 -> an "AveragePool" record: a QDepthwiseConv2D
                                    whose weights are all AVG_POOL_WEIGHT (less
                                    for a window past 131,586 taps) and
@@ -255,6 +256,9 @@ class OnnxQuantizedLayer:
                    index width when the codes fit it losslessly.
     weight_lut_per_channel : with weight_lut_bits, whether the source kept
                    one value table per channel (True) or one for the tensor.
+    model_input_size : on a layer that reads the model's input, how many
+                   values the input has, for layers whose geometry does not
+                   say it (a table, a concatenation).
     """
 
     op_type: str
@@ -288,6 +292,13 @@ class OnnxQuantizedLayer:
     time_weight: object = None   # SVDF only: the time weights [filters][memory], int8 or int16
     weight_lut_bits: object = None   # Conv / DepthwiseConv / Dense: the source's LUT index width
     weight_lut_per_channel: bool = True
+    model_input_size: object = None   # the model's input values, on the layers that read them
+
+
+def set_model_input_size(layers: list, size: int) -> None:
+    for layer in layers:
+        if -1 in layer.sources:
+            layer.model_input_size = size
 
 
 # The weight an average pool's depthwise record gives every tap. With weight
@@ -538,6 +549,8 @@ def parse_onnx_model(model_path: str) -> list[OnnxQuantizedLayer]:
         depthwise = group != 1 and group == c and f == c and (dh, dw) == (1, 1)
         oh = (h + pads[0] + pads[2] - eh) // strides[0] + 1
         ow = (w + pads[1] + pads[3] - ew) // strides[1] + 1
+        if oh < 1 or ow < 1:
+            raise ValueError(f"{node.name}: a {eh}x{ew} kernel does not fit its {h}x{w} input; the output is empty")
         geometry = {"InputHeight": h, "InputWidth": w, "InputChannels": c,
                     "KernelHeight": kh, "KernelWidth": kw,
                     "StrideH": strides[0], "StrideW": strides[1], "NumFilters": f,
@@ -614,6 +627,8 @@ def parse_onnx_model(model_path: str) -> list[OnnxQuantizedLayer]:
                 raise ValueError(f"{label}: a padding of a whole window or more is not supported")
         oh = (h + pads[0] + pads[2] - kh) // sh + 1
         ow = (w + pads[1] + pads[3] - kw) // sw + 1
+        if oh < 1 or ow < 1:
+            raise ValueError(f"{label}: a {kh}x{kw} window does not fit its {h}x{w} input; the output is empty")
         return {"InputHeight": h, "InputWidth": w, "InputChannels": c,
                 "KernelHeight": kh, "KernelWidth": kw, "StrideH": sh, "StrideW": sw,
                 "NumFilters": c, "PadTop": pads[0], "PadLeft": pads[1], "PadBottom": pads[2], "PadRight": pads[3],
@@ -980,7 +995,15 @@ def parse_onnx_model(model_path: str) -> list[OnnxQuantizedLayer]:
 
     def parse_avgpool(node):
         label = node_label(node)
-        global_pool = node.op_type in ("GlobalAveragePool", "QLinearGlobalAveragePool")
+        global_pool = node.op_type in ("GlobalAveragePool", "QLinearGlobalAveragePool", "ReduceMean")
+        keepdims = True
+        if node.op_type == "ReduceMean":
+            # PyTorch's x.mean((2, 3)): a global average pool.
+            axes, keepdims = reduce_axes(node, label)
+            shape = shapes.get(node.input[0]) or []
+            if len(shape) != 4 or sorted(int(k) % 4 for k in axes) != [2, 3]:
+                raise ValueError(f"{label}: ReduceMean over axes {sorted(axes)} of {shape} is not supported; only over "
+                                 "the H and W of a [1, C, H, W] map")
         if node.op_type.startswith("QLinear"):  # (X, Xs, Xz, Ys, Yz)
             x = node.input[0]
             x_scale, x_zp = qop_activation_params(node, 1, 2, label)
@@ -993,6 +1016,8 @@ def parse_onnx_model(model_path: str) -> list[OnnxQuantizedLayer]:
                 raise ValueError(f"{label}: {node.op_type} output is not quantized by a single QuantizeLinear")
             y_scale, y_zp, y_name = q_out
         geometry, out_shape = pool_geometry(node, x, global_pool)
+        if not keepdims:
+            out_shape = out_shape[:2]
         c, kh, kw = geometry["InputChannels"], geometry["KernelHeight"], geometry["KernelWidth"]
         shapes[y_name] = out_shape
         padded = any(geometry[k] for k in ("PadTop", "PadLeft", "PadBottom", "PadRight"))
@@ -1970,7 +1995,7 @@ def parse_onnx_model(model_path: str) -> list[OnnxQuantizedLayer]:
         if op == "MaxPool":
             parse_maxpool(node)
             continue
-        if op in ("AveragePool", "GlobalAveragePool", "QLinearAveragePool", "QLinearGlobalAveragePool"):
+        if op in ("AveragePool", "GlobalAveragePool", "QLinearAveragePool", "QLinearGlobalAveragePool", "ReduceMean"):
             parse_avgpool(node)
             continue
         if op == "Add":
@@ -1993,7 +2018,7 @@ def parse_onnx_model(model_path: str) -> list[OnnxQuantizedLayer]:
             continue
         raise ValueError(f"unsupported ONNX op {op} (node {node.name or node.output[0]}); "
                          "tinymind_import_onnx maps Conv (depthwise too), Gemm, MatMul(+Add), Add, "
-                         "Mul, Sub, Max, Min, Concat, MaxPool, AveragePool, GlobalAveragePool, Relu, Sigmoid, "
+                         "Mul, Sub, Max, Min, Concat, MaxPool, AveragePool, GlobalAveragePool, ReduceMean over H and W, Relu, Sigmoid, "
                          "Tanh, Softmax, HardSigmoid, HardSwish, LeakyRelu, PRelu, Elu, Gelu (opset 20), Pad, "
                          "Resize, Split, Slice, Transpose, ReduceMax, ArgMax, MatMul of two activations, "
                          "Flatten, Reshape-to-2D and their QOperator forms")
@@ -2002,6 +2027,7 @@ def parse_onnx_model(model_path: str) -> list[OnnxQuantizedLayer]:
             raise ValueError(f"model output {o.name} is a flattened [C, H, W] map, which tinymind holds in H, W, C "
                              "order, unlike ONNX; end the model before the Flatten, at the map, whose output is NHWC")
     check_layer_graph(graph, inits, layers)
+    set_model_input_size(layers, next(int(np.prod(shapes[vi.name])) for vi in graph.input if vi.name not in inits))
     return layers
 
 

@@ -13,8 +13,9 @@
 # without it.
 #   make test PY=.venv/bin/python
 #
-# Not run in CI: tensorflow and tflite-micro are not CI dependencies. The
-# importer itself needs only numpy; examples/tflite_digits_int8 runs a model it
+# Pull requests do not run these, because tensorflow and tflite-micro are
+# large; .github/workflows/importers-nightly.yml does. The importer itself
+# needs only numpy; examples/tflite_digits_int8 runs a model it
 # generated in CI, and examples/tflite_streaming_int8 a streaming one.
 PY ?= python3
 
@@ -27,4 +28,11 @@ test:
 test-frontend:
 	$(PY) -I test_import_frontend.py -v
 
-.PHONY: test test-frontend
+# Random models against TensorFlow Lite and TFLite Micro (random_models.py).
+SEED ?= 1
+COUNT ?= 100
+JOBS ?= 4
+test-random:
+	$(PY) -I random_models.py --seed $(SEED) --count $(COUNT) --jobs $(JOBS)
+
+.PHONY: test test-frontend test-random

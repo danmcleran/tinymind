@@ -1,0 +1,8 @@
+# The tests' Python packages, for a venv (never the system Python). The
+# importer itself needs only numpy and onnx. For PyTorch without CUDA add
+#   --extra-index-url https://download.pytorch.org/whl/cpu
+numpy==2.5.5
+onnx==1.23.2
+onnxruntime==1.32.0
+onnxscript==0.7.2
+torch==2.15.0

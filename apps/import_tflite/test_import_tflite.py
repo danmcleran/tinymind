@@ -205,15 +205,16 @@ def tflm_int8_outputs(blob, q_inputs, float_io):
     return np.array(outs)
 
 
-def tflite_reference_int8_outputs(blob, q_inputs):
+def tflite_reference_int8_outputs(blob, q_inputs, kernels=None):
     """TensorFlow Lite's own reference kernels (tf.lite.Interpreter with
     BUILTIN_REF) on int8 inputs. For a dilated convolution, which the
     converter lowers to SPACE_TO_BATCH_ND -> CONV_2D -> BATCH_TO_SPACE_ND
     with a batch of 1 declared on the blocked tensors, TFLM runs the static
     shapes and convolves one block of the four; TensorFlow Lite resizes the
-    tensors and computes the dilated convolution, as tinymind does."""
-    it = tf.lite.Interpreter(model_content=blob,
-                             experimental_op_resolver_type=tf.lite.experimental.OpResolverType.BUILTIN_REF)
+    tensors and computes the dilated convolution, as tinymind does.
+    kernels: another of its OpResolverTypes."""
+    it = tf.lite.Interpreter(model_content=blob, experimental_op_resolver_type=(
+        kernels or tf.lite.experimental.OpResolverType.BUILTIN_REF))
     it.allocate_tensors()
     inp, out = it.get_input_details()[0], it.get_output_details()[0]
     outs = []
@@ -993,6 +994,27 @@ def constant_first():
     y = L.Lambda(lambda t: k * t)(y)
     y = L.Lambda(lambda t: k + t)(y)
     return tf.keras.Model(x, L.Dense(7)(L.Flatten()(y)))
+
+
+def sequence_ops():
+    """A Keras sequence classifier: a dense layer on each step, a 1D
+    convolution and GlobalAveragePooling1D (a MEAN over [1, T, C])."""
+    L = tf.keras.layers
+    x = L.Input((16, 3), batch_size=1)
+    y = L.Dense(5, activation="relu")(x)
+    y = L.Conv1D(6, 3)(y)
+    return tf.keras.Model(x, L.Dense(4)(L.GlobalAveragePooling1D()(y)))
+
+
+def relu_forms():
+    """A RELU onto a grid of its own (behind a TANH) and the RELU and RELU6
+    that the converter fuses into a max pool."""
+    L = tf.keras.layers
+    x = L.Input((12, 10, 3), batch_size=1)
+    y = L.ReLU()(L.Activation("tanh")(L.Conv2D(4, 3)(x)))
+    y = L.ReLU()(L.MaxPooling2D(2)(L.Conv2D(5, 3, padding="same")(y)))
+    y = L.ReLU(6.0)(L.MaxPooling2D(2)(L.Conv2D(5, 3, padding="same")(y)))
+    return tf.keras.Model(x, y)
 
 
 def resize_ops():
@@ -2129,6 +2151,95 @@ class EndToEnd(unittest.TestCase):
             exe, _, _ = build_model(blob, d, "constblob", weights_blob=True)
             got = run_exe(exe, qs)
         np.testing.assert_array_equal(got, want)
+
+    def test_sequence_ops(self):
+        for name, options in (("plain", {}), ("rows", {"row_stream": True}), ("blob", {"weights_blob": True})):
+            with self.subTest(name):
+                layers, _ = self.check(sequence_ops(), 26, ["FULLY_CONNECTED", "CONV_2D", "MEAN"], **options)
+                self.assertEqual([l.op_type for l in layers], ["Conv", "Conv", "Mean", "Dense"])
+                self.assertEqual(layers[0].geometry["InputHeight"], 16)
+                self.assertEqual(layers[2].geometry, {"InputHeight": 14, "InputWidth": 1, "InputChannels": 6})
+
+    def test_rows_are_not_streamed_through_a_reshape(self):
+        """A Reshape moves no value, but the rows the next layer reads are
+        others: a row-streamed stage ends there."""
+        L = tf.keras.layers
+        for shape in ((3, 8, 4), (24, 1, 4)):
+            x = L.Input((6, 4, 2), batch_size=1)
+            y = L.Conv2D(3, 1)(L.Reshape(shape)(L.Conv2D(4, 1)(L.Conv2D(3, 1)(x))))
+            model = tf.keras.Model(x, L.Dense(3)(L.Flatten()(y)))
+            self.check(model, 34, ["RESHAPE"], row_stream=True)
+            self.check(model, 34, ["RESHAPE"], row_stream=2)
+            with self.assertRaisesRegex(ValueError, "only the first 2 layers form a chain"):
+                self.check(model, 34, ["RESHAPE"], row_stream=3)
+
+    def test_mean_over_leading_axes(self):
+        L = tf.keras.layers
+        for axes, rows, channels in (([1], 6, 20), ([1, 2, 3], 120, 1)):
+            x = L.Input((6, 5, 4), batch_size=1)
+            y = L.Lambda(lambda t, a=axes: tf.reduce_mean(t, axis=a))(L.Conv2D(4, 3, padding="same")(x))
+            layers, _ = self.check(tf.keras.Model(x, y), 27, ["MEAN"])
+            self.assertEqual(layers[-1].geometry, {"InputHeight": rows, "InputWidth": 1, "InputChannels": channels})
+        x = L.Input((6, 5, 4), batch_size=1)
+        y = L.Lambda(lambda t: tf.reduce_mean(t, axis=3))(L.Conv2D(4, 3, padding="same")(x))
+        with self.assertRaisesRegex(ValueError, r"MEAN over axes \[3\]"):
+            tt.parse_tflite_model(convert(tf.keras.Model(x, y)))
+
+    def test_relu_forms(self):
+        layers, _ = self.check(relu_forms(), 28, ["TANH", "RELU", "MAX_POOL_2D"])
+        self.assertEqual([l.op_type for l in layers],
+                         ["Conv", "Tanh", "Lookup", "Conv", "MaxPool", "Lookup", "Conv", "MaxPool", "Lookup"])
+
+    def test_relu6_is_tflites(self):
+        """TFLite Micro's RELU6 clamps the stored values without rescaling
+        them to the output's grid; TensorFlow Lite's result is the right
+        one."""
+        L = tf.keras.layers
+        x = L.Input((7, 6, 3), batch_size=1)
+        blob = convert(tf.keras.Model(x, L.Conv2D(3, 1)(L.ReLU(6.0)(x))), seed=29, input_spread=5.0)
+        self.assertIn("RELU6", [o.op for o in fb.read_tflite(blob).operators])
+        qs = random_inputs(blob, 48, 29)
+        layers = tt.parse_tflite_model(blob)
+        s, z, out_s, out_z = (layers[0].input_scale, layers[0].input_zp, layers[0].output_scale, layers[0].output_zp)
+        exact = np.clip((np.arange(-128, 128) - z) * s, 0, 6) / out_s + out_z
+        self.assertLessEqual(np.abs(np.array(layers[0].lut) - exact).max(), 1.0)
+        if not SINGLE:
+            with tempfile.TemporaryDirectory() as d:
+                exe, _, _ = build_model(blob, d, "relu6")
+                np.testing.assert_array_equal(run_exe(exe, qs), tflite_reference_int8_outputs(blob, qs))
+
+    def test_activation_first(self):
+        """The input's size comes from the file: a table does not state it."""
+        L = tf.keras.layers
+        x = L.Input((6, 5, 4), batch_size=1)
+        layers, gen = self.check(tf.keras.Model(x, L.Conv2D(2, 1)(L.Activation("tanh")(x))), 30, ["TANH"])
+        self.assertEqual(gen.input_size, 120)
+
+    def test_nearest_upsampling(self):
+        """UpSampling2D is a TILE for each axis, which TFLite Micro does not
+        have: the values are the input's, each one repeated."""
+        L = tf.keras.layers
+        x = L.Input((4, 3, 2), batch_size=1)
+        for size in ((2, 3), (1, 2), (3, 1)):
+            blob = convert(tf.keras.Model(x, L.UpSampling2D(size)(x)), seed=31)
+            self.assertIn("TILE", [o.op for o in fb.read_tflite(blob).operators])
+            qs = random_inputs(blob, 24, 31)
+            with tempfile.TemporaryDirectory() as d:
+                exe, _, _ = build_model(blob, d, "tile")
+                got = run_exe(exe, qs)
+            want = np.array(qs).reshape(-1, 4, 3, 2).repeat(size[0], axis=1).repeat(size[1], axis=2)
+            np.testing.assert_array_equal(got, want.reshape(len(qs), -1))
+        for times, first in (((1, 2, 2, 1), (4, 3, 2)), ((1, 1, 2, 1), (4, 3, 2))):
+            x = L.Input(first, batch_size=1)
+            with self.assertRaisesRegex(ValueError, "tiling"):
+                tt.parse_tflite_model(convert(tf.keras.Model(x, L.Lambda(lambda t, n=times: tf.tile(t, n))(x))))
+
+    def test_weights_blob_without_weights(self):
+        """The generated header compiles with -Wextra -Werror although its
+        params are empty."""
+        L = tf.keras.layers
+        x = L.Input((6, 6, 2), batch_size=1)
+        self.check(tf.keras.Model(x, L.MaxPooling2D(2)(x)), 32, ["MAX_POOL_2D"], weights_blob=True)
 
     def test_constant_first(self):
         layers, _ = self.check(constant_first(), 25, ["SUB", "MAXIMUM", "MUL", "ADD"])
@@ -3851,6 +3962,28 @@ class Refusals(unittest.TestCase):
         for height, width, axis in ((None, None, 1), (None, 7, 1), (9, None, 2)):
             with self.assertRaisesRegex(ValueError, f"axis {axis} has no fixed size"):
                 tt.parse_tflite_model(blob(height, width))
+
+    def test_sizes_known_only_at_run_time(self):
+        """tf.reshape with the batch of tf.shape, and one that folds the map
+        into the batch: the converter writes 1 for each size it does not
+        know. Accepted, the layers after it read one position."""
+        L = tf.keras.layers
+
+        def model(kind, batch):
+            def reshape(t):
+                return tf.reshape(t, [tf.shape(t)[0], -1, 4] if kind == "tokens" else [-1, 4])
+            x = L.Input((8, 8, 3), batch_size=batch)
+            y = L.Lambda(reshape)(L.Conv2D(4, 3)(x))
+            return tf.keras.Model(x, L.GlobalMaxPooling1D()(y) if kind == "tokens" else y)
+
+        for kind, pattern in (("tokens", "is not fixed in the model"), ("batch", "reshapes 144 values")):
+            with self.assertRaisesRegex(ValueError, pattern + "(.|\n)*fixed batch size"):
+                tt.parse_tflite_model(convert(model(kind, None)))
+            blob = convert(model(kind, 1), seed=33)
+            qs = random_inputs(blob, 24, 33)
+            with tempfile.TemporaryDirectory() as d:
+                exe, _, _ = build_model(blob, d, kind)
+                np.testing.assert_array_equal(run_exe(exe, qs), tflm_int8_outputs(blob, qs, False))
 
     def test_unsupported_op(self):
         L = tf.keras.layers
