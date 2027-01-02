@@ -564,6 +564,29 @@ namespace tinymind {
             (void)environment; // Unused parameter
         }
 
+        const NeuralNetworkType& getNeuralNetwork() const
+        {
+            return this->mNeuralNet;
+        }
+
+        // The network that is being trained, to set its learning rate, or to
+        // load its weights. After loading weights, call updateTargetNetwork().
+        NeuralNetworkType& getNeuralNetwork()
+        {
+            this->mFedStateValid = false;
+
+            return this->mNeuralNet;
+        }
+
+        // Copies the weights of the network that is being trained into the
+        // one that getFutureQValue() asks.
+        void updateTargetNetwork()
+        {
+            this->mIterations = 0;
+            this->mFedStateValid = false;
+            this->copyNetworkWeights();
+        }
+
         void setQValue(const StateType state, const ActionType action, const ValueType& value)
         {
             ValueType values[NumberOfActions];
@@ -594,8 +617,7 @@ namespace tinymind {
                 ++mIterations;
                 if(mIterations >= NumberOfIterationsBeforeTargetNetworkUpdate)
                 {
-                    mIterations = 0;
-                    this->copyNetworkWeights();
+                    this->updateTargetNetwork();
                 }
             }
         }
@@ -653,6 +675,18 @@ namespace tinymind {
         EnvironmentType& getEnvironment()
         {
             return this->mEnvironment;
+        }
+
+        // What has been learned, to store or to load it: a table, or with
+        // QValueNeuralNetworkPolicy a network.
+        QValuePolicy& getQValuePolicy()
+        {
+            return this->mQValuePolicy;
+        }
+
+        const QValuePolicy& getQValuePolicy() const
+        {
+            return this->mQValuePolicy;
         }
 
         ValueType getQValue(const StateType state, const ActionType action) const

@@ -761,7 +761,6 @@ namespace tinymind {
 #if TINYMIND_ENABLE_FLOAT
         /**
          * The format's value nearest to x, ties away from zero; 0 for a NaN.
-         * (ValueConverter, which reads weights from a file, rounds toward zero.)
          */
         template<typename Real>
         static QValue fromReal(const Real x)

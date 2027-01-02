@@ -14,7 +14,7 @@ does not, and it is better to measure that than to let the assumption ride.
 | tier | test RMSE | model bytes |
 |---|---|---|
 | float reference | 0.003997 | — |
-| Q16.16 | 0.003998 | **448** |
+| Q16.16 | 0.004000 | **448** |
 | int8 | 0.008566 | **4428 (9.9x)** |
 | int8, no ridge | 0.025336 | — |
 

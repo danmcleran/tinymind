@@ -1182,7 +1182,7 @@ namespace tinymind {
         ValueType mMomentumRate;
         ValueType mAccelerationRate;
 
-        static_assert(BatchSize > 0, "Invalid batch size.");
+        static_assert(BatchSize == 1, "A KAN updates its weights on every call to trainNetwork(): leave BatchSize at 1.");
     };
 
     /**
@@ -1245,9 +1245,8 @@ namespace tinymind {
      *   NumberOfOutputs             - Number of output neurons
      *   TransferFunctionsPolicy     - KanTransferFunctions<...>
      *   IsTrainable                 - Enable training (default true)
-     *   BatchSize                   - Reserved; leave at 1 (default). Training does not
-     *                                 accumulate gradients: every trainNetwork() call
-     *                                 updates the weights immediately, whatever this is
+     *   BatchSize                   - Must be 1 (default): every trainNetwork() call
+     *                                 updates the weights
      *   GridSize                    - B-spline grid intervals (default 5)
      *   SplineDegree                - B-spline polynomial degree (default 3)
      */

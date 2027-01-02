@@ -4789,11 +4789,11 @@ BOOST_AUTO_TEST_CASE(test_case_teacher_forcing)
 
 BOOST_AUTO_TEST_CASE(test_case_teacher_forcing_rand_branch)
 {
-    // Exercises the TINYMIND_ENABLE_HOSTED_RAND path of selectInput, which the
-    // post-decay test above skips (it only hits the early-out at step >= total).
+    // Exercises the random choice of selectInput, which the post-decay test
+    // above skips (it only hits the early-out at step >= total).
     tinymind::ScheduledSampling<double> sampler(100);
 
-    // Step 0: threshold == 1000, so rand() % 1000 is always below it ->
+    // Step 0: threshold == 1000, and the number drawn is always below it ->
     // selectInput always returns ground truth.
     for (int i = 0; i < 50; ++i)
     {
@@ -4801,7 +4801,7 @@ BOOST_AUTO_TEST_CASE(test_case_teacher_forcing_rand_branch)
     }
 
     // Halfway through decay (threshold ~500): both outcomes must occur across
-    // many rolls. rand() is deterministically seeded, so this is reproducible.
+    // many rolls. The generator starts the same way in every run.
     for (int i = 0; i < 50; ++i) sampler.step();
     bool saw_ground_truth = false;
     bool saw_prediction   = false;
@@ -5911,7 +5911,7 @@ BOOST_AUTO_TEST_CASE(test_case_dropout_inference_passthrough)
 BOOST_AUTO_TEST_CASE(test_case_dropout_training_zeros_some)
 {
     // In training mode, some outputs should be zero
-    srand(RANDOM_SEED);
+    tinymind::UniformRandomNumbers::seed(RANDOM_SEED);
     tinymind::Dropout<double, 100, 50> dropout;
     dropout.setTraining(true);
 
@@ -5948,7 +5948,7 @@ BOOST_AUTO_TEST_CASE(test_case_dropout_inverted_scaling)
 {
     // Verify inverted dropout scaling: survivors should be scaled by 1/(1-p)
     // With 50% dropout, scale = 2.0
-    srand(RANDOM_SEED);
+    tinymind::UniformRandomNumbers::seed(RANDOM_SEED);
     tinymind::Dropout<double, 10, 50> dropout;
     dropout.setTraining(true);
 
@@ -5978,7 +5978,7 @@ BOOST_AUTO_TEST_CASE(test_case_dropout_inverted_scaling)
 
 BOOST_AUTO_TEST_CASE(test_case_dropout_backward_mask)
 {
-    srand(RANDOM_SEED);
+    tinymind::UniformRandomNumbers::seed(RANDOM_SEED);
     tinymind::Dropout<double, 5, 50> dropout;
     dropout.setTraining(true);
 
@@ -6054,7 +6054,7 @@ BOOST_AUTO_TEST_CASE(test_case_dropout_fixed_point_training_scaling)
 {
     // Q8.8 with 50% dropout: survivors must scale by exactly 2.0 = raw 512.
     typedef tinymind::QValue<8, 8, true, tinymind::RoundUpPolicy> ValueType;
-    srand(RANDOM_SEED);
+    tinymind::UniformRandomNumbers::seed(RANDOM_SEED);
     tinymind::Dropout<ValueType, 8, 50> dropout;
     dropout.setTraining(true);
 
@@ -6084,7 +6084,7 @@ BOOST_AUTO_TEST_CASE(test_case_dropout_high_rate_boundary)
     // 99% dropout is the largest legal rate (the layer static_asserts < 100).
     // Scale = 100. Use Q16.16 since 100 doesn't fit in Q8.8's signed fixed range.
     typedef tinymind::QValue<16, 16, true, tinymind::RoundUpPolicy> ValueType;
-    srand(RANDOM_SEED);
+    tinymind::UniformRandomNumbers::seed(RANDOM_SEED);
     tinymind::Dropout<ValueType, 16, 99> dropout;
     dropout.setTraining(true);
 
@@ -6094,7 +6094,17 @@ BOOST_AUTO_TEST_CASE(test_case_dropout_high_rate_boundary)
         input[i] = ValueType(1, 0);
     }
     ValueType output[16];
-    dropout.forward(input, output);
+    // Most passes keep none of the 16 values; take one that keeps some.
+    bool sawKept = false;
+    for (size_t pass = 0; (pass < 1000) && !sawKept; ++pass)
+    {
+        dropout.forward(input, output);
+        for (size_t i = 0; i < 16; ++i)
+        {
+            sawKept = sawKept || dropout.getMask(i);
+        }
+    }
+    BOOST_TEST(sawKept);
 
     const ValueType expectedKept(100, 0);
     bool sawDropped = false;
@@ -6118,7 +6128,7 @@ BOOST_AUTO_TEST_CASE(test_case_dropout_high_rate_boundary)
 
 BOOST_AUTO_TEST_CASE(test_case_dropout_seed_determinism)
 {
-    // Identical srand seeds must produce identical masks across separate
+    // Identical seeds must produce identical masks across separate
     // dropout instances — needed for reproducible training runs.
     tinymind::Dropout<double, 32, 50> a;
     tinymind::Dropout<double, 32, 50> b;
@@ -6126,9 +6136,9 @@ BOOST_AUTO_TEST_CASE(test_case_dropout_seed_determinism)
     for (size_t i = 0; i < 32; ++i) input[i] = 1.0;
     double outA[32], outB[32];
 
-    srand(RANDOM_SEED);
+    tinymind::UniformRandomNumbers::seed(RANDOM_SEED);
     a.forward(input, outA);
-    srand(RANDOM_SEED);
+    tinymind::UniformRandomNumbers::seed(RANDOM_SEED);
     b.forward(input, outB);
 
     for (size_t i = 0; i < 32; ++i)
@@ -8804,6 +8814,7 @@ BOOST_AUTO_TEST_SUITE_END()
 #include "anfis_range_tests.hpp"
 #include "value_converter_range_tests.hpp"
 #include "running_mean_tests.hpp"
+#include "default_behavior_tests.hpp"
 #include "weight_file_tests.hpp"
 #include "memory_tests.hpp"
 #include "training_contract_tests.hpp"

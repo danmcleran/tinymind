@@ -109,6 +109,18 @@ class GruNeuralNetwork
 
 Training truncates backpropagation through time to one step: each `trainNetwork` call computes the gradient of the current step's error with h_{t-1} (and an LSTM's c_{t-1}) treated as inputs. Dependencies longer than one step are carried by the recurrent state, not by gradients flowing back through earlier steps.
 
+In practice this trains a network to use the last few steps, not more. As a test, a network of 8 units saw +1 or -1 in the first step, random values of ±0.5 afterwards, and had to give the sign of the first value a number of steps later. After 20,000 sequences in `double`, over five starting points, this many runs were right at least 99% of the time (the better of two learning rates, 0.05 and 0.01):
+
+| Steps between the value and the answer | LSTM | GRU |
+|---|---|---|
+| 1 | 5 of 5 | 5 of 5 |
+| 2 | 5 of 5 | 5 of 5 |
+| 3 | 4 of 5 | 5 of 5 |
+| 5 | 1 of 5 | 3 of 5 |
+| 10 | 0 of 5 | 0 of 5 |
+
+If the answer depends on more than about three steps back, train the network elsewhere with full backpropagation through time and load its weights: see [PyTorch interoperability]({{ site.baseurl }}/training/pytorch-interop). The forward pass has no such limit.
+
 **OutputLayerConfiguration** - `FeedForwardOutputLayerConfiguration` for regression, `ClassifierOutputLayerConfiguration` for softmax classification.
 
 # Hidden Layer Configuration

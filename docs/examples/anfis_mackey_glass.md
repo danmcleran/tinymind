@@ -25,7 +25,7 @@ Jang's original 1993 benchmark for ANFIS: predict `x(t+6)` of the Mackey-Glass c
 | Q16.16 model size | 448 bytes |
 | held-out samples | 500 |
 | test RMSE (double) | 0.004066 |
-| test RMSE (Q16.16) | 0.004081 |
+| test RMSE (Q16.16) | 0.004080 |
 | max abs Q16.16 vs double | 0.001677 |
 
 Test RMSE is 0.43% of the target range; the fixed-point path costs 0.4% more error than the double reference.

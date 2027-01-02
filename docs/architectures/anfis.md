@@ -185,4 +185,4 @@ frozen arrays as a header.
 
 See the [`anfis_mackey_glass`]({{ site.baseurl }}/examples/anfis_mackey_glass)
 example: Jang's benchmark in 16 rules and 448 bytes of Q16.16, with test RMSE
-0.004066 in double and 0.004081 in Q16.16.
+0.004066 in double and 0.004080 in Q16.16.

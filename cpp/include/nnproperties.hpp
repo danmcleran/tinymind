@@ -226,39 +226,17 @@ namespace tinymind {
             }
             return result;
         }
-
-        // A real value as a QValue: truncated toward zero, and limited to the
-        // format, since converting a floating-point value that the integer
-        // type cannot hold is undefined. A NaN gives 0.
-        template<typename DestinationType, typename FloatType>
-        static DestinationType floatToLimitedQValue(const FloatType& value)
-        {
-            typedef typename DestinationType::FullWidthValueType FullWidthValueType;
-            // Two factors, so that 64 fractional bits or more work.
-            const unsigned half = DestinationType::NumberOfFractionalBits / 2u;
-            const FloatType scale = static_cast<FloatType>(1ULL << half) *
-                                    static_cast<FloatType>(1ULL << (DestinationType::NumberOfFractionalBits - half));
-            const FloatType raw = value * scale;
-            const FullWidthValueType largest = DestinationType::QFormatMaxValue();
-            const FullWidthValueType smallest = DestinationType::QFormatMinValue();
-            if (raw >= static_cast<FloatType>(largest))
-            {
-                return DestinationType(largest);
-            }
-            if (raw <= static_cast<FloatType>(smallest))
-            {
-                return DestinationType(smallest);
-            }
-            return DestinationType((raw != raw) ? static_cast<FullWidthValueType>(0) : static_cast<FullWidthValueType>(raw));
-        }
     }
 
+    // A real value as a QValue: the format's value nearest to it, as
+    // QValue::fromReal() gives. Cutting off the bits below the format instead
+    // would make every weight a little smaller. A NaN gives 0.
     template<typename DestinationType>
     struct ValueConverter<double, DestinationType>
     {
         static DestinationType convertToDestinationType(const double& value)
         {
-            return detail::floatToLimitedQValue<DestinationType>(value);
+            return DestinationType::fromReal(value);
         }
     };
 
@@ -288,7 +266,7 @@ namespace tinymind {
     {
         static DestinationType convertToDestinationType(const float& value)
         {
-            return detail::floatToLimitedQValue<DestinationType>(value);
+            return DestinationType::fromReal(value);
         }
     };
 

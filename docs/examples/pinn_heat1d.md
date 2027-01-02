@@ -37,7 +37,7 @@ make plot      # needs matplotlib; a venv/pyenv works if it is not already in yo
 | `u_x` vs central finite differences | 9.207e-11 |
 | `u_t` vs central finite differences | 3.753e-11 |
 | `u_xx` vs central finite differences | 3.263e-06 (finite-difference round-off, ~eps/h², not autodiff error) |
-| Q16.16 vs float inference | 1.655e-03 |
+| Q16.16 vs float inference | 1.625e-03 |
 
 `make train` (8000 epochs, `PinnMlp 2->12->1`, 49 parameters):
 
@@ -46,7 +46,7 @@ make plot      # needs matplotlib; a venv/pyenv works if it is not already in yo
 | residual loss | 4.3726e+00 | 2.0989e-02 (208x lower) |
 | solution L2 error | 4.7870e-01 | 1.2615e-02 |
 
-Recomputing the trained residual in Q16.16 stays within 8.776e-03 of the double version.
+Recomputing the trained residual in Q16.16 stays within 8.837e-03 of the double version.
 
 ## Output
 

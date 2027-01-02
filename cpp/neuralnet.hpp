@@ -1881,6 +1881,14 @@ namespace tinymind {
 
         static const size_t NumberOfNeuronsInLayer = NumberOfNeurons;
 
+        // Whether the layer has this neuron, and the neuron this connection.
+        // The layer's own accessors, which training uses, do not check; the
+        // ones of NeuralNetwork do.
+        static constexpr bool hasConnection(const size_t neuron, const size_t connection)
+        {
+            return (neuron < NumberOfNeurons) && (connection < NeuronType::NumberOfOutgoingConnectionsFromNeuron);
+        }
+
         ValueType getGradientForNeuronAndConnection(const size_t neuron, const size_t connection) const
         {
             const size_t bufferIndex = neuron * sizeof(NeuronType);
@@ -4246,6 +4254,8 @@ namespace tinymind {
     // Chain-based hidden layer accessor
     // Provides runtime-indexed access to hidden layers stored in a chain.
     // Used by NeuralNetwork to implement layer-indexed weight get/set methods.
+    // A weight of a layer, neuron or connection that does not exist is 0, and
+    // setting it does nothing.
     // =========================================================================
 
     template<typename ChainType>
@@ -4297,7 +4307,7 @@ namespace tinymind {
         {
             if(layerIndex == 0)
             {
-                return chain.layer.getBiasNeuronWeightForConnection(connection);
+                return LayerType::hasConnection(0, connection) ? chain.layer.getBiasNeuronWeightForConnection(connection) : ValueType();
             }
             return ChainHiddenLayerAccessor<RestChainType>::template getBiasNeuronWeightForConnection<ValueType>(chain.rest, layerIndex - 1, connection);
         }
@@ -4307,7 +4317,7 @@ namespace tinymind {
         {
             if(layerIndex == 0)
             {
-                return chain.layer.getWeightForNeuronAndConnection(neuron, connection);
+                return LayerType::hasConnection(neuron, connection) ? chain.layer.getWeightForNeuronAndConnection(neuron, connection) : ValueType();
             }
             return ChainHiddenLayerAccessor<RestChainType>::template getWeightForNeuronAndConnection<ValueType>(chain.rest, layerIndex - 1, neuron, connection);
         }
@@ -4317,7 +4327,10 @@ namespace tinymind {
         {
             if(layerIndex == 0)
             {
-                chain.layer.setBiasNeuronWeightForConnection(connection, weight);
+                if(LayerType::hasConnection(0, connection))
+                {
+                    chain.layer.setBiasNeuronWeightForConnection(connection, weight);
+                }
                 return;
             }
             ChainHiddenLayerAccessor<RestChainType>::template setBiasNeuronWeightForConnection<VT>(chain.rest, layerIndex - 1, connection, weight);
@@ -4328,7 +4341,10 @@ namespace tinymind {
         {
             if(layerIndex == 0)
             {
-                chain.layer.setBiasNeuronDeltaWeightForConnection(connection, deltaWeight);
+                if(LayerType::hasConnection(0, connection))
+                {
+                    chain.layer.setBiasNeuronDeltaWeightForConnection(connection, deltaWeight);
+                }
                 return;
             }
             ChainHiddenLayerAccessor<RestChainType>::template setBiasNeuronDeltaWeightForConnection<VT>(chain.rest, layerIndex - 1, connection, deltaWeight);
@@ -4339,7 +4355,10 @@ namespace tinymind {
         {
             if(layerIndex == 0)
             {
-                chain.layer.setWeightForNeuronAndConnection(neuron, connection, weight);
+                if(LayerType::hasConnection(neuron, connection))
+                {
+                    chain.layer.setWeightForNeuronAndConnection(neuron, connection, weight);
+                }
                 return;
             }
             ChainHiddenLayerAccessor<RestChainType>::template setWeightForNeuronAndConnection<VT>(chain.rest, layerIndex - 1, neuron, connection, weight);
@@ -4350,7 +4369,10 @@ namespace tinymind {
         {
             if(layerIndex == 0)
             {
-                chain.layer.setDeltaWeightForNeuronAndConnection(neuron, connection, deltaWeight);
+                if(LayerType::hasConnection(neuron, connection))
+                {
+                    chain.layer.setDeltaWeightForNeuronAndConnection(neuron, connection, deltaWeight);
+                }
                 return;
             }
             ChainHiddenLayerAccessor<RestChainType>::template setDeltaWeightForNeuronAndConnection<VT>(chain.rest, layerIndex - 1, neuron, connection, deltaWeight);
@@ -4370,9 +4392,9 @@ namespace tinymind {
     template<size_t S>
     struct HiddenLayerSizeAccessor<HiddenLayers<S> >
     {
-        static constexpr size_t getSize(size_t)
+        static constexpr size_t getSize(size_t index)
         {
-            return S;
+            return (index == 0) ? S : 0;
         }
     };
 
@@ -4614,7 +4636,8 @@ namespace tinymind {
             ChainHiddenLayerAccessor<InnerRecurrentLayerChainType>::template setWeightForNeuronAndConnection<ValueType>(this->mInnerRecurrentLayerChain, hiddenLayer, neuron, connection, weight);
         }
 
-        // Number of neurons in hidden layer index (0 = first).
+        // Number of neurons in hidden layer index (0 = first); 0 if there is
+        // no such layer.
         static constexpr size_t getHiddenLayerSize(const size_t hiddenLayer)
         {
             return HiddenLayerSizeAccessor<HiddenLayersDescriptor>::getSize(hiddenLayer);
@@ -4640,11 +4663,14 @@ namespace tinymind {
             return this->mGradientsManager;
         }
 
+        // These accessors, from here to setInputLayerWeightForNeuronAndConnection(),
+        // return 0 for a weight of a layer, neuron or connection that does not
+        // exist, and setting such a weight does nothing.
         ValueType getHiddenLayerBiasNeuronWeightForConnection(const size_t hiddenLayer, const size_t connection) const
         {
             if((NeuralNetworkNumberOfHiddenLayers - 1) == hiddenLayer)
             {
-                return this->mLastHiddenLayer.getBiasNeuronWeightForConnection(connection);
+                return LastHiddenLayerType::hasConnection(0, connection) ? this->mLastHiddenLayer.getBiasNeuronWeightForConnection(connection) : ValueType();
             }
             else
             {
@@ -4656,7 +4682,7 @@ namespace tinymind {
         {
             if((NeuralNetworkNumberOfHiddenLayers - 1) == hiddenLayer)
             {
-                return this->mLastHiddenLayer.getWeightForNeuronAndConnection(neuron, connection);
+                return LastHiddenLayerType::hasConnection(neuron, connection) ? this->mLastHiddenLayer.getWeightForNeuronAndConnection(neuron, connection) : ValueType();
             }
             else
             {
@@ -4769,12 +4795,12 @@ namespace tinymind {
 
         ValueType getInputLayerBiasNeuronWeightForConnection(const size_t connection) const
         {
-            return this->mInputLayer.getBiasNeuronWeightForConnection(connection);
+            return InputLayerType::hasConnection(0, connection) ? this->mInputLayer.getBiasNeuronWeightForConnection(connection) : ValueType();
         }
 
         ValueType getInputLayerWeightForNeuronAndConnection(const size_t neuron, const size_t connection) const
         {
-            return this->mInputLayer.getWeightForNeuronAndConnection(neuron, connection);
+            return InputLayerType::hasConnection(neuron, connection) ? this->mInputLayer.getWeightForNeuronAndConnection(neuron, connection) : ValueType();
         }
 
         // Setting a rate or training is refused at compile time for a network
@@ -4805,7 +4831,10 @@ namespace tinymind {
         {
             if((NeuralNetworkNumberOfHiddenLayers - 1) == hiddenLayer)
             {
-                this->mLastHiddenLayer.setBiasNeuronWeightForConnection(connection, weight);
+                if(LastHiddenLayerType::hasConnection(0, connection))
+                {
+                    this->mLastHiddenLayer.setBiasNeuronWeightForConnection(connection, weight);
+                }
             }
             else
             {
@@ -4817,7 +4846,10 @@ namespace tinymind {
         {
             if((NeuralNetworkNumberOfHiddenLayers - 1) == hiddenLayer)
             {
-                this->mLastHiddenLayer.setBiasNeuronDeltaWeightForConnection(connection, deltaWeight);
+                if(LastHiddenLayerType::hasConnection(0, connection))
+                {
+                    this->mLastHiddenLayer.setBiasNeuronDeltaWeightForConnection(connection, deltaWeight);
+                }
             }
             else
             {
@@ -4829,7 +4861,10 @@ namespace tinymind {
         {
             if((NeuralNetworkNumberOfHiddenLayers - 1) == hiddenLayer)
             {
-                this->mLastHiddenLayer.setDeltaWeightForNeuronAndConnection(neuron, connection, deltaWeight);
+                if(LastHiddenLayerType::hasConnection(neuron, connection))
+                {
+                    this->mLastHiddenLayer.setDeltaWeightForNeuronAndConnection(neuron, connection, deltaWeight);
+                }
             }
             else
             {
@@ -4841,7 +4876,10 @@ namespace tinymind {
         {
             if((NeuralNetworkNumberOfHiddenLayers - 1) == hiddenLayer)
             {
-                this->mLastHiddenLayer.setWeightForNeuronAndConnection(neuron, connection, weight);
+                if(LastHiddenLayerType::hasConnection(neuron, connection))
+                {
+                    this->mLastHiddenLayer.setWeightForNeuronAndConnection(neuron, connection, weight);
+                }
             }
             else
             {
@@ -4851,22 +4889,34 @@ namespace tinymind {
 
         void setInputLayerBiasWeightForConnection(const size_t connection, const ValueType& weight)
         {
-            this->mInputLayer.setBiasNeuronWeightForConnection(connection, weight);
+            if(InputLayerType::hasConnection(0, connection))
+            {
+                this->mInputLayer.setBiasNeuronWeightForConnection(connection, weight);
+            }
         }
 
         void setInputLayerBiasDeltaWeightForConnection(const size_t connection, const ValueType& deltaWeight)
         {
-            this->mInputLayer.setBiasNeuronDeltaWeightForConnection(connection, deltaWeight);
+            if(InputLayerType::hasConnection(0, connection))
+            {
+                this->mInputLayer.setBiasNeuronDeltaWeightForConnection(connection, deltaWeight);
+            }
         }
 
         void setInputLayerDeltaWeightForNeuronAndConnection(const size_t neuron, const size_t connection, const ValueType& deltaWeight)
         {
-            this->mInputLayer.setDeltaWeightForNeuronAndConnection(neuron, connection, deltaWeight);
+            if(InputLayerType::hasConnection(neuron, connection))
+            {
+                this->mInputLayer.setDeltaWeightForNeuronAndConnection(neuron, connection, deltaWeight);
+            }
         }
 
         void setInputLayerWeightForNeuronAndConnection(const size_t neuron, const size_t connection, const ValueType& weight)
         {
-            this->mInputLayer.setWeightForNeuronAndConnection(neuron, connection, weight);
+            if(InputLayerType::hasConnection(neuron, connection))
+            {
+                this->mInputLayer.setWeightForNeuronAndConnection(neuron, connection, weight);
+            }
         }
 
         /**

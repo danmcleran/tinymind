@@ -23,16 +23,44 @@
 #pragma once
 
 #include "constants.hpp"
+#include "qformat.hpp"
 
 namespace tinymind {
+    namespace detail
+    {
+        // 2^-Exponent in a Q format, or 0 if the format has no such value.
+        template<typename ValueType, unsigned Exponent>
+        struct NegativePowerOfTwo
+        {
+            static const bool IsHeld = (ValueType::NumberOfFractionalBits >= Exponent);
+
+            static ValueType value()
+            {
+                typedef typename ValueType::FullWidthValueType WordType;
+
+                // Two shifts, since the second one is never executed with a
+                // count that is out of range.
+                return ValueType::fromRaw(IsHeld ? static_cast<WordType>(static_cast<WordType>(1) << (IsHeld ? (ValueType::NumberOfFractionalBits - Exponent) : 0u))
+                                                 : static_cast<WordType>(0));
+            }
+        };
+    }
+
+    /**
+     * Starting values for a network in a Q format: a learning rate of 1/4, a
+     * momentum rate of 1/2 and an acceleration rate of 1/16, or of 0 in a
+     * format with fewer than 4 fractional bits. For float and double, see
+     * FloatingPointTransferFunctions (floatingPointTransferFunctions.hpp).
+     */
     template<typename ValueType>
     struct DefaultNetworkInitializer
     {
+        static_assert(IsQValue<ValueType>::value,
+                      "DefaultNetworkInitializer is for Q formats. For a float or double network, use FloatingPointTransferFunctions (floatingPointTransferFunctions.hpp) instead of FixedPointTransferFunctions.");
+
         static ValueType initialAccelerationRate()
         {
-            const ValueType rate(0, (1 << (ValueType::NumberOfFractionalBits - 4)));
-
-            return rate;
+            return detail::NegativePowerOfTwo<ValueType, 4u>::value();
         }
 
         static ValueType initialBiasOutputValue()
@@ -52,16 +80,16 @@ namespace tinymind {
 
         static ValueType initialLearningRate()
         {
-            const ValueType rate(0, (1 << (ValueType::NumberOfFractionalBits - 2)));
+            static_assert(detail::NegativePowerOfTwo<ValueType, 2u>::IsHeld, "This Q format has no 1/4, the default learning rate. Derive from DefaultNetworkInitializer and give initialLearningRate() another value.");
 
-            return rate;
+            return detail::NegativePowerOfTwo<ValueType, 2u>::value();
         }
 
         static ValueType initialMomentumRate()
         {
-            const ValueType rate(0, (1 << (ValueType::NumberOfFractionalBits - 1)));
+            static_assert(detail::NegativePowerOfTwo<ValueType, 1u>::IsHeld, "This Q format has no 1/2, the default momentum rate. Derive from DefaultNetworkInitializer and give initialMomentumRate() another value.");
 
-            return rate;
+            return detail::NegativePowerOfTwo<ValueType, 1u>::value();
         }
 
         static ValueType initialOutputValue()

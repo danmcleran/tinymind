@@ -136,10 +136,10 @@
  *                               debug-printing paths.
  *
  * TINYMIND_ENABLE_HOSTED_RAND - <cstdlib> rand() / RAND_MAX availability,
- *                               used by Dropout, ScheduledSampling, and
- *                               Xavier initializers. On freestanding
- *                               targets without a C runtime, leave off
- *                               and supply your own RNG at the call site.
+ *                               used by the Xavier initializers. Everything
+ *                               else that draws random numbers (Dropout,
+ *                               ScheduledSampling, UniformRandomWeights)
+ *                               has its own generator, in random.hpp.
  *
  * TINYMIND_ENABLE_QUANTIZATION - Post-training int8 quantization path
  *                                (qaffine.hpp + parallel Q* layer family).

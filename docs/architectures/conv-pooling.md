@@ -196,9 +196,12 @@ Dropout randomly zeros elements during training to prevent overfitting. tinymind
 template<
     typename ValueType,
     size_t Size,
-    unsigned DropoutPercent = 50>
+    unsigned DropoutPercent = 50,
+    typename RandomNumbers = UniformRandomNumbers>
 class Dropout
 ```
+
+The random numbers come from a small generator in `random.hpp`, so dropout works on a target without a C library. It draws the same masks in every run of the program; call `UniformRandomNumbers::seed()` for other ones. To use another source, such as a hardware random number generator, pass a type with a static `uint32_t below(uint32_t count)`, which returns a number from 0 to `count - 1`.
 
 ```cpp
 #include "dropout.hpp"
@@ -212,7 +215,7 @@ dropout.forward(input, output);
 // Switch to inference
 dropout.setTraining(false);
 dropout.forward(input, output);
-// All outputs equal input (identity pass-through)
+// All outputs equal input (identity pass-through), and backward() copies too
 ```
 
 **Memory:** `Size + 1` bytes total, independent of value type.
