@@ -218,6 +218,149 @@ namespace tinymind {
             }
         };
 
+        // Products and quotients of three values, and the average of two, each
+        // rounded to nearest (ties away from zero) once, at the end, and
+        // limited to the format. QValue's own operators round after each
+        // step: the default TruncatePolicy then turns a small negative result
+        // into a full -1 LSB and a small positive one into 0, and a product
+        // of two small factors is 0 before the third is applied.
+        // Types other than QValue compute as usual.
+        template<typename ValueType, bool IsFixedPoint = IsQValue<ValueType>::value>
+        struct RoundedOnce
+        {
+            static ValueType product(ValueType const& a, ValueType const& b, ValueType const& c)
+            {
+                return a * b * c;
+            }
+
+            static ValueType productOver(ValueType const& a, ValueType const& b, ValueType const& divisor)
+            {
+                return a * b / divisor;
+            }
+
+            static ValueType sumWithProduct(ValueType const& start, ValueType const& a, ValueType const& b)
+            {
+                return start + (a * b);
+            }
+
+            static ValueType blend(ValueType const& from, ValueType const& to, ValueType const& rate)
+            {
+                return ((static_cast<ValueType>(1) - rate) * from) + (rate * to);
+            }
+        };
+
+        template<typename ValueType>
+        struct RoundedOnce<ValueType, true>
+        {
+            typedef typename ValueType::FullWidthFieldType WordType;
+            typedef typename ValueType::MultiplicationResultFullWidthValueType ProductType;
+            typedef typename UnsignedCounterpart<ProductType>::Type MagnitudeType;
+            static constexpr unsigned FractionalBits = ValueType::NumberOfFractionalBits;
+
+            // a * b * c
+            static ValueType product(ValueType const& a, ValueType const& b, ValueType const& c)
+            {
+                const MagnitudeType first = static_cast<MagnitudeType>(magnitude(a) * magnitude(b));
+                const MagnitudeType factor = magnitude(c);
+                const MagnitudeType whole = static_cast<MagnitudeType>(first >> FractionalBits);
+                const MagnitudeType rest = static_cast<MagnitudeType>(first & static_cast<MagnitudeType>(one() - 1u));
+                const bool negative = isNegative(a) != (isNegative(b) != isNegative(c));
+
+                // a * b is split at the binary point, because the product of
+                // three words does not fit. Each part times c does, unless
+                // the result is far outside the format.
+                if ((factor > one()) && (whole > static_cast<MagnitudeType>(largestProduct() / factor)))
+                {
+                    return withSign(largestProduct(), negative);
+                }
+
+                const MagnitudeType sum = static_cast<MagnitudeType>(static_cast<MagnitudeType>(whole * factor) + static_cast<MagnitudeType>(static_cast<MagnitudeType>(rest * factor) >> FractionalBits));
+
+                return withSign(static_cast<MagnitudeType>(static_cast<MagnitudeType>(sum + half()) >> FractionalBits), negative);
+            }
+
+            // a * b / divisor, where a divisor of 0 or less gives the end of
+            // the format that a very small positive divisor would.
+            static ValueType productOver(ValueType const& a, ValueType const& b, ValueType const& divisor)
+            {
+                const MagnitudeType numerator = static_cast<MagnitudeType>(magnitude(a) * magnitude(b));
+                const MagnitudeType denominator = magnitude(divisor);
+                const bool negative = isNegative(a) != isNegative(b);
+
+                if (numerator == static_cast<MagnitudeType>(0))
+                {
+                    return ValueType();
+                }
+                if (isNegative(divisor) || (denominator == static_cast<MagnitudeType>(0)))
+                {
+                    return withSign(largestProduct(), negative);
+                }
+
+                return withSign(static_cast<MagnitudeType>(static_cast<MagnitudeType>(numerator + static_cast<MagnitudeType>(denominator >> 1)) / denominator), negative);
+            }
+
+            // start + a * b
+            static ValueType sumWithProduct(ValueType const& start, ValueType const& a, ValueType const& b)
+            {
+                const ProductType change = ShiftNearest<ProductType, FractionalBits, ValueType::IsSigned>::shift(
+                    static_cast<ProductType>(static_cast<ProductType>(a.getValue()) * static_cast<ProductType>(b.getValue())));
+
+                return LimitToFormat<ValueType>::of(static_cast<ProductType>(static_cast<ProductType>(start.getValue()) + change));
+            }
+
+            // from + rate * (to - from) for a rate from 0 to 1; a rate outside
+            // that range counts as its nearer end. Written as an average, so
+            // the difference, which may not fit the format, is never formed.
+            static ValueType blend(ValueType const& from, ValueType const& to, ValueType const& rate)
+            {
+                const ProductType scale = static_cast<ProductType>(one());
+                const ProductType raw = static_cast<ProductType>(rate.getValue());
+                const ProductType weight = isNegative(rate) ? static_cast<ProductType>(0) : ((raw > scale) ? scale : raw);
+                const ProductType sum = static_cast<ProductType>(static_cast<ProductType>(static_cast<ProductType>(scale - weight) * static_cast<ProductType>(from.getValue())) +
+                                                                 static_cast<ProductType>(weight * static_cast<ProductType>(to.getValue())));
+
+                return LimitToFormat<ValueType>::of(ShiftNearest<ProductType, FractionalBits, ValueType::IsSigned>::shift(sum));
+            }
+
+        private:
+            static MagnitudeType one()
+            {
+                return static_cast<MagnitudeType>(static_cast<MagnitudeType>(1) << FractionalBits);
+            }
+
+            static MagnitudeType half()
+            {
+                return static_cast<MagnitudeType>(one() >> 1);
+            }
+
+            // Far above every format's range, with room for the sums above.
+            static MagnitudeType largestProduct()
+            {
+                return static_cast<MagnitudeType>(static_cast<MagnitudeType>(~static_cast<MagnitudeType>(0)) >> 2);
+            }
+
+            static bool isNegative(ValueType const& value)
+            {
+                return value.getValue() < static_cast<typename ValueType::FullWidthValueType>(0);
+            }
+
+            static MagnitudeType magnitude(ValueType const& value)
+            {
+                const WordType word = static_cast<WordType>(value.getValue());
+
+                return static_cast<MagnitudeType>(isNegative(value) ? static_cast<WordType>(static_cast<WordType>(0) - word) : word);
+            }
+
+            static ValueType withSign(const MagnitudeType size, const bool negative)
+            {
+                const MagnitudeType limit = static_cast<MagnitudeType>(negative ? (static_cast<MagnitudeType>(static_cast<WordType>(static_cast<WordType>(0) - static_cast<WordType>(ValueType::QFormatMinValue()))))
+                                                                                : static_cast<MagnitudeType>(static_cast<WordType>(ValueType::QFormatMaxValue())));
+                const WordType word = static_cast<WordType>((size > limit) ? limit : size);
+
+                return ValueType(negative ? static_cast<WordType>(static_cast<WordType>(0) - word) : word);
+            }
+        };
+
         // start + a[0] * b[0] + a[1] * b[1] + ... for up to Count products,
         // each rounded as ValueType's operator* rounds it. In fixed point the
         // sum is exact in a wider integer, and value() limits it to the format

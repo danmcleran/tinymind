@@ -28,6 +28,7 @@
 
 #include "adam.hpp"
 #include "constants.hpp"
+#include "widearithmetic.hpp"
 
 #if TINYMIND_ENABLE_FLOAT && TINYMIND_ENABLE_STD
 #include <cmath>
@@ -143,10 +144,13 @@ namespace tinymind {
         {
             const ValueType one = Constants<ValueType>::one();
 
-            v = decay() * v + (one - decay()) * gradient * gradient;
+            typedef detail::RoundedOnce<ValueType> Rounded;
+
+            // Rounded as in AdamOptimizer::computeUpdate.
+            v = Rounded::blend(v, Rounded::sumWithProduct(ValueType(), gradient, gradient), static_cast<ValueType>(one - decay()));
 
             const ValueType sqrtV = SquareRootApproximation<ValueType>::sqrt(v);
-            return learningRate * gradient / (sqrtV + epsilon());
+            return Rounded::productOver(learningRate, gradient, static_cast<ValueType>(sqrtV + epsilon()));
         }
 
         size_t mTimestep;

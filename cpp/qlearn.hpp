@@ -29,6 +29,7 @@
 #include "limits.hpp"
 #include "signed.hpp"
 #include "neuralnet.hpp"
+#include "widearithmetic.hpp"
 
 namespace tinymind {
     template<typename StateType, typename ActionType, typename ValueType, size_t NumberOfStates, size_t NumberOfActions>
@@ -679,11 +680,13 @@ namespace tinymind {
 
         void updateFromExperience(const experience_t& experience)
         {
+            typedef tinymind::detail::RoundedOnce<ValueType> Rounded;
+
             const ValueType learningRate = this->mEnvironment.getLearningRate();
-            ValueType oneMinusLearningRate;
             ValueType discountFactor;
             ValueType oldQValue;
             ValueType futureQValue;
+            ValueType target;
             ValueType qValue;
 
             // Q(s, a) += alpha * (r + gamma * max_a' Q(s', a') - Q(s, a)), for
@@ -692,16 +695,26 @@ namespace tinymind {
             // experience updates the right entry). An experience without a
             // valid state or action, such as takeAction's InvalidAction in a
             // state with no valid actions, updates nothing.
+            //
+            // In fixed point an entry moves only if alpha times its distance
+            // from the target is at least half an LSB, so learning stops within
+            // LSB / (2 * alpha) of the target: 0.02 for alpha = 0.1 in Q8.8,
+            // 0.008 for alpha = 0.001 in Q16.16. A rate above 1 counts as 1.
             if((learningRate > 0) && (experience.state < NumberOfStates) && (experience.action < NumberOfActions))
             {
-                oneMinusLearningRate = (tinymind::Constants<ValueType>::one() - learningRate);
                 discountFactor = this->mEnvironment.getDiscountFactor();
 
                 oldQValue = this->mQValuePolicy.getQValue(experience.state, experience.action);
 
                 futureQValue = calculateFutureQValue(experience.newState);
 
-                qValue = ((oneMinusLearningRate * oldQValue) + (learningRate * (experience.reward + (discountFactor * futureQValue))));
+                // Each of the two steps is rounded to nearest once and stays
+                // inside the format. Rounded product by product with the
+                // default TruncatePolicy, every update lost up to 2 LSBs, and
+                // the values settled the further below their targets the
+                // smaller the learning rate was.
+                target = Rounded::sumWithProduct(experience.reward, discountFactor, futureQValue);
+                qValue = Rounded::blend(oldQValue, target, learningRate);
 
                 this->mQValuePolicy.setQValue(experience.state, experience.action, qValue);
             }

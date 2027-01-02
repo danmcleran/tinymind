@@ -221,9 +221,9 @@ BOOST_AUTO_TEST_CASE(test_qlearn_single_update_uses_the_max_while_exploring)
     std::default_random_engine engine(RANDOM_SEED);
     std::uniform_int_distribution<int> valueDistribution(-200, 200);
     std::uniform_int_distribution<size_t> stateDistribution(0, NUMBER_OF_STATES - 1);
-    const QValueType one(1, 0);
     action_t validActions[NUMBER_OF_ACTIONS];
     size_t mismatches = 0;
+    const auto nearest = [](const int64_t value) { return (value < 0) ? -((-value + 32768) >> 16) : ((value + 32768) >> 16); };
 
     initializeRewardMatrix(learner);
     for (unsigned trial = 0; trial < 500; ++trial)
@@ -254,11 +254,14 @@ BOOST_AUTO_TEST_CASE(test_qlearn_single_update_uses_the_max_while_exploring)
         experience.action = action;
         experience.reward = learner.getEnvironment().getRewardForStateAndAction(state, action);
         experience.newState = nextState;
-        const QValueType expected = ((one - learningRate) * learner.getQValue(state, action)) + (learningRate * (experience.reward + (discountFactor * best)));
+        // In raw units: each of the two steps rounded to nearest once.
+        const int64_t old = learner.getQValue(state, action).getValue();
+        const int64_t target = experience.reward.getValue() + nearest(static_cast<int64_t>(discountFactor.getValue()) * best.getValue());
+        const int64_t expected = nearest(((65536 - learningRate.getValue()) * old) + (learningRate.getValue() * target));
 
         learner.setState(state);
         learner.updateFromExperience(experience);
-        if (learner.getQValue(state, action) != expected)
+        if (learner.getQValue(state, action).getValue() != expected)
         {
             ++mismatches;
         }
@@ -508,4 +511,128 @@ BOOST_AUTO_TEST_CASE(test_qlearn_dqn_converges_to_optimal_q)
     // stopped early or the bootstrap followed the random policy.
     BOOST_TEST_MESSAGE("DQN Q vs Q*: max " << maxError << ", RMS " << rmsError);
     BOOST_TEST(rmsError < 0.1);
+}
+
+// A corridor of states: action 0 stays, action 1 moves on, and entering the
+// last state pays 1. Q* is 1, 0.9, 0.81, ... from the end.
+namespace qlearn_rounding
+{
+    template<typename ValueType>
+    struct CorridorRandomNumberPolicy
+    {
+        size_t getRandomActionDecisionPoint() const { return 0; }
+        void setRandomActionDecisionPoint(const size_t) {}
+        size_t randInt(const size_t low, const size_t) { return low; }
+    };
+
+    template<typename ValueType>
+    struct Corridor : public tinymind::QLearningEnvironment<uint8_t, uint8_t, ValueType, 7, 2, CorridorRandomNumberPolicy>
+    {
+        typedef tinymind::QLearningEnvironment<uint8_t, uint8_t, ValueType, 7, 2, CorridorRandomNumberPolicy> ParentType;
+        typedef typename ParentType::experience_t experience_t;
+
+        Corridor(const ValueType& rate, const ValueType& discount, const size_t randomPoint) : ParentType(rate, discount, randomPoint) {}
+
+        size_t getValidActionsForState(const uint8_t state, uint8_t* actions) const
+        {
+            if (state == 6)
+            {
+                return 0;
+            }
+            actions[0] = 0;
+            actions[1] = 1;
+            return 2;
+        }
+
+        void takeAction(experience_t&) {}
+    };
+
+    // Largest distance from Q* after many updates of every transition, with
+    // the sign of the reward as given.
+    template<typename ValueType>
+    double largestError(const double rate, const int reward)
+    {
+        typedef tinymind::QLearner<Corridor<ValueType> > LearnerType;
+        const double scale = static_cast<double>(1ull << ValueType::NumberOfFractionalBits);
+        ValueType alpha;
+        ValueType gamma;
+        alpha.setValue(static_cast<typename ValueType::FullWidthValueType>(std::lround(rate * scale)));
+        gamma.setValue(static_cast<typename ValueType::FullWidthValueType>(std::lround(0.9 * scale)));
+        LearnerType learner(alpha, gamma, 0);
+        typename LearnerType::experience_t experience;
+
+        for (unsigned sweep = 0; sweep < 20000; ++sweep)
+        {
+            for (uint8_t state = 0; state < 6; ++state)
+            {
+                experience.state = state;
+                experience.newState = static_cast<uint8_t>(state + 1);
+                // Both actions move on, so that with a negative reward the
+                // greedy value of the next state is negative too.
+                for (uint8_t action = 0; action < 2; ++action)
+                {
+                    experience.action = action;
+                    experience.reward = (state == 5) ? ValueType(static_cast<typename ValueType::FixedPartFieldType>(reward), 0) : ValueType(0);
+                    learner.updateFromExperience(experience);
+                }
+            }
+        }
+
+        double worst = 0.0;
+        double expected = reward;
+        const double exactGamma = static_cast<double>(gamma.getValue()) / scale;
+        for (int state = 5; state >= 0; --state)
+        {
+            const double learned = static_cast<double>(learner.getQValue(static_cast<uint8_t>(state), 1).getValue()) / scale;
+            worst = std::max(worst, std::fabs(learned - expected));
+            expected *= exactGamma;
+        }
+        return worst;
+    }
+}
+
+// Each update used to round two products down. With alpha = 0.1 in Q8.8 the
+// last value of this corridor settled 0.28 below Q*, and with 0.02 at 0.
+BOOST_AUTO_TEST_CASE(test_qlearn_rounding_does_not_bias_values)
+{
+    typedef tinymind::QValue<8, 8, true> Q8;
+    typedef tinymind::QValue<16, 16, true> Q16;
+    using qlearn_rounding::largestError;
+
+    // An entry stops within LSB / (2 * alpha) + LSB / 2 of its target, and
+    // the targets of earlier states carry the error of later ones, discounted.
+    const double carried = (1.0 - std::pow(0.9, 6.0)) / (1.0 - 0.9);
+    const auto bound = [carried](const double lsb, const double rate) { return carried * lsb * (0.5 / rate + 0.5) * 1.02; };
+
+    for (const int reward : {1, -1})
+    {
+        BOOST_TEST_INFO("reward " << reward);
+        BOOST_TEST(largestError<Q8>(0.1, reward) <= bound(1.0 / 256.0, 26.0 / 256.0));
+        BOOST_TEST_INFO("reward " << reward);
+        BOOST_TEST(largestError<Q16>(0.1, reward) <= bound(1.0 / 65536.0, 0.1));
+        BOOST_TEST_INFO("reward " << reward);
+        BOOST_TEST(largestError<Q16>(0.01, reward) <= bound(1.0 / 65536.0, 0.01));
+    }
+
+    // The error does not depend on the sign of the values.
+    BOOST_TEST(largestError<Q8>(0.1, 1) == largestError<Q8>(0.1, -1));
+}
+
+// A target outside the format stops at the format's end instead of wrapping.
+BOOST_AUTO_TEST_CASE(test_qlearn_target_outside_the_format)
+{
+    typedef tinymind::QValue<8, 8, true> Q8;
+    typedef tinymind::QLearner<qlearn_rounding::Corridor<Q8> > LearnerType;
+    LearnerType learner(Q8(1, 0), Q8(0, 230), 0);
+    LearnerType::experience_t experience;
+
+    experience.state = 0;
+    experience.action = 1;
+    experience.newState = 1;
+    experience.reward = Q8(100, 0);
+    learner.setQValue(1, 0, Q8(100, 0));
+    learner.setQValue(1, 1, Q8(100, 0));
+    learner.updateFromExperience(experience);
+
+    BOOST_TEST(learner.getQValue(0, 1).getValue() == Q8::QFormatMaxValue());
 }

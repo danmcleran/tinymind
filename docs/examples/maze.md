@@ -33,6 +33,6 @@ make plot      # needs matplotlib; a venv/pyenv works if it is not already in yo
 
 Each panel is one starting room and plots the greedy post-training trajectories (`maze_test.csv`). All 100 test runs reach the exit (state 5) along a shortest path from their start room. Rooms 2 and 3 have two equally short ways out (through room 1 or room 4); Q* rates them the same, so either is optimal. (The exploratory `maze_training.csv` paths, also produced by `make plot`, are long and erratic by contrast.)
 
-The learned Q values match Q* to within 0.0007 (the largest is 5 at the goal, so this is Q16.16 rounding). Before the Q-learning update was fixed to bootstrap from the best next action rather than the exploring policy's random one, the same 5,000 episodes left the table 2.1 RMS away from Q*, with every greedy path still shortest.
+The learned Q values match Q* to within 0.0002 (the largest is 5 at the goal, so this is Q16.16 rounding; each update used to round two products down, which left them 0.0007 below). Before the Q-learning update was fixed to bootstrap from the best next action rather than the exploring policy's random one, the same 5,000 episodes left the table 2.1 RMS away from Q*, with every greedy path still shortest.
 
 [Source on GitHub](https://github.com/danmcleran/tinymind/tree/master/examples/maze)

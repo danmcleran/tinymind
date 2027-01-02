@@ -25,6 +25,7 @@
 #include "include/tinymind_platform.hpp"
 #include "include/tinymind_traits.hpp"
 #include "constants.hpp"
+#include "widearithmetic.hpp"
 
 #include <cstddef>
 
@@ -152,7 +153,7 @@ namespace tinymind {
     /**
      * Fixed-point Adam epsilon for 1 - beta2 = 1/D: epsilon = sqrt(LSB / (1 - beta2)),
      * the gradient magnitude below which the second-moment increment
-     * (1 - beta2) * g^2 rounds to zero. See AdamOptimizer for why.
+     * (1 - beta2) * g^2 is less than one LSB. See AdamOptimizer for why.
      */
     template<typename ValueType, unsigned long long D>
     struct QAdamEpsilonLsbs
@@ -191,7 +192,7 @@ namespace tinymind {
      *
      * These are not the floating-point textbook values (beta2 = 0.999,
      * epsilon = 1e-8, which AdamOptimizerFloat uses), because the second
-     * moment underflows in fixed point: (1 - beta2) * g^2 rounds to zero
+     * moment underflows in fixed point: (1 - beta2) * g^2 is less than one LSB
      * for any |g| < sqrt(LSB / (1 - beta2)), so v stops tracking small
      * gradients and the step lr * m / (sqrt(v) + epsilon) is limited only by
      * epsilon. With epsilon at one LSB that step was hundreds of times the
@@ -202,8 +203,8 @@ namespace tinymind {
      * textbook constants reach the error target on 6 of 24 seeds and these
      * defaults on 24 of 24. Pass explicit constants to override, e.g.
      * AdamOptimizer<Q, 0, QFractionLsbs<Q, 9, 10>::value, 0, QFractionLsbs<Q, 999, 1000>::value, 0, QAdamEpsilonLsbs<Q, 1000>::value>.
-     * Q8.8 has too few fractional bits for Adam (its default epsilon is
-     * 0.625). For floating-point, use AdamOptimizerFloat.
+     * Q8.8 has few fractional bits for Adam (its default epsilon is 0.625)
+     * and learns only at learning rates near 0.1. For floating-point, use AdamOptimizerFloat.
      */
     template<typename ValueType,
              int Beta1Int = 0, unsigned long long Beta1Frac = QFractionLsbs<ValueType, 9, 10>::value,
@@ -294,8 +295,19 @@ namespace tinymind {
         // Updates the moments in place and returns lr * mHat / (sqrt(vHat) + epsilon).
         ValueType computeUpdate(ValueType& m, ValueType& v, const ValueType& gradient, const ValueType& learningRate) const
         {
-            m = beta1() * m + (one() - beta1()) * gradient;
-            v = beta2() * v + (one() - beta2()) * gradient * gradient;
+            typedef detail::RoundedOnce<ValueType> Rounded;
+
+            // The decayed first moment is rounded toward zero, so that it
+            // reaches exactly 0 when no gradient refreshes it, and its weight
+            // stops. Everything else is rounded to nearest, so neither
+            // direction is favored; the second moment then settles within
+            // LSB / (2 * (1 - beta2)) of the squared gradient. With QValue's own
+            // operators and the default TruncatePolicy, a first moment of a
+            // few negative LSBs never decayed and lr * m was -1 LSB however
+            // small it was: one negative gradient pushed its weight down by
+            // 25 LSBs on every later step.
+            m = multiplyRoundTowardZero(beta1(), m) + multiplyRoundNearest(static_cast<ValueType>(one() - beta1()), gradient);
+            v = Rounded::blend(v, Rounded::sumWithProduct(ValueType(), gradient, gradient), static_cast<ValueType>(one() - beta2()));
 
             ValueType mHat = m;
             ValueType vHat = v;
@@ -315,7 +327,7 @@ namespace tinymind {
             }
 
             const ValueType sqrtV = SquareRootApproximation<ValueType>::sqrt(vHat);
-            return learningRate * mHat / (sqrtV + epsilon());
+            return Rounded::productOver(learningRate, mHat, static_cast<ValueType>(sqrtV + epsilon()));
         }
 
         size_t mTimestep;

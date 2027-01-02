@@ -64,7 +64,7 @@ struct AdamOptimizer
 
 Each constant is an `(IntegerPart, FractionalPart)` pair for the `QValue(int, fraction)` constructor, where `FractionalPart` is a raw count of LSBs in `ValueType`'s own format (230 is 230/256 in Q8.8 but 230/65536 in Q16.16). The defaults are computed for whatever format you use: `QFractionLsbs<ValueType, Num, Den>` is Num/Den rounded to the format and kept inside (0, 1).
 
-The fixed-point defaults are beta1 = 0.9, beta2 = 0.99 and epsilon = sqrt(LSB / (1 - beta2)): 0.039 in Q16.16, 1.5e-4 in Q32.32. They differ from the floating-point textbook values (beta2 = 0.999, epsilon = 1e-8, which `AdamOptimizerFloat` uses) because the second moment underflows in fixed point. For any |g| < sqrt(LSB / (1 - beta2)), the increment (1 - beta2) * g^2 rounds to zero, so v stops tracking small gradients and the step lr * m / (sqrt(v) + epsilon) is limited only by epsilon. An epsilon of one LSB lets that step reach hundreds of times the textbook step; an epsilon equal to the gradient size at which v underflows keeps it within about one learning rate. On the Q16.16 XOR network in `unit_test/nn`, the textbook constants reach the error target on 6 of 24 seeds and these defaults on 24 of 24. Q8.8 has too few fractional bits for Adam; use Q16.16 or wider.
+The fixed-point defaults are beta1 = 0.9, beta2 = 0.99 and epsilon = sqrt(LSB / (1 - beta2)): 0.039 in Q16.16, 1.5e-4 in Q32.32. They differ from the floating-point textbook values (beta2 = 0.999, epsilon = 1e-8, which `AdamOptimizerFloat` uses) because the second moment underflows in fixed point. For |g| below about sqrt(LSB / (1 - beta2)), the increment (1 - beta2) * g^2 is less than one LSB, so v stops tracking small gradients and the step lr * m / (sqrt(v) + epsilon) is limited only by epsilon. An epsilon of one LSB lets that step reach hundreds of times the textbook step; an epsilon equal to the gradient size at which v underflows keeps it within about one learning rate. On the Q16.16 XOR network in `unit_test/nn`, the textbook constants reach the error target on 6 of 24 seeds and these defaults on 24 of 24. Use Q16.16 or wider: in Q8.8 the default epsilon is 0.625, and the circle task described under RMSprop below was learned only at a learning rate of 0.1 (95 % over 10 seeds, against 62 % at 0.03).
 
 The network advances Adam's timestep once per weight update (every `trainNetwork()` call with a batch size of 1, once per batch otherwise), and updates every weight and every bias with the same rule. The bias correction is kept for every step (beta^t is tracked incrementally).
 
@@ -122,9 +122,18 @@ template<typename ValueType,
 struct RmsPropOptimizer
 ```
 
-The fixed-point defaults are decay = 0.9 and the same epsilon as Adam's: 0.039 in Q16.16, 1.5e-4 in Q32.32. The textbook epsilon of 1e-8, which `RmsPropOptimizerFloat` uses, rounds to one LSB in Q16.16, and the squares of small gradients round to zero, so one LSB was then all that limited the step. A Q16.16 network with the default `TruncatePolicy` did not learn that way: over 10 seeds and learning rates from 0.003 to 0.03, a 2-12-2 network stayed at a median accuracy of 52 to 69 % on two tasks (points inside a circle, and points in opposite quadrants) where the current default reaches 93 to 97 %. Up to v29.4 the default epsilon was 1e-8 rounded to the format; to get it back, pass `0, QFractionLsbs<ValueType, 1, 100000000>::value` as the last two parameters. Prefer Q16.16 or wider: Q8.8 with `TruncatePolicy` did not learn these tasks with any epsilon tried.
+The fixed-point defaults are decay = 0.9 and the same epsilon as Adam's: 0.039 in Q16.16, 1.5e-4 in Q32.32. The textbook epsilon of 1e-8, which `RmsPropOptimizerFloat` uses, rounds to one LSB in Q16.16, and the squares of small gradients round to zero, so one LSB was then all that limited the step. Up to v29.6, a Q16.16 network with the default `TruncatePolicy` did not learn with it: over 10 seeds and learning rates from 0.003 to 0.03, a 2-12-2 network stayed at a median accuracy of 52 to 69 % on two tasks (points inside a circle, and points in opposite quadrants) where the current default reaches 93 to 97 %. Up to v29.4 the default epsilon was 1e-8 rounded to the format; to get it back, pass `0, QFractionLsbs<ValueType, 1, 100000000>::value` as the last two parameters. Prefer Q16.16 or wider. In Q8.8 only large learning rates work, because smaller ones round most steps to 0: with the default policy, a 3-12-2 network telling points inside a circle from those outside averages 96 to 97 % over 10 seeds at 0.03 and 0.1, and is at chance at 0.01.
 
 RMSprop's step is about the learning rate per parameter whatever the gradient's scale, so it needs a smaller learning rate than SGD (0.01 rather than SGD's default 0.15). Use `RmsPropOptimizerFloat` for `float`/`double`.
+
+# Rounding In Adam And RMSprop
+
+The fixed-point optimizers round by fixed rules, whatever the format's own rounding policy:
+
+- The decayed first moment is rounded toward zero, so that it reaches exactly 0 when no gradient refreshes it.
+- The second moment, the gradient's share of the first moment and the step itself are each formed at full width and rounded to nearest once.
+
+Up to v29.6 they were built from ordinary products, and the default `TruncatePolicy` rounds those down. A first moment of a few negative LSBs then never decayed, `learningRate x moment` became -1 LSB however small it was, and dividing by epsilon made that about -25 LSBs on every step. In Q16.16 with a learning rate of 0.001, a single gradient of -0.01 moved its weight by -3.8 over the next 10,000 steps, where the exact rule moves it by less than 0.01. The network still classified well, so nothing pointed to it, but the weights of an input that was rarely active kept falling.
 
 # Gradient Clipping
 
@@ -156,6 +165,8 @@ typedef tinymind::L2WeightDecay<ValueType> DecayPolicy;
 // No weight decay (null policy)
 typedef tinymind::NullWeightDecayPolicy<ValueType> NoDecayPolicy;
 ```
+
+In fixed point, `lr * lambda * w` is formed at full width and rounded to nearest once, so `lr * lambda` may be far below one LSB. The shrink of one step is still a whole number of LSBs, so a weight smaller than `LSB / (2 * lr * lambda)` is left alone. With the default lambda that is 2 in Q8.8 at a learning rate of 0.25, and 0.76 in Q16.16 at 0.01: the policy limits large weights rather than shrinking all of them. (Up to v29.6, `lr * lambda` was rounded first, which made it 0 at these settings, and no weight shrank.)
 
 # Learning Rate Scheduling
 
