@@ -70,7 +70,10 @@ TINYMIND_DISABLE_WARNING_POP
 #include "portable_test_random.hpp"
 #include "qformat.hpp"
 #include "qlearn.hpp"
+#include "deepqlearn.hpp"
+#include "random.hpp"
 #include "fixedPointTransferFunctions.hpp"
+#include "floatingPointTransferFunctions.hpp"
 #include "activationFunctions.hpp"
 #include "nnproperties.hpp"
 
@@ -1057,6 +1060,7 @@ BOOST_AUTO_TEST_CASE(test_qlearn_dqn_get_q_value_reads_the_requested_state)
 }
 
 #include "qlearn_correctness_tests.hpp"
+#include "deepqlearn_tests.hpp"
 
 BOOST_AUTO_TEST_SUITE_END()
 

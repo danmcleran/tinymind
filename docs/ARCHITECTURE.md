@@ -215,6 +215,7 @@ Every runnable example writes a header-row CSV to its `output/` directory and sh
 
 - **`xor/`** — XOR gate learned by a small neural network; includes a Python plotting script
 - **`maze/`** and **`dqn_maze/`** — Maze solving via Q-learning and deep Q-networks
+- **`dqn_cartpole/`** — A pole balanced on a cart by `DeepQLearner` (`cpp/deepqlearn.hpp`) in Q16.16, from four measured values: replay memory, terminal transitions, and the best weights kept in an inference-only network
 - **`pytorch/`** — Exports weights from a PyTorch model and imports them into a tinymind C++ network for inference (Q-format pipeline): `xor/` (MLP) and `gru/` (GRU, with a parity test that the exported network matches PyTorch)
 - **`pytorch_quant/xor/`** — Affine int8 counterpart to `pytorch/xor/`. PyTorch float training + per-tensor calibration + `weights.hpp` emission, then a pure-integer C++ forward pass through `QDense` + `qrelu` + `QDense` + int8 sigmoid LUT
 - **`kws_cortex_m/`** — Keyword-spotting-style pipeline built from `Conv2D` → `MaxPool2D` → `DepthwiseConv2D` → `PointwiseConv2D` → `GlobalAvgPool2D` → dense, with a CSV cycles/bytes report from the bench harness. Host runner; includes a `port_stub.hpp` sketch for porting to a Cortex-M target.

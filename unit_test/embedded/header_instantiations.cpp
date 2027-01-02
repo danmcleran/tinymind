@@ -325,6 +325,18 @@ struct Environment : public EnvironmentBase
 
 template class tinymind::QLearner<Environment>;
 
+#elif defined(INSTANTIATE_DEEPQLEARN)
+#include "deepqlearn.hpp"
+#include "fixedPointTransferFunctions.hpp"
+#include "random.hpp"
+#include "qformat.hpp"
+
+typedef tinymind::QValue<16, 16, true> Q16;
+typedef tinymind::FixedPointTransferFunctions<Q16, tinymind::UniformRandomWeights<Q16>, tinymind::TanhActivationPolicy<Q16>, tinymind::LinearActivationPolicy<Q16>, 2> Functions;
+typedef tinymind::NeuralNetwork<Q16, 3, tinymind::HiddenLayers<4, 5>, 2, Functions> Network;
+
+template class tinymind::DeepQLearner<Network, 20, 10>;
+
 #else
 #error "Define INSTANTIATE_<SECTION>."
 #endif

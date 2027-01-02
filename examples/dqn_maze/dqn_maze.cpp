@@ -188,8 +188,8 @@ int main(const int argc, char *argv[])
     // randomly search the maze for the reward, keep updating the Q values
     for (unsigned i = 0; i < TOTAL_NUMBER_OF_EPISODES; ++i)
     {
-        // after the pure random episodes (all but the last 1000), scale down
-        // the randomness on every episode; it reaches 0 after 100 more
+        // after the pure random episodes (all but the last 100), scale down
+        // the randomness on every episode, to 0 in the last one
         if (i >= NUMBER_OF_PURE_RANDOM_TRAINING_EPISODES)
         {
             randomActionDecisionPoint = qLearner.getEnvironment().getRandomActionDecisionPoint();

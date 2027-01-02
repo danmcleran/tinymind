@@ -8,7 +8,7 @@ check :
 	cd unit_test/qlearn && make clean && make && make run && cd -
 	cd unit_test/lookuptable && make clean && make && make run && cd -
 	cd unit_test/exhaustive && make clean && make && make run && cd -
-	cd unit_test/embedded && make clean && make && make run && make simd_prereq_regressions && make qtree_static_regressions && make qpool_static_regressions && make qattention_static_regressions && make qsum_static_regressions && make head_static_regressions && make one_static_regressions && make lut_static_regressions && make weights_static_regressions && make layer_static_regressions && make settings_mismatch && make freestanding_headers && cd -
+	cd unit_test/embedded && make clean && make && make run && make simd_prereq_regressions && make qtree_static_regressions && make qpool_static_regressions && make qattention_static_regressions && make qsum_static_regressions && make head_static_regressions && make one_static_regressions && make lut_static_regressions && make weights_static_regressions && make layer_static_regressions && make dqn_static_regressions && make settings_mismatch && make freestanding_headers && cd -
 	$(MAKE) check-readme
 	cd unit_test/quantization && make clean && make && make run && cd -
 	cd unit_test/dual && make clean && make && make run && cd -
@@ -24,6 +24,7 @@ check :
 	cd examples/xor && make clean && make && make release && cd -
 	cd examples/maze && make clean && make && make release && cd -
 	cd examples/dqn_maze && make clean && make && make release && cd -
+	cd examples/dqn_cartpole && make clean && make && make release && make run && cd -
 	cd unit_test/kan && make clean && make && make run && cd -
 	cd examples/kan_xor && make clean && make && make release && make run && cd -
 	cd examples/kws_cortex_m && make clean && make && make release && cd -
@@ -487,6 +488,7 @@ check-clang :
 	   $(MAKE) CC="$(CLANG_CXX)" lut_static_regressions && \
 	   $(MAKE) CC="$(CLANG_CXX)" weights_static_regressions && \
 	   $(MAKE) CC="$(CLANG_CXX)" layer_static_regressions && \
+	   $(MAKE) CC="$(CLANG_CXX)" dqn_static_regressions && \
 	   $(MAKE) CC="$(CLANG_CXX)" settings_mismatch ) \
 	   || { echo "CHECK-CLANG FAIL: unit_test/embedded"; exit 1; }
 	@for d in $(CLANG_SUITES); do \

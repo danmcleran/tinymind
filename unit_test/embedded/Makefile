@@ -491,6 +491,26 @@ layer_static_regressions:
 	@echo "[layer] training was refused in every layer and network without gradients"
 
 # -----------------------------------------------------------------------------
+# Deep Q-learning on observations (cpp/deepqlearn.hpp). Without DQN_BAD the file
+# builds; a network that cannot learn from single transitions, or a size of 0,
+# must be refused.
+# -----------------------------------------------------------------------------
+DQN_REG = dqn_static_regressions.cpp
+DQN_BAD = "1|needs IsTrainable = true" "2|a recurrent network cannot learn from" \
+          "3|cannot have a softmax output" "4|at least two actions" \
+          "5|must hold at least one transition" "6|after at least one training step"
+DQN_DEFINES = -DTINYMIND_USE_EXP_16_16=1
+
+.PHONY: dqn_static_regressions
+dqn_static_regressions:
+	$(CC) -std=c++14 $(WARN) -c $(DQN_REG) -o /dev/null $(INCLUDES) $(DQN_DEFINES)
+	@for bad in $(DQN_BAD); do \
+		echo "[dqn] must fail: $${bad%%|*} $${bad#*|}"; \
+		$(CC) -std=c++14 $(WARN) $(EXPECT_FAIL) -DDQN_BAD=$${bad%%|*} -c $(DQN_REG) -o /dev/null $(INCLUDES) $(DQN_DEFINES) 2>&1 | grep -E 'error:.*static' | grep -qF "$${bad#*|}" || { echo "[dqn] FAIL: bad build $${bad%%|*} was not refused as expected"; exit 1; }; \
+	done
+	@echo "[dqn] every unsuitable network and size was refused"
+
+# -----------------------------------------------------------------------------
 # Settings that every source file of a program has to share (cpp/qaffine.hpp).
 # Two files with the same settings link and run; with different ones the linker
 # must report the setting by name.

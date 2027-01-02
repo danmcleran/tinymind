@@ -2012,9 +2012,14 @@ namespace tinymind {
         }
 
         // Copy every outgoing weight of every neuron (all gate connections of
-        // a gated layer included) from a layer of the same type.
-        void copyWeightsFrom(const Layer& other)
+        // a gated layer included) from a layer of the same shape, whose
+        // neurons may be trainable or not.
+        template<typename OtherNeuronType>
+        void copyWeightsFrom(const Layer<OtherNeuronType, NumberOfNeurons>& other)
         {
+            static_assert(static_cast<size_t>(OtherNeuronType::NumberOfOutgoingConnectionsFromNeuron) == static_cast<size_t>(NeuronType::NumberOfOutgoingConnectionsFromNeuron),
+                          "Weights can only be copied between layers of the same shape.");
+
             for (size_t neuron = 0; neuron < NumberOfNeurons; ++neuron)
             {
                 for (size_t connection = 0; connection < NeuronType::NumberOfOutgoingConnectionsFromNeuron; ++connection)
@@ -2121,7 +2126,8 @@ namespace tinymind {
         }
 
         // Copy the neurons' weights and the bias neuron's weights.
-        void copyWeightsFrom(const LayerWithBias& other)
+        template<typename OtherNeuronType>
+        void copyWeightsFrom(const LayerWithBias<OtherNeuronType, NumberOfNeurons>& other)
         {
             Layer<NeuronType, NumberOfNeurons>::copyWeightsFrom(other);
 
@@ -3064,7 +3070,8 @@ namespace tinymind {
             rest.resetState();
         }
 
-        void copyWeightsFrom(const LayerChain& other)
+        template<typename OtherLayerType, typename OtherRestChainType>
+        void copyWeightsFrom(const LayerChain<OtherLayerType, OtherRestChainType>& other)
         {
             layer.copyWeightsFrom(other.layer);
             rest.copyWeightsFrom(other.rest);
@@ -4418,6 +4425,20 @@ namespace tinymind {
                                 RecurrentConnectionDepth,
                                 OutputLayerConfiguration> NeuralNetworkType;
 
+        // The same network without anything that only training needs, for a
+        // copy that does not train. setWeights() copies from either kind.
+        typedef NeuralNetwork<  ValueType,
+                                NumberOfInputs,
+                                HiddenLayersDescriptor,
+                                NumberOfOutputs,
+                                TransferFunctionsPolicy,
+                                false,
+                                1,
+                                HasRecurrentLayer,
+                                HiddenLayerConfig,
+                                RecurrentConnectionDepth,
+                                OutputLayerConfiguration> InferenceOnlyType;
+
         typedef ValueType NeuralNetworkValueType;
         typedef typename ConnectionTypeSelector<ValueType, IsTrainable>::ConnectionType ConnectionType;
         typedef TransferFunctionsPolicy NeuralNetworkTransferFunctionsPolicy;
@@ -4479,6 +4500,7 @@ namespace tinymind {
         static const size_t NeuralNetworkRecurrentConnectionDepth = NeuralNetworkRecurrentLayerType::RecurrentLayerRecurrentConnectionDepth;
         static const size_t NeuralNetworkBatchSize = BatchSize;
         static const bool NeuralNetworkHasRecurrentLayer = HasRecurrentLayer;
+        static const bool NeuralNetworkIsTrainable = IsTrainable;
         static const outputLayerConfiguration_e NeuralNetworkOutputLayerConfiguration = OutputLayerConfiguration;
 
         NeuralNetwork()
@@ -4851,7 +4873,18 @@ namespace tinymind {
          * recurrent layer's weights. Learning-rate state, momentum and
          * optimizer moments are not copied.
          */
-        void setWeights(const NeuralNetworkType& other)
+        template<bool OtherIsTrainable, size_t OtherBatchSize>
+        void setWeights(const NeuralNetwork<ValueType,
+                                            NumberOfInputs,
+                                            HiddenLayersDescriptor,
+                                            NumberOfOutputs,
+                                            TransferFunctionsPolicy,
+                                            OtherIsTrainable,
+                                            OtherBatchSize,
+                                            HasRecurrentLayer,
+                                            HiddenLayerConfig,
+                                            RecurrentConnectionDepth,
+                                            OutputLayerConfiguration>& other)
         {
             this->mInputLayer.copyWeightsFrom(other.mInputLayer);
 
@@ -4872,6 +4905,11 @@ namespace tinymind {
         }
 
     protected:
+        // setWeights() reads the layers of a network that differs in
+        // trainability or batch size, which is another type.
+        template<typename, size_t, typename, size_t, typename, bool, size_t, bool, hiddenLayerConfiguration_e, size_t, outputLayerConfiguration_e>
+        friend class NeuralNetwork;
+
         void feedForwardInputLayer(ValueType const* const values)
         {
             this->mInputLayer.feedForward(values);
