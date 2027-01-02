@@ -25,12 +25,20 @@ requires that line.
 How each build system is used from a project of your own is in the README,
 under "Using tinymind from your build system".
 
+The consumers include the table's header as `<tinymind/tanhValues16Bit.hpp>`
+and the self-test includes the library's headers by their plain names, so each
+job checks both forms. The CMake job also looks for every header under
+`tinymind/`, and with `-DTINYMIND_FLAT_HEADERS=OFF` it requires that no plain
+name can be included.
+
 ## Running the checks locally
 
 ```bash
 # CMake (3.14 or later; cmake and ninja from a venv work)
 cmake -S packaging/cmake -B build/sub -DTINYMIND_FROM=subdirectory
 cmake --build build/sub && ctest --test-dir build/sub --output-on-failure
+cmake -S packaging/cmake -B build/sub_prefix -DTINYMIND_FROM=subdirectory -DTINYMIND_FLAT_HEADERS=OFF
+cmake --build build/sub_prefix && ctest --test-dir build/sub_prefix --output-on-failure
 
 # PlatformIO (pip install platformio in a venv)
 cd packaging/platformio && pio run -e native && .pio/build/native/program

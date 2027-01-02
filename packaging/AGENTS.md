@@ -13,6 +13,10 @@ checks run are in `packaging/README.md`.
 - `src/` is generated: run `tools/gen_src_forwarders.py` after adding or
   removing a header in `cpp/` or `cpp/include/`; the metadata job runs it with
   `--check`.
+- Every package offers each header twice: as `<tinymind/name.hpp>`, which the
+  documentation recommends, and by its plain name, which the generated code
+  uses by default. CMake writes its own forwarders in the build directory;
+  the other packages use `src/tinymind/`.
 - A header in `cpp/` includes another by a path relative to itself, never one
   that needs `-Icpp/include`: the Arduino layout and the no-include-path
   builds depend on it.

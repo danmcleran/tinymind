@@ -88,6 +88,17 @@ class Base(unittest.TestCase):
         e.verify(X, cxx=GXX, **kw)
 
 
+class IncludeDir(Base):
+    def test_include_dir(self):
+        from sklearn.tree import DecisionTreeClassifier
+        X = np.array([[0.0], [1.0], [2.0], [3.0]])
+        model = DecisionTreeClassifier().fit(X, [0, 0, 1, 1])
+        for include_dir, line in (("", '#include "qtree.hpp"\n'), ("tinymind", "#include <tinymind/qtree.hpp>\n")):
+            with open(self.export(model, X, include_dir=include_dir).path) as fh:
+                lines = [text for text in fh if "qtree.hpp" in text]
+            self.assertEqual(lines, [line])
+
+
 class ThresholdRules(unittest.TestCase):
     def test_integer_grid_matches_brute_force(self):
         q = T.FeatureQuant.integer(1, "int8")

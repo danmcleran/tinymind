@@ -46,75 +46,12 @@
 #include "neuralnet.hpp"
 #include "activationFunctions.hpp"
 #include "fixedPointTransferFunctions.hpp"
+#include "floatingPointTransferFunctions.hpp"
 #include "nnproperties.hpp"
 
 #define NUMBER_OF_INPUTS 2U
 #define HIDDEN_NEURONS 4U
 #define NUMBER_OF_OUTPUTS 1U
-
-// ---------------------------------------------------------------------------
-// Double-precision activation specializations (the library's activation
-// policies are lookup tables for Q-format types). The GRU layer uses
-// SigmoidActivationPolicy for its gates and TanhActivationPolicy for the
-// candidate, so both need a double form, as in examples/lstm_sinusoid_float.
-// ---------------------------------------------------------------------------
-namespace tinymind {
-    template<>
-    struct TanhActivationPolicy<double>
-    {
-        static double activationFunction(const double& value)
-        {
-            return std::tanh(value);
-        }
-
-        static double activationFunctionDerivative(const double& value)
-        {
-            return (1.0 - (value * value));
-        }
-    };
-
-    template<>
-    struct SigmoidActivationPolicy<double>
-    {
-        static double activationFunction(const double& value)
-        {
-            return (1.0 / (1.0 + std::exp(-value)));
-        }
-
-        static double activationFunctionDerivative(const double& value)
-        {
-            return (value * (1.0 - value));
-        }
-    };
-
-    template<>
-    struct ZeroToleranceCalculator<double>
-    {
-        static bool isWithinZeroTolerance(const double& value)
-        {
-            return (0.0 == value);
-        }
-    };
-
-    template<>
-    struct Constants<double>
-    {
-        static double one()
-        {
-            return 1.0;
-        }
-
-        static double negativeOne()
-        {
-            return -1.0;
-        }
-
-        static double zero()
-        {
-            return 0.0;
-        }
-    };
-}
 
 // Inference only: weights come from the file, so no random initialisation.
 template<typename ValueType>
@@ -126,105 +63,12 @@ struct NullRandomWeight
     }
 };
 
-// Minimal transfer-function bundle for an inference-only double network.
-struct DoubleTransferFunctions
-{
-    typedef double ValueType;
-    typedef double TransferFunctionsValueType;
-    typedef NullRandomWeight<double> RandomNumberGeneratorPolicy;
-    typedef tinymind::TanhActivationPolicy<double> HiddenNeuronActivationPolicy;
-    typedef tinymind::SigmoidActivationPolicy<double> OutputNeuronActivationPolicy;
-    typedef tinymind::NullActivationPolicy<double> GatedNeuronActivationPolicy;
-    typedef tinymind::ZeroToleranceCalculator<double> ZeroToleranceCalculatorPolicy;
-
-    static const unsigned NumberOfTransferFunctionsOutputNeurons = NUMBER_OF_OUTPUTS;
-
-    static ValueType calculateError(ValueType const* const targetValues, ValueType const* const outputValues)
-    {
-        ValueType error(0);
-        for (unsigned neuron = 0; neuron < NUMBER_OF_OUTPUTS; ++neuron)
-        {
-            const ValueType delta = (targetValues[neuron] - outputValues[neuron]);
-            error += (delta * delta);
-        }
-        return error;
-    }
-
-    static ValueType calculateOutputGradient(const ValueType& targetValue, const ValueType& outputValue)
-    {
-        return ((targetValue - outputValue) * OutputNeuronActivationPolicy::activationFunctionDerivative(outputValue));
-    }
-
-    static ValueType gateActivationFunction(const ValueType& value)
-    {
-        return GatedNeuronActivationPolicy::activationFunction(value);
-    }
-
-    static ValueType generateRandomWeight()
-    {
-        return RandomNumberGeneratorPolicy::generateRandomWeight();
-    }
-
-    static ValueType hiddenNeuronActivationFunction(const ValueType& value)
-    {
-        return HiddenNeuronActivationPolicy::activationFunction(value);
-    }
-
-    static ValueType hiddenNeuronActivationFunctionDerivative(const ValueType& value)
-    {
-        return HiddenNeuronActivationPolicy::activationFunctionDerivative(value);
-    }
-
-    static ValueType outputNeuronActivationFunction(const ValueType& value)
-    {
-        return OutputNeuronActivationPolicy::activationFunction(value);
-    }
-
-    static ValueType outputNeuronActivationFunctionDerivative(const ValueType& value)
-    {
-        return OutputNeuronActivationPolicy::activationFunctionDerivative(value);
-    }
-
-    static ValueType initialAccelerationRate()
-    {
-        return ValueType(0);
-    }
-
-    static ValueType initialBiasOutputValue()
-    {
-        return ValueType(1.0);
-    }
-
-    static ValueType initialLearningRate()
-    {
-        return ValueType(0);
-    }
-
-    static ValueType initialMomentumRate()
-    {
-        return ValueType(0);
-    }
-
-    static ValueType noOpDeltaWeight()
-    {
-        return ValueType(0);
-    }
-
-    static ValueType noOpWeight()
-    {
-        return ValueType(0);
-    }
-
-    static ValueType negate(const ValueType& value)
-    {
-        return -value;
-    }
-
-    static bool isWithinZeroTolerance(const ValueType& value)
-    {
-        return ZeroToleranceCalculatorPolicy::isWithinZeroTolerance(value);
-    }
-};
+typedef tinymind::FloatingPointTransferFunctions<
+    double,
+    NullRandomWeight,
+    tinymind::TanhActivationPolicy,
+    tinymind::SigmoidActivationPolicy,
+    NUMBER_OF_OUTPUTS> DoubleTransferFunctions;
 
 typedef tinymind::GruNeuralNetwork<
     double,

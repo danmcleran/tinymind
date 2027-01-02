@@ -30,6 +30,9 @@ src/ holds:
   * one forwarding header per header directly in cpp/ and cpp/include/, of
     the same name, that includes the real one, so `#include "qdense.hpp"`
     (and every #include a generated model.hpp makes) resolves from src/;
+  * the same headers again in src/tinymind/, for `#include
+    <tinymind/qdense.hpp>`: some of the names are so general (log.hpp,
+    error.hpp, random.hpp) that an application may have its own;
   * tinymind.h, the header Arduino's library.properties names;
   * tinymind_lookup_tables.cpp, which compiles cpp/lookupTables.cpp (an
     empty object unless a TINYMIND_USE_* flag is set).
@@ -80,13 +83,15 @@ def expected():
             if name in files:
                 sys.exit(f"two headers named {name}: src/ cannot forward both")
             files[name] = BANNER + f"#pragma once\n#include \"{target}\"\n"
+            files["tinymind/" + name] = BANNER + f"#pragma once\n#include \"../{target}\"\n"
     return files
 
 
 def main():
     check = "--check" in sys.argv[1:]
     want = expected()
-    have = set(os.listdir(SRC)) if os.path.isdir(SRC) else set()
+    have = {os.path.relpath(os.path.join(root, name), SRC).replace(os.sep, "/")
+            for root, _, names in os.walk(SRC) for name in names}
     stale = sorted(have - set(want))
     wrong = []
     for name, text in sorted(want.items()):
@@ -95,7 +100,7 @@ def main():
         if current != text:
             wrong.append(name)
             if not check:
-                os.makedirs(SRC, exist_ok=True)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
                 with open(path, "w") as f:
                     f.write(text)
     if not check:

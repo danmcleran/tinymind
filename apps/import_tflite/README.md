@@ -93,6 +93,9 @@ alignas(mymodel::kModelArenaAlignment) int8_t arena[mymodel::kModelArenaSize];
 mymodel::forward(input, output, arena);   // int8 NHWC in, int8 out
 ```
 
+`--include-dir tinymind` makes the generated code include the library's headers
+as `<tinymind/qdense.hpp>` instead of `"qdense.hpp"`.
+
 `kModelArenaSize` does not include the stack; the ONNX importer's README
 explains how to measure it, and a comment at the top of `model.hpp` names the
 model's largest stack buffer.

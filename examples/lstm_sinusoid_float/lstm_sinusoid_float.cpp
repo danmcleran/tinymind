@@ -33,6 +33,7 @@
 #include "neuralnet.hpp"
 #include "activationFunctions.hpp"
 #include "fixedPointTransferFunctions.hpp"
+#include "floatingPointTransferFunctions.hpp"
 
 #define TRAINING_EPOCHS 20000U
 #define SAMPLES_PER_PERIOD 20U
@@ -42,147 +43,28 @@
 #define HIDDEN_NEURONS 16U
 
 // ---------------------------------------------------------------------------
-// Floating-point activation specializations.
-//
-// The fixed-point activation policies are LUT-backed and only valid for
-// Q-format value types. The LSTM cell hardcodes SigmoidActivationPolicy and
-// TanhActivationPolicy internally (gates + cell-state), so the double path
-// needs native double specializations of both, plus Constants<double> and a
-// zero-tolerance band.
+// The library's transfer functions for float and double
+// (floatingPointTransferFunctions.hpp), with this example's rates.
 // ---------------------------------------------------------------------------
-namespace tinymind {
-    template<>
-    struct TanhActivationPolicy<double>
-    {
-        static double activationFunction(const double& value) { return std::tanh(value); }
-        static double activationFunctionDerivative(const double& value)
-        {
-            // tanh' expressed in terms of the activation output (1 - tanh^2).
-            return (1.0 - (value * value));
-        }
-    };
-
-    template<>
-    struct SigmoidActivationPolicy<double>
-    {
-        static double activationFunction(const double& value) { return (1.0 / (1.0 + std::exp(-value))); }
-        static double activationFunctionDerivative(const double& value)
-        {
-            // sigmoid' expressed in terms of the activation output.
-            return (value * (1.0 - value));
-        }
-    };
-
-    template<>
-    struct ZeroToleranceCalculator<double>
-    {
-        static bool isWithinZeroTolerance(const double& value)
-        {
-            static const double zeroTolerance(0.004);
-            static const double negativeTolerance = (-1.0 * zeroTolerance);
-            return ((0 == value) || ((value < zeroTolerance) && (value > negativeTolerance)));
-        }
-    };
-
-    template<>
-    struct Constants<double>
-    {
-        static double one() { return 1.0; }
-        static double negativeOne() { return -1.0; }
-        static double zero() { return 0.0; }
-    };
-}
-
-// ---------------------------------------------------------------------------
-// Floating-point transfer-function bundle (mirrors the one in nn_unit_test.cpp).
-// ---------------------------------------------------------------------------
-template<
-        typename ValueType,
-        template<typename> class TransferFunctionRandomNumberGeneratorPolicy,
-        template<typename> class TransferFunctionHiddenNeuronActivationPolicy,
-        template<typename> class TransferFunctionOutputNeuronActivationPolicy,
-        template<typename> class TransferFunctionGatedNeuronActivationPolicy = tinymind::NullActivationPolicy,
-        template<typename> class TransferFunctionZeroTolerancePolicy = tinymind::ZeroToleranceCalculator,
-        unsigned NumberOfOutputNeurons = 1>
-struct FloatingPointTransferFunctions
+template<typename VT>
+struct TrainingTolerance
 {
-    typedef ValueType TransferFunctionsValueType;
-    typedef TransferFunctionRandomNumberGeneratorPolicy<ValueType> RandomNumberGeneratorPolicy;
-    typedef TransferFunctionHiddenNeuronActivationPolicy<ValueType> HiddenNeuronActivationPolicy;
-    typedef TransferFunctionOutputNeuronActivationPolicy<ValueType> OutputNeuronActivationPolicy;
-    typedef TransferFunctionGatedNeuronActivationPolicy<ValueType> GatedNeuronActivationPolicy;
-    typedef TransferFunctionZeroTolerancePolicy<ValueType> ZeroToleranceCalculatorPolicy;
+    static bool isWithinZeroTolerance(const VT& value)
+    {
+        return (value < 0.004) && (value > -0.004);
+    }
+};
 
-    static const unsigned NumberOfTransferFunctionsOutputNeurons = NumberOfOutputNeurons;
-
-    static ValueType calculateError(ValueType const* const targetValues, ValueType const* const outputValues)
-    {
-        ValueType error(0);
-        for (unsigned neuron = 0; neuron < NumberOfOutputNeurons; ++neuron)
-        {
-            const ValueType delta = (targetValues[neuron] - outputValues[neuron]);
-            error += (delta * delta);
-        }
-        if (NumberOfOutputNeurons > 1)
-        {
-            error /= NumberOfOutputNeurons;
-        }
-        return error;
-    }
-
-    static ValueType calculateOutputGradient(const ValueType& targetValue, const ValueType& outputValue)
-    {
-        const ValueType delta = targetValue - outputValue;
-        return (delta * OutputNeuronActivationPolicy::activationFunctionDerivative(outputValue));
-    }
-
-    static ValueType gateActivationFunction(const ValueType& value)
-    {
-        return GatedNeuronActivationPolicy::activationFunction(value);
-    }
-
-    static ValueType generateRandomWeight() { return RandomNumberGeneratorPolicy::generateRandomWeight(); }
-
-    static ValueType hiddenNeuronActivationFunction(const ValueType& value)
-    {
-        return HiddenNeuronActivationPolicy::activationFunction(value);
-    }
-    static ValueType hiddenNeuronActivationFunctionDerivative(const ValueType& value)
-    {
-        return HiddenNeuronActivationPolicy::activationFunctionDerivative(value);
-    }
-    static ValueType outputNeuronActivationFunction(const ValueType& value)
-    {
-        return OutputNeuronActivationPolicy::activationFunction(value);
-    }
-    static ValueType outputNeuronActivationFunctionDerivative(const ValueType& value)
-    {
-        return OutputNeuronActivationPolicy::activationFunctionDerivative(value);
-    }
-    static ValueType neuronActivationFunction(const ValueType& value)
-    {
-        return HiddenNeuronActivationPolicy::activationFunction(value);
-    }
-    static ValueType neuronActivationFunctionDerivative(const ValueType& value)
-    {
-        return HiddenNeuronActivationPolicy::activationFunctionDerivative(value);
-    }
-
-    static ValueType initialAccelerationRate() { return ValueType(0.1); }
-    static ValueType initialBiasOutputValue()  { return ValueType(1.0); }
-    static ValueType initialDeltaWeight()       { return ValueType(0);   }
-    static ValueType initialGradientValue()     { return ValueType(0);   }
-    static ValueType initialLearningRate()      { return ValueType(0.15);}
-    static ValueType initialMomentumRate()      { return ValueType(0.5); }
-    static ValueType initialOutputValue()       { return ValueType(0);   }
-
-    static bool isWithinZeroTolerance(const ValueType& value)
-    {
-        return ZeroToleranceCalculatorPolicy::isWithinZeroTolerance(value);
-    }
-    static ValueType negate(const ValueType& value) { return (-1.0 * value); }
-    static ValueType noOpDeltaWeight() { return ValueType(1.0); }
-    static ValueType noOpWeight()      { return ValueType(1.0); }
+template<
+        typename VT,
+        template<typename> class RandomWeights,
+        template<typename> class HiddenActivation,
+        template<typename> class OutputActivation,
+        unsigned NumberOfOutputNeurons = 1>
+struct ExampleTransferFunctions : public tinymind::FloatingPointTransferFunctions<
+    VT, RandomWeights, HiddenActivation, OutputActivation, NumberOfOutputNeurons, TrainingTolerance>
+{
+    static VT initialAccelerationRate() { return VT(0.1); }
 };
 
 // ---------------------------------------------------------------------------
@@ -239,7 +121,7 @@ typedef tinymind::LstmNeuralNetwork<
 // ---------------------------------------------------------------------------
 typedef double FValueType;
 
-typedef FloatingPointTransferFunctions<
+typedef ExampleTransferFunctions<
     FValueType,
     FloatRandomGen,
     tinymind::TanhActivationPolicy,

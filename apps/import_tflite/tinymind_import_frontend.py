@@ -283,7 +283,7 @@ def _array(name: str, ctype: str, values: list) -> str:
     return f"    static const {ctype} {name}[{len(values)}] = {{\n        {body}}};\n"
 
 
-def emit_frontend_header(spec: FrontendSpec, namespace: str, source: str = "") -> str:
+def emit_frontend_header(spec: FrontendSpec, namespace: str, source: str = "", include_dir: str = "") -> str:
     tw, sup = kiss_twiddles(spec.fft_length)
     noise = spec.noise
     out = spec.int8_output or (1, 0, 1, 0, -128, 127)
@@ -295,7 +295,7 @@ def emit_frontend_header(spec: FrontendSpec, namespace: str, source: str = "") -
         " */",
         "#pragma once",
         "",
-        '#include "qmicrofrontend.hpp"',
+        f"#include <{include_dir}/qmicrofrontend.hpp>" if include_dir else '#include "qmicrofrontend.hpp"',
         "",
         f"namespace {namespace} {{",
         "",
@@ -341,10 +341,12 @@ def main(argv=None) -> int:
     ap.add_argument("model", help="TFLite Micro audio preprocessor (.tflite)")
     ap.add_argument("--namespace", required=True)
     ap.add_argument("--out", required=True, help="header to write")
+    ap.add_argument("--include-dir", default="", metavar="DIR",
+                    help="include the library's header as <DIR/qmicrofrontend.hpp>, for example 'tinymind'")
     args = ap.parse_args(argv)
     spec = parse_frontend(args.model)
     with open(args.out, "w") as fh:
-        fh.write(emit_frontend_header(spec, args.namespace, args.model))
+        fh.write(emit_frontend_header(spec, args.namespace, args.model, args.include_dir))
     print(f"window {spec.window_size}, FFT {spec.fft_length}, {spec.channels} channels, "
           f"{'int8' if spec.int8_output else 'int16'} output")
     return 0

@@ -28,6 +28,7 @@
 #define TINYMIND_ENABLE_QUANTIZATION 1
 
 #include <tinymind.h>
+#include <tinymind/qdense.hpp>
 // src/ is on the include path, so the self-test (outside the library's src/)
 // is reached through it.
 #include <../packaging/selftest/tinymind_selftest.hpp>

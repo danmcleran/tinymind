@@ -3600,6 +3600,7 @@ class Training(unittest.TestCase):
                 text = f.read()
             self.assertIn("inline void backward(", text)
             self.assertIn("typedef float ModelTrainValue;", text)
+            self.assertIn('#include "qdense.hpp"\n', text)
             src = os.path.join(d, "train.cpp")
             with open(src, "w") as f:
                 f.write(TRAIN_CLI_DRIVER)
@@ -3613,9 +3614,12 @@ class Training(unittest.TestCase):
             print(f"\n  --train on digits_int8.tflite: class 3 output {before} -> {after} after 30 float steps")
             self.assertGreater(after, before + 50)
             self.assertEqual(tt.main([model, "--namespace", "digits", "--out-dir", d, "--train", f"{conv}=0,2",
-                                      "--train-value-type", "q12.20"]), 0)
+                                      "--train-value-type", "q12.20", "--include-dir", "tinymind"]), 0)
             with open(os.path.join(d, "model.hpp")) as f:
-                self.assertIn("tinymind::QValue<12, 20, true, tinymind::RoundUpPolicy> ModelTrainValue", f.read())
+                text = f.read()
+            self.assertIn("tinymind::QValue<12, 20, true, tinymind::RoundUpPolicy> ModelTrainValue", text)
+            self.assertIn("#include <tinymind/qdense.hpp>\n", text)
+            self.assertNotIn('#include "q', text)
             with self.assertRaisesRegex(ValueError, "qI.F"):
                 tt.main([model, "--namespace", "digits", "--out-dir", d, "--train", f"{conv}=bias",
                          "--train-value-type", "half"])

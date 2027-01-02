@@ -199,6 +199,10 @@ alignas(my_model::kModelArenaAlignment) static int8_t arena[my_model::kModelAren
 my_model::forward(input, output, arena);   // int8 NHWC in, int8 out
 ```
 
+The library's headers are included by their plain names (`"qdense.hpp"`). Pass
+`include_dir="tinymind"` to get `<tinymind/qdense.hpp>` instead, for a project
+that keeps `cpp/` off its include path.
+
 `kModelArenaSize` does not include the stack. A padded convolution keeps
 `KernelHeight` padded input rows there, at most
 `TINYMIND_CONV_PAD_BAND_MAX_BYTES` (4,096 by default; a larger layer does not

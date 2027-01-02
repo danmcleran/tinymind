@@ -2111,7 +2111,7 @@ def import_tflite_model_with_code(model_path: str, weights_path: str, model_head
                                   adapt_pixel_step: int = 1, overlap=True, overlap_band_rows: int = 1,
                                   lut_palettes: bool = True, uncertainty: bool = False,
                                   fomo: Optional[int] = None, row_stream=False,
-                                  reconstruction: bool = False):
+                                  reconstruction: bool = False, include_dir: str = ""):
     """Parse a .tflite model and write weights.hpp and model.hpp. Returns
     (layers, GeneratedModel). int4_dense / int4_conv requantize those layers'
     weights to packed int4 as for an ONNX model (the result then no longer
@@ -2140,7 +2140,9 @@ def import_tflite_model_with_code(model_path: str, weights_path: str, model_head
     the stage that gives the smallest arena; see the code generator's
     emit_model_header and cpp/qrowband.hpp). reconstruction: the model is an
     autoencoder; also write modelReconstructionError(), the root mean squared
-    error between its input and its output (cpp/qanomaly.hpp)."""
+    error between its input and its output (cpp/qanomaly.hpp). include_dir:
+    "tinymind" includes the library as <tinymind/...> (see the code
+    generator's emit_model_header)."""
     # Not import_tflite_model(): emit_model_header() checks the sums too, and
     # one import should warn once.
     layers = parse_tflite_model(model_path)
@@ -2157,7 +2159,7 @@ def import_tflite_model_with_code(model_path: str, weights_path: str, model_head
                                      adapt=adapt, adapt_pixel_step=adapt_pixel_step, overlap=overlap,
                                      overlap_band_rows=overlap_band_rows, lut_palettes=lut_palettes,
                                      uncertainty=uncertainty, fomo=fomo, row_stream=row_stream,
-                                     reconstruction=reconstruction)
+                                     reconstruction=reconstruction, include_dir=include_dir)
     return layers, generated
 
 
@@ -2228,6 +2230,9 @@ def main(argv=None) -> int:
                     help="store weights the model keeps LUT-compressed (TFLite Micro's DECODE) as plain int8 "
                          "instead of palettized: more flash, but those convolutions may then overlap their "
                          "input in the arena")
+    ap.add_argument("--include-dir", default="", metavar="DIR",
+                    help="include the library's headers as <DIR/name.hpp>: 'tinymind' for a project that has the "
+                         "tinymind/ directory on its include path and not the headers' own")
     args = ap.parse_args(argv)
     os.makedirs(args.out_dir, exist_ok=True)
     adapt = [n for item in args.adapt for n in item.split(",") if n] if args.adapt else None
@@ -2251,6 +2256,7 @@ def main(argv=None) -> int:
         overlap=False if args.no_overlap else ("all" if args.overlap_all else True),
         overlap_band_rows=args.overlap_band_rows, lut_palettes=not args.decode_luts,
         uncertainty=args.uncertainty, fomo=args.fomo, reconstruction=args.reconstruction,
+        include_dir=args.include_dir,
         row_stream=(False if args.row_stream is None
                     else (True if args.row_stream == "auto" else int(args.row_stream))))
     if gen.blob is not None:

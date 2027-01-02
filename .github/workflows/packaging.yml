@@ -50,6 +50,11 @@ jobs:
           cmake -S packaging/cmake -B build/sub -DTINYMIND_FROM=subdirectory
           cmake --build build/sub
           ctest --test-dir build/sub --output-on-failure
+      - name: add_subdirectory, without the headers' plain names
+        run: |
+          cmake -S packaging/cmake -B build/sub_prefix -DTINYMIND_FROM=subdirectory -DTINYMIND_FLAT_HEADERS=OFF
+          cmake --build build/sub_prefix
+          ctest --test-dir build/sub_prefix --output-on-failure --no-tests=error
       - name: install, then find_package
         run: |
           cmake -S . -B build/lib -DTINYMIND_LOOKUP_TABLES=TINYMIND_USE_TANH_8_8 \
@@ -62,6 +67,15 @@ jobs:
           ctest --test-dir build/pkg --output-on-failure
           ./build/pkg/tinymind_consumer | tee build/pkg/selftest.log
           grep -q "tinymind self-test: PASS" build/pkg/selftest.log
+      - name: install without the headers' plain names, then find_package
+        run: |
+          cmake -S . -B build/lib_prefix -DTINYMIND_FLAT_HEADERS=OFF \
+                -DCMAKE_INSTALL_PREFIX="$PWD/build/prefix_only"
+          cmake --install build/lib_prefix
+          cmake -S packaging/cmake -B build/pkg_prefix -DTINYMIND_FROM=package -DTINYMIND_FLAT_HEADERS=OFF \
+                -DCMAKE_PREFIX_PATH="$PWD/build/prefix_only"
+          cmake --build build/pkg_prefix
+          ctest --test-dir build/pkg_prefix --output-on-failure --no-tests=error
 
   platformio:
     name: "Packaging: PlatformIO"
