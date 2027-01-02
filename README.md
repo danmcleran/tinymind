@@ -264,7 +264,8 @@ typedef tinymind::NeuralNetwork<ValueType, 2, tinymind::HiddenLayers<3>, 1,
 int main()
 {
     // QValue(integer, fraction): ValueType(1, 0) is 1.0. Assigning a bare integer
-    // (inputs[0] = 1) would set the raw value, i.e. 1/256 in Q8.8.
+    // (inputs[0] = 1) would set the raw value, i.e. 1/256 in Q8.8, and a real
+    // number (inputs[0] = 0.5) does not compile: use ValueType::fromReal(0.5).
     const ValueType zero(0, 0), one(1, 0);
     const ValueType inputs[4][2] = {{zero, zero}, {zero, one}, {one, zero}, {one, one}};
     const ValueType targets[4][1] = {{zero}, {one}, {one}, {zero}};

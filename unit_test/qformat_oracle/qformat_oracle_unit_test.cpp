@@ -1234,9 +1234,9 @@ namespace
     }
 
     // convertFromOtherQValueType: rescale the fraction (floor when narrowing),
-    // then wrap to the destination's width.
+    // then wrap to the destination's width or limit to its range.
     template<typename Dst, typename Src>
-    void runConversion(Tally& tally)
+    void runConversionPolicy(Tally& tally)
     {
         const Format src = Adapter<Src>::format();
         const Format dst = Adapter<Dst>::format();
@@ -1262,9 +1262,17 @@ namespace
                 const Wide scaled = (dst.fractionalBits >= src.fractionalBits)
                                     ? (v * powerOfTwo(dst.fractionalBits - src.fractionalBits))
                                     : floorDiv(v, powerOfTwo(src.fractionalBits - dst.fractionalBits));
-                return m.wrap(scaled);
+                return m.finish(scaled);
             });
         }
+    }
+
+    template<typename Dst, typename Src>
+    void runConversion(Tally& tally)
+    {
+        runConversionPolicy<Dst, Src>(tally);
+        runConversionPolicy<tinymind::QValue<Dst::NumberOfFixedBits, Dst::NumberOfFractionalBits, Dst::IsSigned,
+                                             tinymind::TruncatePolicy, tinymind::MinMaxSaturatePolicy>, Src>(tally);
     }
 
     Tally gTotal;
@@ -1384,6 +1392,9 @@ BOOST_AUTO_TEST_CASE(test_case_oracle_conversions)
     runConversion<S8_8, U8_8>(tally);
     runConversion<U8_8, S8_8>(tally);
     runConversion<U16_16, S16_16>(tally);
+    runConversion<S1_15, S8_8>(tally);
+    runConversion<S8_8, S32_32>(tally);
+    runConversion<U8_8, S32_32>(tally);
     report("conversions", tally);
 }
 

@@ -184,6 +184,16 @@ q == SignedQ8_8Type(0, 0);    // compare with 0.0
 q.getValue() == 0x100;        // compare the raw word
 ```
 
+A real number is not accepted at all: `q = 0.5`, `SignedQ8_8Type(0.5)` and `q * 0.5` do not compile, because the 0.5 would be cut to the integer 0 first. These functions say what a number means:
+
+```cpp
+SignedQ8_8Type::fromReal(0.5);     // 0.5, rounded to nearest (needs TINYMIND_ENABLE_FLOAT)
+SignedQ8_8Type::fromInteger(3);    // 3.0
+SignedQ8_8Type::fromRaw(3);        // three raw LSBs, 3/256
+```
+
+`fromReal` and `fromInteger` give the format's nearest value for a number outside it. Assigning a bare integer still sets the raw word: `q = 3` is 3/256.
+
 ## Subtraction
 
 Subtraction is a similar story. We can subtract QValues from other QValues of the same type as well as subtract integers from QValues.
@@ -236,6 +246,8 @@ SignedQ8_24Type Q1(1, 0);
 Q0.convertFromOtherQValueType(Q1);
 BOOST_TEST(Q0.getValue() == 0x100);
 ```
+
+A value that the destination cannot hold wraps or is limited, as the destination's saturation policy says.
 
 # Overflow/Saturation Policies
 

@@ -33,6 +33,7 @@
 
 #include "typeChooser.hpp"
 #include "include/tinymind_rounding.hpp"
+#include "include/tinymind_traits.hpp"
 
 #ifndef UINT64_MAX
 #define UINT64_MAX 0xFFFFFFFFFFFFFFFFULL
@@ -681,6 +682,88 @@ namespace tinymind {
             this->mValue = fromParts(fixedPart, fractionalPart);
         }
 
+        // A real number is refused wherever it would be cut to an integer on
+        // the way in: QValue x = 0.5 compiled, and gave 0. fromReal(0.5) is
+        // the number 0.5.
+        template<typename Real, typename enable_if<is_floating_point<Real>::value, int>::type = 0>
+        QValue(const Real&) = delete;
+
+        template<typename Fixed, typename Fraction,
+                 typename enable_if<is_floating_point<Fixed>::value || is_floating_point<Fraction>::value, int>::type = 0>
+        QValue(const Fixed&, const Fraction&) = delete;
+
+        template<typename Real, typename enable_if<is_floating_point<Real>::value, int>::type = 0>
+        QValue& operator=(const Real&) = delete;
+
+        template<typename Real, typename enable_if<is_floating_point<Real>::value, int>::type = 0>
+        QValue& operator*=(const Real&) = delete;
+
+        template<typename Real, typename enable_if<is_floating_point<Real>::value, int>::type = 0>
+        QValue& operator/=(const Real&) = delete;
+
+        /** The value whose word is raw: raw / 2^NumberOfFractionalBits. */
+        static constexpr QValue fromRaw(const FullWidthValueType raw)
+        {
+            return QValue(static_cast<FullWidthFieldType>(raw));
+        }
+
+        template<typename Real, typename enable_if<is_floating_point<Real>::value, int>::type = 0>
+        static QValue fromRaw(const Real&) = delete;
+
+        /** The whole number n, or the format's value nearest to it. */
+        static QValue fromInteger(const int n)
+        {
+            const IntegerOperandType raw = scaledInteger(n);
+            const IntegerOperandType lowest = static_cast<IntegerOperandType>(QFormatMinValue());
+            const IntegerOperandType highest = static_cast<IntegerOperandType>(QFormatMaxValue());
+
+            return fromRaw(static_cast<FullWidthValueType>((raw < lowest) ? lowest : ((raw > highest) ? highest : raw)));
+        }
+
+        template<typename Real, typename enable_if<is_floating_point<Real>::value, int>::type = 0>
+        static QValue fromInteger(const Real&) = delete;
+
+#if TINYMIND_ENABLE_FLOAT
+        /**
+         * The format's value nearest to x, ties away from zero; 0 for a NaN.
+         * (ValueConverter, which reads weights from a file, rounds toward zero.)
+         */
+        template<typename Real>
+        static QValue fromReal(const Real x)
+        {
+            static_assert(is_floating_point<Real>::value, "QValue::fromReal() takes a float or a double; use fromInteger() for a whole number.");
+
+            // Two factors, so that 64 fractional bits work.
+            const unsigned half = NumberOfFractionalBits / 2u;
+            const Real raw = x * static_cast<Real>(1ULL << half) * static_cast<Real>(1ULL << (NumberOfFractionalBits - half));
+            if (raw >= static_cast<Real>(QFormatMaxValue()))
+            {
+                return fromRaw(QFormatMaxValue());
+            }
+            if (raw <= static_cast<Real>(QFormatMinValue()))
+            {
+                return fromRaw(QFormatMinValue());
+            }
+            if (raw != raw)
+            {
+                return QValue();
+            }
+
+            // raw lies between the two ends, so the word holds its neighbors.
+            FullWidthValueType word = static_cast<FullWidthValueType>(raw);
+            const Real rest = raw - static_cast<Real>(word);
+            if (rest >= static_cast<Real>(0.5))
+            {
+                word = static_cast<FullWidthValueType>(word + 1);
+            }
+            else if (rest <= static_cast<Real>(-0.5))
+            {
+                word = static_cast<FullWidthValueType>(word - 1);
+            }
+            return fromRaw(word);
+        }
+#endif // TINYMIND_ENABLE_FLOAT
+
         QValue& operator=(const QValue& other)
         {
             mValue = other.mValue;
@@ -865,6 +948,11 @@ namespace tinymind {
             return os;
         }
 #endif // TINYMIND_ENABLE_OSTREAMS
+        /**
+         * Takes another format's value, rounded down where this format has
+         * fewer fractional bits. A value outside this format wraps or stops at
+         * the nearest end, as this format's saturation policy says.
+         */
         template<typename OtherQValueType>
         void convertFromOtherQValueType(const OtherQValueType& other)
         {
@@ -873,6 +961,23 @@ namespace tinymind {
                                         FractionalPartFieldType,
                                         OtherQValueType::NumberOfFractionalBits,
                                         NumberOfFractionalBits>::ShiftPolicyType ShiftPolicyType;
+            typedef typename IntegerOperandTypeChooser<(sizeof(FullWidthValueType) <= 4) &&
+                                                       (sizeof(typename OtherQValueType::FullWidthValueType) <= 4)>::Type WideType;
+
+            // The value is outside the format exactly when its floor is. The
+            // policy judges the floor as the sum of two numbers of its sign,
+            // because it does not test a sum with 0.
+            const WideType fixedPart = static_cast<WideType>(other.getFixedPart());
+            const WideType step = static_cast<WideType>((fixedPart > 0) ? 1 : ((fixedPart < 0) ? -1 : 0));
+            const WideType limited = QValueSaturatePolicy<WideType>::saturate(static_cast<WideType>(fixedPart - step), step,
+                                                                              static_cast<WideType>(MinFixedPartValue),
+                                                                              static_cast<WideType>(MaxFixedPartValue), AdditionOp);
+            if (limited != fixedPart)
+            {
+                mValue = (limited < fixedPart) ? QFormatMaxValue() : QFormatMinValue();
+                return;
+            }
+
             mValue = fromParts(static_cast<FixedPartFieldType>(other.getFixedPart()), ShiftPolicyType::shift(other.getFractionalPart()));
         }
 
@@ -1178,4 +1283,29 @@ namespace tinymind {
     {
         return (left.compareInteger(right) <= 0);
     }
+
+    // q * 0.5 cut the 0.5 to the int 0. Say q * QValueType::fromReal(0.5).
+    template<typename QValueType, typename Real>
+    typename QValueOperatorEnableIf<IsQValue<QValueType>::value && is_floating_point<Real>::value, QValueType>::type operator+(const QValueType&, const Real&) = delete;
+
+    template<typename QValueType, typename Real>
+    typename QValueOperatorEnableIf<IsQValue<QValueType>::value && is_floating_point<Real>::value, QValueType>::type operator-(const QValueType&, const Real&) = delete;
+
+    template<typename QValueType, typename Real>
+    typename QValueOperatorEnableIf<IsQValue<QValueType>::value && is_floating_point<Real>::value, QValueType>::type operator*(const QValueType&, const Real&) = delete;
+
+    template<typename QValueType, typename Real>
+    typename QValueOperatorEnableIf<IsQValue<QValueType>::value && is_floating_point<Real>::value, QValueType>::type operator/(const QValueType&, const Real&) = delete;
+
+    template<typename QValueType, typename Real>
+    typename QValueOperatorEnableIf<IsQValue<QValueType>::value && is_floating_point<Real>::value, bool>::type operator>(const QValueType&, const Real&) = delete;
+
+    template<typename QValueType, typename Real>
+    typename QValueOperatorEnableIf<IsQValue<QValueType>::value && is_floating_point<Real>::value, bool>::type operator>=(const QValueType&, const Real&) = delete;
+
+    template<typename QValueType, typename Real>
+    typename QValueOperatorEnableIf<IsQValue<QValueType>::value && is_floating_point<Real>::value, bool>::type operator<(const QValueType&, const Real&) = delete;
+
+    template<typename QValueType, typename Real>
+    typename QValueOperatorEnableIf<IsQValue<QValueType>::value && is_floating_point<Real>::value, bool>::type operator<=(const QValueType&, const Real&) = delete;
 }

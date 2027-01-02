@@ -24,6 +24,7 @@
 //
 #include <iostream>
 #include <cstdint>
+#include <climits>
 #include <limits>
 #include <cstring>
 #include <new>
@@ -154,6 +155,46 @@ struct CanCompareNotEqual : std::false_type
 template<typename Q, typename T>
 struct CanCompareNotEqual<Q, T, decltype(void(std::declval<const Q&>() != std::declval<T>()))> : std::true_type
 {
+};
+
+#define TINYMIND_TEST_DETECTOR(name, expression) \
+    template<typename Q, typename T, typename = void> \
+    struct name : std::false_type \
+    { \
+    }; \
+    template<typename Q, typename T> \
+    struct name<Q, T, decltype(void(expression))> : std::true_type \
+    { \
+    }
+
+TINYMIND_TEST_DETECTOR(CanConstruct, Q(std::declval<T>()));
+TINYMIND_TEST_DETECTOR(CanConstructFixedPart, Q(std::declval<T>(), 0));
+TINYMIND_TEST_DETECTOR(CanConstructFraction, Q(0, std::declval<T>()));
+TINYMIND_TEST_DETECTOR(CanAssign, std::declval<Q&>() = std::declval<T>());
+TINYMIND_TEST_DETECTOR(CanMultiplyAssign, std::declval<Q&>() *= std::declval<T>());
+TINYMIND_TEST_DETECTOR(CanDivideAssign, std::declval<Q&>() /= std::declval<T>());
+TINYMIND_TEST_DETECTOR(CanAdd, std::declval<const Q&>() + std::declval<T>());
+TINYMIND_TEST_DETECTOR(CanSubtract, std::declval<const Q&>() - std::declval<T>());
+TINYMIND_TEST_DETECTOR(CanMultiply, std::declval<const Q&>() * std::declval<T>());
+TINYMIND_TEST_DETECTOR(CanDivide, std::declval<const Q&>() / std::declval<T>());
+TINYMIND_TEST_DETECTOR(CanCompareGreater, std::declval<const Q&>() > std::declval<T>());
+TINYMIND_TEST_DETECTOR(CanCompareGreaterEqual, std::declval<const Q&>() >= std::declval<T>());
+TINYMIND_TEST_DETECTOR(CanCompareLess, std::declval<const Q&>() < std::declval<T>());
+TINYMIND_TEST_DETECTOR(CanCompareLessEqual, std::declval<const Q&>() <= std::declval<T>());
+TINYMIND_TEST_DETECTOR(CanMakeFromRaw, Q::fromRaw(std::declval<T>()));
+TINYMIND_TEST_DETECTOR(CanMakeFromInteger, Q::fromInteger(std::declval<T>()));
+
+// Whether any of the above compiles, and whether all of them do.
+template<typename Q, typename T>
+struct TakesOperand
+{
+    static constexpr int count = CanConstruct<Q, T>::value + CanConstructFixedPart<Q, T>::value + CanConstructFraction<Q, T>::value +
+                                 CanAssign<Q, T>::value + CanMultiplyAssign<Q, T>::value + CanDivideAssign<Q, T>::value +
+                                 CanAdd<Q, T>::value + CanSubtract<Q, T>::value + CanMultiply<Q, T>::value + CanDivide<Q, T>::value +
+                                 CanCompareGreater<Q, T>::value + CanCompareGreaterEqual<Q, T>::value + CanCompareLess<Q, T>::value +
+                                 CanCompareLessEqual<Q, T>::value + CanMakeFromRaw<Q, T>::value + CanMakeFromInteger<Q, T>::value;
+    static constexpr bool nowhere = (count == 0);
+    static constexpr bool everywhere = (count == 16);
 };
 
 #define BOOST_TEST_MODULE test module name
@@ -1345,6 +1386,84 @@ BOOST_AUTO_TEST_CASE(test_case_ambiguous_integer_operands_are_deleted)
     BOOST_TEST(q.compareInteger(-2) == 0);
     BOOST_TEST(q.compareInteger(-1) < 0);
     BOOST_TEST(q.compareInteger(-3) > 0);
+}
+
+BOOST_AUTO_TEST_CASE(test_case_real_numbers_are_refused)
+{
+    // QValue x = 0.5 compiled, and gave 0; q * 0.5 was q * 0.
+    static_assert(TakesOperand<SignedQ8_8Type, double>::nowhere, "a double must not compile");
+    static_assert(TakesOperand<SignedQ8_8Type, float>::nowhere, "a float must not compile");
+    static_assert(TakesOperand<SignedQ8_8Type, long double>::nowhere, "a long double must not compile");
+    static_assert(TakesOperand<UnsignedQ32_32SatPolicyType, const double&>::nowhere, "a double must not compile");
+    static_assert(!std::is_convertible<double, SignedQ16_16Type>::value, "a double must not convert");
+    static_assert(TakesOperand<SignedQ8_8Type, int>::everywhere, "an int must compile");
+    static_assert(TakesOperand<SignedQ16_16Type, int>::everywhere, "an int must compile");
+    static_assert(TakesOperand<SignedQ32_32SatPolicyType, int>::everywhere, "an int must compile");
+}
+
+BOOST_AUTO_TEST_CASE(test_case_named_conversions)
+{
+    constexpr SignedQ8_8Type half = SignedQ8_8Type::fromRaw(128);
+    BOOST_TEST(half.getValue() == 128);
+    BOOST_TEST(SignedQ8_8Type::fromRaw(-1).getValue() == -1);
+
+    BOOST_TEST(SignedQ8_8Type::fromInteger(3).getValue() == 768);
+    BOOST_TEST(SignedQ8_8Type::fromInteger(-128).getValue() == INT16_MIN);
+    BOOST_TEST(SignedQ8_8Type::fromInteger(127).getValue() == 127 * 256);
+    BOOST_TEST(SignedQ8_8Type::fromInteger(128).getValue() == INT16_MAX);
+    BOOST_TEST(SignedQ8_8Type::fromInteger(-129).getValue() == INT16_MIN);
+    BOOST_TEST(SignedQ8_8Type::fromInteger(INT_MAX).getValue() == INT16_MAX);
+    BOOST_TEST(SignedQ8_8Type::fromInteger(INT_MIN).getValue() == INT16_MIN);
+    BOOST_TEST(SignedQ1_15Type::fromInteger(1).getValue() == INT16_MAX);
+    BOOST_TEST(UnsignedQ8_8Type::fromInteger(-1).getValue() == 0);
+    BOOST_TEST(UnsignedQ8_8Type::fromInteger(256).getValue() == UINT16_MAX);
+    BOOST_TEST(SignedQ32_32SatPolicyType::fromInteger(INT_MIN).getValue() == INT64_MIN);
+
+#if TINYMIND_ENABLE_FLOAT
+    BOOST_TEST(SignedQ8_8Type::fromReal(0.5).getValue() == 128);
+    BOOST_TEST(SignedQ8_8Type::fromReal(0.5f).getValue() == 128);
+    BOOST_TEST(SignedQ8_8Type::fromReal(-1.25).getValue() == -320);
+    // To nearest, ties away from zero.
+    BOOST_TEST(SignedQ8_8Type::fromReal(1.49 / 256.0).getValue() == 1);
+    BOOST_TEST(SignedQ8_8Type::fromReal(1.5 / 256.0).getValue() == 2);
+    BOOST_TEST(SignedQ8_8Type::fromReal(-1.49 / 256.0).getValue() == -1);
+    BOOST_TEST(SignedQ8_8Type::fromReal(-1.5 / 256.0).getValue() == -2);
+    // Limited at both ends.
+    BOOST_TEST(SignedQ8_8Type::fromReal(127.9999).getValue() == INT16_MAX);
+    BOOST_TEST(SignedQ8_8Type::fromReal(1e30).getValue() == INT16_MAX);
+    BOOST_TEST(SignedQ8_8Type::fromReal(-1e30).getValue() == INT16_MIN);
+    BOOST_TEST(SignedQ8_8Type::fromReal(std::numeric_limits<double>::infinity()).getValue() == INT16_MAX);
+    BOOST_TEST(SignedQ8_8Type::fromReal(std::numeric_limits<double>::quiet_NaN()).getValue() == 0);
+    BOOST_TEST(UnsignedQ8_8Type::fromReal(-0.25).getValue() == 0);
+    BOOST_TEST(SignedQ32_32SatPolicyType::fromReal(-2147483648.0).getValue() == INT64_MIN);
+    BOOST_TEST(SignedQ32_32SatPolicyType::fromReal(2147483648.0).getValue() == INT64_MAX);
+    BOOST_TEST(SignedQ32_32SatPolicyType::fromReal(0.75).getValue() == (INT64_C(3) << 30));
+    // Every value of a format comes back from its own real value.
+    for (int raw = INT16_MIN; raw <= INT16_MAX; ++raw)
+    {
+        BOOST_REQUIRE(SignedQ8_8Type::fromReal(raw / 256.0).getValue() == raw);
+    }
+#endif // TINYMIND_ENABLE_FLOAT
+}
+
+BOOST_AUTO_TEST_CASE(test_case_conversion_follows_the_saturation_policy)
+{
+    // 200.0 in Q16.16 became -56 in Q8.8 even with MinMaxSaturatePolicy.
+    const SignedQ16_16Type values[3] = {SignedQ16_16Type(200, 0), SignedQ16_16Type(-200, 0), SignedQ16_16Type(-2, 0x8000)};
+    const int saturated[3] = {INT16_MAX, INT16_MIN, -384};
+    const int wrapped[3] = {-56 * 256, 56 * 256, -384};
+    for (int i = 0; i < 3; ++i)
+    {
+        SignedQ8_8SatPolicyType limited;
+        limited.convertFromOtherQValueType(values[i]);
+        BOOST_TEST(limited.getValue() == saturated[i]);
+        SignedQ8_8Type wraps;
+        wraps.convertFromOtherQValueType(values[i]);
+        BOOST_TEST(wraps.getValue() == wrapped[i]);
+    }
+    UnsignedQ8_8SatPolicyType positive;
+    positive.convertFromOtherQValueType(SignedQ16_16Type(-1, 0));
+    BOOST_TEST(positive.getValue() == 0);
 }
 
 BOOST_AUTO_TEST_CASE(test_case_division_by_zero_saturates)
