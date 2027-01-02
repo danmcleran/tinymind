@@ -27,6 +27,36 @@
 #include "constants.hpp"
 
 namespace tinymind {
+    namespace detail
+    {
+        // xorshift32 (Marsaglia, 2003). The high bits are the better ones.
+        struct XorShift32
+        {
+            static uint32_t next(uint32_t& state)
+            {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+
+                return state;
+            }
+
+            static uint32_t stateFromSeed(const uint32_t value)
+            {
+                // Spread nearby seeds apart (the finalizer of MurmurHash3).
+                uint32_t bits = value + 0x9E3779B9u;
+                bits ^= bits >> 16;
+                bits *= 0x85EBCA6Bu;
+                bits ^= bits >> 13;
+                bits *= 0xC2B2AE35u;
+                bits ^= bits >> 16;
+
+                // The generator would never leave 0.
+                return (bits == 0u) ? 1u : bits;
+            }
+        };
+    }
+
     template<typename ValueType>
     struct NullRandomNumberPolicy
     {
@@ -104,32 +134,52 @@ namespace tinymind {
     {
         static ValueType generateRandomWeight()
         {
-            // xorshift32 (Marsaglia, 2003). The high half is the better one.
-            uint32_t& bits = state();
-            bits ^= bits << 13;
-            bits ^= bits >> 17;
-            bits ^= bits << 5;
+            const uint32_t bits = detail::XorShift32::next(state());
 
             return detail::WeightFromBits<ValueType>::convert(static_cast<int32_t>(bits >> 16) - 32768);
         }
 
         static void seed(const uint32_t value)
         {
-            // Spread nearby seeds apart (the finalizer of MurmurHash3).
-            uint32_t bits = value + 0x9E3779B9u;
-            bits ^= bits >> 16;
-            bits *= 0x85EBCA6Bu;
-            bits ^= bits >> 13;
-            bits *= 0xC2B2AE35u;
-            bits ^= bits >> 16;
-            // The generator would never leave 0.
-            state() = (bits == 0u) ? 1u : bits;
+            state() = detail::XorShift32::stateFromSeed(value);
         }
 
     private:
         static uint32_t& state()
         {
             static uint32_t bits = 2463534242u;
+
+            return bits;
+        }
+    };
+
+    /**
+     * Random whole numbers for Dropout and ScheduledSampling, without
+     * <random> or rand(). To use another source, such as a hardware random
+     * number generator, pass a type with the same below() as their last
+     * template argument.
+     *
+     * Every program run draws the same numbers. Call seed() for other ones.
+     * The state is one word, shared by everything that draws from it, and is
+     * not protected against use from several threads at once.
+     */
+    struct UniformRandomNumbers
+    {
+        // A number from 0 to count - 1; 0 if count is 0.
+        static uint32_t below(const uint32_t count)
+        {
+            return static_cast<uint32_t>((static_cast<uint64_t>(detail::XorShift32::next(state())) * count) >> 32);
+        }
+
+        static void seed(const uint32_t value)
+        {
+            state() = detail::XorShift32::stateFromSeed(value);
+        }
+
+    private:
+        static uint32_t& state()
+        {
+            static uint32_t bits = 88675123u;
 
             return bits;
         }

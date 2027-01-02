@@ -26,12 +26,9 @@
 
 #include <cstddef>
 
-#if TINYMIND_ENABLE_HOSTED_RAND
-#include <cstdlib>
-#endif
+#include "random.hpp"
 
 namespace tinymind {
-#if TINYMIND_ENABLE_HOSTED_RAND
     namespace detail {
         /**
          * remainder = (remainder + addend) mod whole, with no intermediate overflow.
@@ -88,7 +85,6 @@ namespace tinymind {
             return quotient;
         }
     }
-#endif
 
     /**
      * Scheduled sampling for recurrent network training.
@@ -114,9 +110,12 @@ namespace tinymind {
      *           nextInput = sampler.selectInput(groundTruth[t+1], prediction[0]);
      *           sampler.step();
      *
-     * @tparam ValueType The network value type
+     * @tparam ValueType     The network value type
+     * @tparam RandomNumbers Where the choices come from: below(1000) is drawn
+     *                       per choice. The default needs no C library; seed it
+     *                       with UniformRandomNumbers::seed()
      */
-    template<typename ValueType>
+    template<typename ValueType, typename RandomNumbers = UniformRandomNumbers>
     struct ScheduledSampling
     {
         /**
@@ -148,25 +147,10 @@ namespace tinymind {
                 return prediction;
             }
 
-#if TINYMIND_ENABLE_HOSTED_RAND
-            // Use integer random for embedded compatibility (no <random> needed)
             const unsigned threshold = detail::ratioInThousandths<size_t>(
                 mTotalDecaySteps - mCurrentStep, mTotalDecaySteps);
-            const unsigned roll = static_cast<unsigned>(rand() % 1000U);
 
-            if (roll < threshold)
-            {
-                return groundTruth;
-            }
-            return prediction;
-#else
-            // Without rand() available, fall back to deterministic
-            // teacher-forcing schedule: ground truth while we're still in
-            // the decay window, prediction afterwards. Suitable for
-            // freestanding inference; for stochastic training, define
-            // TINYMIND_ENABLE_HOSTED_RAND or supply your own scheduler.
-            return groundTruth;
-#endif
+            return (RandomNumbers::below(1000u) < threshold) ? groundTruth : prediction;
         }
 
         /**

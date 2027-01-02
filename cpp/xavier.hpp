@@ -50,16 +50,32 @@ namespace detail {
  * layers there are L+1 stages (input->H[0], H[0]->H[1], ..., H[L-1]->O).
  *
  * Each source layer carries a bias neuron, so the weight count for stage k is
- * (LayerSize(k) + 1) * LayerSize(k+1). The Xavier fan-sum at stage k is
- * LayerSize(k) + LayerSize(k+1).
+ * (LayerSize(k) + 1) * LayerSize(k+1), times the number of gates if the next
+ * layer is a hidden one. The Xavier fan-sum at stage k is
+ * LayerSize(k) + LayerSize(k+1): each gate has a weight matrix of its own.
+ *
+ * One more stage follows for the numbers an output layer draws and drops, one
+ * per output. A recurrent network then has a stage for the last hidden layer's
+ * weights on its own outputs, and one for each hidden layer before it, in
+ * order.
  */
-template<size_t NumberOfInputs, typename HiddenLayersDesc, size_t NumberOfOutputs>
+template<size_t NumberOfInputs, typename HiddenLayersDesc, size_t NumberOfOutputs, size_t NumberOfGates = 1, bool HasRecurrentLayer = false>
 struct XavierStages;
 
-template<size_t NumberOfInputs, size_t NumberOfOutputs, size_t... Sizes>
-struct XavierStages<NumberOfInputs, HiddenLayers<Sizes...>, NumberOfOutputs>
+// The layer, as XavierStages::layerSize() counts, whose recurrent weights
+// stage k draws.
+constexpr size_t xavierRecurrentLayer(const size_t k, const size_t numberOfHiddenLayers)
 {
-    static constexpr size_t Count = sizeof...(Sizes) + 1;
+    return (k == numberOfHiddenLayers + 2) ? numberOfHiddenLayers : (k - numberOfHiddenLayers - 2);
+}
+
+template<size_t NumberOfInputs, size_t NumberOfOutputs, size_t... Sizes, size_t NumberOfGates, bool HasRecurrentLayer>
+struct XavierStages<NumberOfInputs, HiddenLayers<Sizes...>, NumberOfOutputs, NumberOfGates, HasRecurrentLayer>
+{
+    static_assert(NumberOfGates > 0, "A hidden layer has at least one connection per neuron.");
+
+    static constexpr size_t NumberOfHiddenLayers = sizeof...(Sizes);
+    static constexpr size_t Count = NumberOfHiddenLayers + 2 + (HasRecurrentLayer ? NumberOfHiddenLayers : 0);
 
     static constexpr size_t layerSize(const size_t k)
     {
@@ -69,12 +85,17 @@ struct XavierStages<NumberOfInputs, HiddenLayers<Sizes...>, NumberOfOutputs>
 
     static constexpr size_t stageWeightCount(const size_t k)
     {
-        return (layerSize(k) + 1) * layerSize(k + 1);
+        return (k < NumberOfHiddenLayers) ? ((layerSize(k) + 1) * layerSize(k + 1) * NumberOfGates)
+             : ((k == NumberOfHiddenLayers) ? ((layerSize(k) + 1) * NumberOfOutputs)
+             : ((k == NumberOfHiddenLayers + 1) ? NumberOfOutputs
+             : (layerSize(xavierRecurrentLayer(k, NumberOfHiddenLayers)) * layerSize(xavierRecurrentLayer(k, NumberOfHiddenLayers)) * NumberOfGates)));
     }
 
     static constexpr size_t stageFanSum(const size_t k)
     {
-        return layerSize(k) + layerSize(k + 1);
+        return (k <= NumberOfHiddenLayers) ? (layerSize(k) + layerSize(k + 1))
+             : ((k == NumberOfHiddenLayers + 1) ? (layerSize(k - 1) + NumberOfOutputs)
+             : (2 * layerSize(xavierRecurrentLayer(k, NumberOfHiddenLayers))));
     }
 };
 
@@ -101,17 +122,23 @@ struct UniformHiddenLayersForXavier<0, Size, Accumulated...>
  * for the next outgoing connection, advancing through the layer pairs in the
  * same order the network's initializeWeights() chain visits them:
  *   input layer -> first hidden, first hidden -> second hidden, ...,
- *   last hidden -> output. Both regular neurons and per-layer bias neurons
- *   contribute to each stage's weight count.
+ *   last hidden -> output, then the recurrent weights. Both regular neurons
+ *   and per-layer bias neurons contribute to each stage's weight count. After
+ *   the last weight it starts over, for the next network of the same shape.
+ *
+ * A recurrent network needs the last two parameters, or the weights of one
+ * layer get the range of another: NumberOfGates is 4 for an LSTM, 3 for a GRU
+ * and 1 otherwise, and HasRecurrentLayer is true for all three kinds
+ * (Elman, GRU and LSTM).
  */
-template<size_t NumberOfInputs, typename HiddenLayersDesc, size_t NumberOfOutputs>
+template<size_t NumberOfInputs, typename HiddenLayersDesc, size_t NumberOfOutputs, size_t NumberOfGates = 1, bool HasRecurrentLayer = false>
 struct XavierWeightInitializerForLayers;
 
-template<size_t NumberOfInputs, size_t NumberOfOutputs, size_t... Sizes>
-struct XavierWeightInitializerForLayers<NumberOfInputs, HiddenLayers<Sizes...>, NumberOfOutputs>
+template<size_t NumberOfInputs, size_t NumberOfOutputs, size_t... Sizes, size_t NumberOfGates, bool HasRecurrentLayer>
+struct XavierWeightInitializerForLayers<NumberOfInputs, HiddenLayers<Sizes...>, NumberOfOutputs, NumberOfGates, HasRecurrentLayer>
 {
 private:
-    typedef detail::XavierStages<NumberOfInputs, HiddenLayers<Sizes...>, NumberOfOutputs> Stages;
+    typedef detail::XavierStages<NumberOfInputs, HiddenLayers<Sizes...>, NumberOfOutputs, NumberOfGates, HasRecurrentLayer> Stages;
 
     size_t mWeightInStage;
     size_t mStage;

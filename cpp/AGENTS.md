@@ -38,7 +38,7 @@ Preprocessor macros in `cpp/include/tinymind_platform.hpp` control optional host
 - `TINYMIND_ENABLE_STD` — `<cmath>`, `<type_traits>`, `namespace std::`
 - `TINYMIND_ENABLE_HOSTED_IO` — `<fstream>`, `<vector>`, `<cstdlib>`, `<cstdio>` (file weight serialization)
 - `TINYMIND_ENABLE_OSTREAMS` — `<ostream>` and `QValue::operator<<`
-- `TINYMIND_ENABLE_HOSTED_RAND` — `<cstdlib>` `rand()` (Dropout training mode, ScheduledSampling, Xavier)
+- `TINYMIND_ENABLE_HOSTED_RAND` — `<cstdlib>` `rand()` (Xavier only; anything else that needs random numbers uses `random.hpp`, so that it works without this gate)
 - `TINYMIND_ENABLE_QUANTIZATION` — `cpp/q*.hpp` int8 quantization layer family + `Requantizer`. Calibration helpers in `cpp/include/qcalibration.hpp` are additionally gated on `FLOAT && STD` (host-only). Existing fixed-point and float pipelines are unaffected.
 - `TINYMIND_SINGLE_ROUNDING` — rescale int32 values with one rounding (TFLite Micro's default since 2026-12-16) instead of two. It selects `DefaultRounding` in `qaffine.hpp`, for the whole program; source files that disagree about it, or about `TINYMIND_ENABLE_FLOAT`, do not link (`make -C unit_test/embedded settings_mismatch`). Put the single form beside the double one (`detail::RoundsOnce<Rounding>::value ? ... : ...`) and leave the double one as it is: turning `multiplyByQuantizedMultiplier` itself into a template, or adding locals to the code both kinds share, changed what GCC emitted for the default. Compare the object code of the examples function by function after touching it. `make check-single-rounding` tests it.
 - `TINYMIND_ENABLE_FP16` — Phase 9 half-precision storage tier: `fp16_t` (IEEE 754 binary16) and `bf16_t` (bfloat16) in `cpp/include/tinymind_fp16.hpp`, with float conversion helpers. Storage tier; Phase 14's `simd_neon_fp16.hpp` provides the matching vector specialization. Conversion helpers additionally require `TINYMIND_ENABLE_FLOAT`.
@@ -58,7 +58,7 @@ The optional tiers below are summarized only in `docs/ARCHITECTURE.md`: int8 **Q
 
 - **`qformat.hpp`** — Fixed-point arithmetic templates. Supports Q8.8, Q16.16, Q24.8, Q32.32, and other formats (up to 128-bit). Also supports `float` as a value type.
 - **`neuralnet.hpp`** — The main neural network template (~5000 lines). Supports feed-forward and recurrent networks. Network topology, value type, activation function, and other policies are all template parameters.
-- **`qlearn.hpp`** — Q-learning on numbered states, with a Q-table or a network (`QValueNeuralNetworkPolicy`). `experience_t::terminal` ends an episode.
+- **`qlearn.hpp`** — Q-learning on numbered states, with a Q-table or a network (`QValueNeuralNetworkPolicy`); `getQValuePolicy()` gives access to what was learned. `experience_t::terminal` ends an episode.
 - **`deepqlearn.hpp`** — `DeepQLearner`: deep Q-learning on observations (arrays of values), with a replay memory of fixed size, Double DQN targets and a target network without training state.
 - **`activationFunctions.hpp`**, **`fixedPointTransferFunctions.hpp`** — Activation functions (sigmoid, tanh, ReLU, etc.) and the transfer functions of a fixed-point network.
 - **`floatingPointTransferFunctions.hpp`** — The same for `float` and `double` networks: it specializes `Constants`, the tanh and sigmoid policies and `ZeroToleranceCalculator` for both types. No library header may include it, because programs that specialize those templates themselves would stop compiling.

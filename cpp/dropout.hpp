@@ -24,13 +24,10 @@
 
 #include "include/tinymind_platform.hpp"
 #include "include/tinymind_traits.hpp"
+#include "random.hpp"
 #include "widearithmetic.hpp"
 
 #include <cstddef>
-
-#if TINYMIND_ENABLE_HOSTED_RAND
-#include <cstdlib>
-#endif
 
 namespace tinymind {
     /**
@@ -52,11 +49,15 @@ namespace tinymind {
      * @tparam ValueType        Numeric type (QValue or float/double)
      * @tparam Size             Number of elements in the layer
      * @tparam DropoutPercent   Probability of zeroing each element (0-99, default 50)
+     * @tparam RandomNumbers    Where the mask comes from: below(100) is drawn
+     *                          per element. The default needs no C library;
+     *                          seed it with UniformRandomNumbers::seed()
      */
     template<
         typename ValueType,
         size_t Size,
-        unsigned DropoutPercent = 50>
+        unsigned DropoutPercent = 50,
+        typename RandomNumbers = UniformRandomNumbers>
     class Dropout
     {
     public:
@@ -80,7 +81,6 @@ namespace tinymind {
          */
         void forward(ValueType const* const input, ValueType* output)
         {
-#if TINYMIND_ENABLE_HOSTED_RAND
             if (mTraining)
             {
                 generateMask();
@@ -98,12 +98,7 @@ namespace tinymind {
                 }
             }
             else
-#endif
             {
-                // Without TINYMIND_ENABLE_HOSTED_RAND there is no rand()
-                // available to produce the mask, so dropout collapses to
-                // identity — the correct inference-time behavior. mTraining
-                // is intentionally ignored on freestanding targets.
                 for (size_t i = 0; i < Size; ++i)
                 {
                     output[i] = input[i];
@@ -114,17 +109,21 @@ namespace tinymind {
         /**
          * Backward pass: apply the same mask used in the forward pass.
          * Gradients for dropped elements are zeroed; survivors are
-         * scaled by the same 1/(1-p) factor.
+         * scaled by the same 1/(1-p) factor. When not training, the
+         * deltas are copied unchanged, as forward() copies its input.
          *
          * @param outputDeltas Array of Size deltas from the next layer
          * @param inputDeltas  Array of Size deltas for the layer in front
          */
         void backward(ValueType const* const outputDeltas, ValueType* inputDeltas) const
         {
-#if TINYMIND_ENABLE_HOSTED_RAND
             for (size_t i = 0; i < Size; ++i)
             {
-                if (mMask[i])
+                if (!mTraining)
+                {
+                    inputDeltas[i] = outputDeltas[i];
+                }
+                else if (mMask[i])
                 {
                     inputDeltas[i] = detail::LimitedProduct<ValueType>::of(outputDeltas[i], scale());
                 }
@@ -133,12 +132,6 @@ namespace tinymind {
                     inputDeltas[i] = ValueType(0);
                 }
             }
-#else
-            for (size_t i = 0; i < Size; ++i)
-            {
-                inputDeltas[i] = outputDeltas[i];
-            }
-#endif
         }
 
         /**
@@ -168,16 +161,13 @@ namespace tinymind {
         bool mMask[Size];
         bool mTraining;
 
-#if TINYMIND_ENABLE_HOSTED_RAND
         void generateMask()
         {
             for (size_t i = 0; i < Size; ++i)
             {
-                const unsigned r = static_cast<unsigned>(rand() % 100);
-                mMask[i] = (r >= DropoutPercent);
+                mMask[i] = (RandomNumbers::below(100u) >= DropoutPercent);
             }
         }
-#endif
 
         static ValueType scale()
         {

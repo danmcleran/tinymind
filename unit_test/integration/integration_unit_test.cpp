@@ -188,7 +188,7 @@ const char* kGoldenAnfisMackeyGlassInt8 =
 const char* kGoldenAnfisMackeyGlass =
     "# anfis_mackey_glass golden output\n"
     "# rules=16 inputs=4 mfs=2 q=16.16\n"
-    "q16_16: 67641 36736 32263 40220 27850 54634 74325 43209\n"
+    "q16_16: 67641 36735 32259 40220 27849 54647 74325 43209\n"
     "rule: 8 12 12 12 12 14 0 12\n";
 
 const char* kGoldenGbdtTabular =

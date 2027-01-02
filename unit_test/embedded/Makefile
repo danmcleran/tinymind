@@ -431,7 +431,10 @@ ONE_BAD     = \
            "26|Adam: this Q format cannot represent beta1, beta2 or epsilon" \
            "27|RMSprop: this Q format cannot represent the decay or epsilon" \
            "28|B-spline: this Q format cannot represent SplineDegree" \
-           "29|FFT1D requires a signed Q format"
+           "29|FFT1D requires a signed Q format" \
+           "30|A KAN updates its weights on every call to trainNetwork()" \
+           "31|This Q format has no 1/4, the default learning rate" \
+           "32|DefaultNetworkInitializer is for Q formats"
 
 .PHONY: one_static_regressions
 one_static_regressions:

@@ -69,6 +69,8 @@ namespace
     typedef tinymind::QValue<3, 13, true> Q3_13;
     typedef tinymind::QValue<4, 12, true> Q4_12;
     typedef tinymind::QValue<7, 9, true> Q7_9;
+    typedef tinymind::QValue<7, 1, true> Q7_1;
+    typedef tinymind::QValue<6, 2, true> Q6_2;
     typedef tinymind::QValue<8, 8, true> Q8_8;
     typedef tinymind::QValue<1, 15, false> UQ1_15;
     typedef tinymind::QValue<0, 16, false> UQ0_16;
@@ -239,11 +241,11 @@ namespace
         return (grid.knots[1] == ValueType(0)) && (ValueType(0) < grid.knots[2]) && (grid.knots[2] < grid.knots[3]);
     }
 
-    template<typename ValueType>
+    template<typename ValueType, std::size_t BatchSize = 1>
     std::size_t kanSize()
     {
         typedef tinymind::KanTransferFunctions<ValueType, ZeroWeights<ValueType>, 1> TransferFunctions;
-        static tinymind::KolmogorovArnoldNetwork<ValueType, 1, 1, 1, 1, TransferFunctions, false, 1, 1, 1> network;
+        static tinymind::KolmogorovArnoldNetwork<ValueType, 1, 1, 1, 1, TransferFunctions, BatchSize != 1, BatchSize, 1, 1> network;
 
         return sizeof(network);
     }
@@ -367,6 +369,12 @@ namespace
     const bool bad = constantSplineIsFlat<Q3_13, 4>();
 #elif ONE_BAD == 29
     const bool bad = transformRuns<UQ1_15>();
+#elif ONE_BAD == 30
+    const std::size_t bad = kanSize<Q3_13, 2>();
+#elif ONE_BAD == 31
+    const bool bad = (tinymind::DefaultNetworkInitializer<Q7_1>::initialLearningRate() == Q7_1(0));
+#elif ONE_BAD == 32
+    const bool bad = (tinymind::DefaultNetworkInitializer<float>::initialLearningRate() == 0.0f);
 #endif
 }
 
@@ -386,7 +394,10 @@ int main()
                     clipsAtTheBound<Q8_8, 127, 254>() && clipsAtTheBound<Q8_8, 1, 255>() &&
                     decayShrinksTheWeight<Q8_8, 0, 255>() && scheduleLowersTheRate<Q8_8, 0, 255>() &&
                     (tinymind::AdamOptimizer<Q8_8, 0, 255>().getTimestep() == 0u) &&
-                    constantSplineIsFlat<Q3_13, 3>() && transformRuns<Q1_15>() && !bad;
+                    constantSplineIsFlat<Q3_13, 3>() && transformRuns<Q1_15>() &&
+                    (tinymind::DefaultNetworkInitializer<Q6_2>::initialLearningRate().getValue() == 1) &&
+                    (tinymind::DefaultNetworkInitializer<Q7_1>::initialMomentumRate().getValue() == 1) &&
+                    (tinymind::DefaultNetworkInitializer<Q6_2>::initialAccelerationRate().getValue() == 0) && !bad;
 
     return ok ? 0 : 1;
 }

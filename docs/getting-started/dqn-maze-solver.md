@@ -113,6 +113,8 @@ size output/dqn_mazelearner.o
   13309	      8	   2776	  16093	   3edd	output/dqn_mazelearner.o
 ```
 
+To keep a trained network, take it from the learner with `learner.getQValuePolicy().getNeuralNetwork()` and store its weights with a [file manager]({{ site.baseurl }}/training/pytorch-interop). After loading weights into it, call `learner.getQValuePolicy().updateTargetNetwork()`.
+
 The entire DQN fits within **~16.1 KB**. Pretty small as DQN goes. The target network never trains, so it is stored without gradients or weight changes.
 
 # Conclusion

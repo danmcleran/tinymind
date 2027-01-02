@@ -24,8 +24,8 @@
 
 // ValueConverter from a real value to a fixed-point one, as used for loaded
 // and initial weights: a value past the format gives its nearest end, and one
-// inside it is truncated toward zero. Included by nn_unit_test.cpp inside its
-// test suite.
+// inside it is rounded to nearest, with ties away from zero. Included by
+// nn_unit_test.cpp inside its test suite.
 
 namespace value_converter_range_test
 {
@@ -45,11 +45,16 @@ namespace value_converter_range_test
             BOOST_TEST((Converter::convertToDestinationType(-above[i]).getValue() == smallest));
         }
         BOOST_TEST((Converter::convertToDestinationType(std::numeric_limits<Real>::quiet_NaN()).getValue() == 0));
-        BOOST_TEST((Converter::convertToDestinationType(static_cast<Real>(1.5) / one).getValue() == 1));
+        BOOST_TEST((Converter::convertToDestinationType(static_cast<Real>(1.25) / one).getValue() == 1));
+        BOOST_TEST((Converter::convertToDestinationType(static_cast<Real>(1.5) / one).getValue() == 2));
+        BOOST_TEST((Converter::convertToDestinationType(static_cast<Real>(1.75) / one).getValue() == 2));
+        BOOST_TEST((Converter::convertToDestinationType(static_cast<Real>(0.25) / one).getValue() == 0));
         BOOST_TEST((Converter::convertToDestinationType(static_cast<Real>(3.0)).getValue() == static_cast<Raw>(3 * one)));
         if (Q::IsSigned)
         {
-            BOOST_TEST((Converter::convertToDestinationType(static_cast<Real>(-1.5) / one).getValue() == static_cast<Raw>(-1)));
+            BOOST_TEST((Converter::convertToDestinationType(static_cast<Real>(-1.25) / one).getValue() == static_cast<Raw>(-1)));
+            BOOST_TEST((Converter::convertToDestinationType(static_cast<Real>(-1.5) / one).getValue() == static_cast<Raw>(-2)));
+            BOOST_TEST((Converter::convertToDestinationType(static_cast<Real>(-1.75) / one).getValue() == static_cast<Raw>(-2)));
             BOOST_TEST((Converter::convertToDestinationType(static_cast<Real>(-3.25)).getValue() == static_cast<Raw>(static_cast<Real>(-3.25) * one)));
         }
     }

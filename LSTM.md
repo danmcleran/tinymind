@@ -110,7 +110,7 @@ The following additions to the library address previously documented issues:
 | Learning rate scheduling | Implemented (step decay) |
 | Multi-layer LSTM | Supported via `HiddenLayers<N0, N1, ...>`; every layer's weights train (gradients checked against finite differences) |
 | GRU alternative | Implemented (3-gate, ~25% less memory) |
-| Teacher forcing / scheduled sampling | Not implemented |
+| Teacher forcing / scheduled sampling | Implemented (`ScheduledSampling`, `cpp/teacherForcing.hpp`); this example does not use it |
 | Adam optimizer | Implemented (`AdamOptimizerFloat`, `AdamOptimizer` for fixed-point) |
 | Truncated BPTT | One-step truncation only (h_{t-1} and c_{t-1} are inputs to each step's gradient); no multi-step window |
 | LSTM/GRU weight serialization | Implemented (`RecurrentNetworkPropertiesFileManager`) |

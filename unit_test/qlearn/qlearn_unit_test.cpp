@@ -456,6 +456,58 @@ BOOST_AUTO_TEST_CASE(test_qlearn_init)
     }
 }
 
+// What was learned can be taken out of a learner and put into another one.
+BOOST_AUTO_TEST_CASE(test_qlearn_learned_values_can_be_copied)
+{
+    static DQNQLearnerType trained(learningRate, discountFactor, 100);
+    static DQNQLearnerType restored(learningRate, discountFactor, 100);
+    for(unsigned i = 0;i < 25;++i)
+    {
+        trained.setQValue(static_cast<state_t>(i % NUMBER_OF_STATES), 2, QValueType(0, 1u << 15));
+    }
+
+    const DQNQLearnerType& source = trained;
+    unsigned differentBefore = 0;
+    for(state_t state = 0;state < NUMBER_OF_STATES;++state)
+    {
+        differentBefore += (source.getQValue(state, 2) != restored.getQValue(state, 2)) ? 1u : 0u;
+    }
+    BOOST_TEST(differentBefore > 0u);
+
+    restored.getQValuePolicy().getNeuralNetwork().setWeights(source.getQValuePolicy().getNeuralNetwork());
+
+    // The target network keeps its weights until it is told.
+    unsigned wrong = 0;
+    unsigned wrongFuture = 0;
+    for(state_t state = 0;state < NUMBER_OF_STATES;++state)
+    {
+        for(action_t action = 0;action < NUMBER_OF_ACTIONS;++action)
+        {
+            wrong += (source.getQValue(state, action) != restored.getQValue(state, action)) ? 1u : 0u;
+            wrongFuture += (source.getQValue(state, action) != restored.getQValuePolicy().getFutureQValue(state, action)) ? 1u : 0u;
+        }
+    }
+    BOOST_TEST(wrong == 0u);
+    BOOST_TEST(wrongFuture > 0u);
+
+    restored.getQValuePolicy().updateTargetNetwork();
+    wrongFuture = 0;
+    for(state_t state = 0;state < NUMBER_OF_STATES;++state)
+    {
+        for(action_t action = 0;action < NUMBER_OF_ACTIONS;++action)
+        {
+            wrongFuture += (source.getQValue(state, action) != restored.getQValuePolicy().getFutureQValue(state, action)) ? 1u : 0u;
+        }
+    }
+    BOOST_TEST(wrongFuture == 0u);
+
+    // A table, through its own policy.
+    static QLearnerType table(learningRate, discountFactor, 100);
+    table.getQValuePolicy().setQValue(3, 1, QValueType(7, 0));
+    const QLearnerType& constTable = table;
+    BOOST_TEST((constTable.getQValuePolicy().getQValue(3, 1) == QValueType(7, 0)));
+}
+
 BOOST_AUTO_TEST_CASE(test_qlearn_setreward)
 {
     initializeRewardMatrix(qLearner);

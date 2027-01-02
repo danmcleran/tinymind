@@ -1645,6 +1645,17 @@ int main()
     clearTo(bnIn, 4, 0);
     gBn.forward(bnIn, bnOut);
 
+    // Dropout drops in every corner, with no C library behind it: 16 passes
+    // of 4 values at 25% leave every value alone once in 10^8 runs.
+    size_t dropped = 0;
+    for (size_t pass = 0; pass < 16; ++pass)
+    {
+        gDrop.forward(bnOut, dropOut);
+        for (size_t i = 0; i < 4; ++i)
+        {
+            dropped += gDrop.getMask(i) ? 0u : 1u;
+        }
+    }
     gDrop.setTraining(false);
     gDrop.forward(bnOut, dropOut);
 
@@ -1656,7 +1667,8 @@ int main()
 
     // ValueConverter<Q88,Q88> on Q88(1,0) must round-trip to a non-zero raw value.
     // gapOut[0] must equal itself (rules out ValueType being something exotic).
-    bool ok = (v.getValue() != 0) && valueIsLive(gapOut[0]);
+    bool ok = (v.getValue() != 0) && valueIsLive(gapOut[0]) &&
+              (dropped != 0u) && (dropped != 64u);
 
     ok = ok && exerciseDual();
     ok = ok && exerciseAnfis();

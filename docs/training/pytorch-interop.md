@@ -51,7 +51,7 @@ if (!FileManager::template loadNetworkWeights<SourceType, DestType>(network, inF
 }
 ```
 
-`SourceType` says what the file holds: raw integers for a `QValue` type, real numbers for `double` or `float`. `loadNetworkWeights` returns `false` unless the file holds exactly one such number for each weight. It reports too few or too many lines, text, and real numbers such as `0.5` in a file that is read as raw integers. A weight that could not be read is set to 0. A number outside `DestType`'s range is loaded as the nearest value it holds.
+`SourceType` says what the file holds: raw integers for a `QValue` type, real numbers for `double` or `float`. `loadNetworkWeights` returns `false` unless the file holds exactly one such number for each weight. It reports too few or too many lines, text, and real numbers such as `0.5` in a file that is read as raw integers. A weight that could not be read is set to 0. A real number is rounded to the nearest value that `DestType` has; one outside its range is loaded as the end of the range.
 
 ## Weights Without a File System
 

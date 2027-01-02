@@ -26,7 +26,7 @@ Learns to keep a pole upright on a moving cart, in Q16.16 fixed point, from four
 | Target network, and the controller that is deployed | 824 |
 | `DeepQLearner` with 5,000 transitions of replay memory | 203,872 |
 
-Almost all of it is replay memory, at 40 bytes per transition. With 1,000 transitions the learner takes 43,872 bytes. Over the 20 seeds below, 12 controllers then balance every test episode instead of 13, but two balance none.
+Almost all of it is replay memory, at 40 bytes per transition. With 1,000 transitions the learner takes 43,872 bytes. Over the 20 seeds below, 13 controllers then balance every test episode, but one balances none, and the mean length falls to 468 steps.
 
 ## Build and run
 
@@ -44,6 +44,6 @@ make plot                         # needs matplotlib; a venv/pyenv works if it i
 
 ![DQN cart-pole]({{ site.baseurl }}/assets/plots/dqn_cartpole.png)
 
-With the default seed the best controller keeps the pole up for all 500 steps in each of 100 test episodes. Training depends on the seed, as it usually does with deep Q-learning: over seeds 1 to 20, 13 controllers balance every test episode and the mean length is 488 of 500 steps, but the two worst balance only 40 and 50 of the 100 episodes (means of 383 and 411 steps).
+With the default seed the best controller keeps the pole up for all 500 steps in 98 of 100 test episodes; the shortest lasts 459. Training depends on the seed, as it usually does with deep Q-learning: over seeds 1 to 20, 11 controllers balance every test episode and the mean length is 480 of 500 steps, but the two worst balance only 12 and 47 of the 100 episodes (means of 363 and 382 steps).
 
 [Source on GitHub](https://github.com/danmcleran/tinymind/tree/master/examples/dqn_cartpole)
