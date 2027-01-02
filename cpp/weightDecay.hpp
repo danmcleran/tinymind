@@ -23,6 +23,7 @@
 #pragma once
 
 #include "include/tinymind_traits.hpp"
+#include "widearithmetic.hpp"
 
 namespace tinymind {
     /**
@@ -56,6 +57,13 @@ namespace tinymind {
      * by QFractionLsbs and kept at 1 LSB or more: 1/256 in Q8.8 (0.001 is
      * below one LSB there), 66/65536 in Q16.16. For floating-point types,
      * provide your own decay policy.
+     *
+     * lr * lambda * w is formed at full width and rounded to nearest once, so
+     * both signs shrink alike and lr * lambda may be far below one LSB. The
+     * shrink of one step is still a whole number of LSBs: a weight smaller
+     * than LSB / (2 * lr * lambda) is left alone. With the default lambda
+     * that is 2 in Q8.8 at lr = 0.25, and 0.76 in Q16.16 at lr = 0.01, so
+     * the policy limits large weights rather than shrinking all of them.
      */
     template<typename ValueType, int IntegerPart = 0, unsigned long long FractionalPart = QFractionLsbs<ValueType, 1, 1000>::value>
     struct L2WeightDecay
@@ -64,7 +72,7 @@ namespace tinymind {
         {
             static const ValueType lambda(static_cast<typename ValueType::FixedPartFieldType>(IntegerPart), static_cast<typename ValueType::FractionalPartFieldType>(FractionalPart));
 
-            return weight - (learningRate * lambda * weight);
+            return weight - detail::RoundedOnce<ValueType>::product(learningRate, lambda, weight);
         }
     };
 }
