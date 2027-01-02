@@ -1247,6 +1247,43 @@ class GraphModels(unittest.TestCase):
                     self.assertTrue(any(l.weight is not None and l.geometry["BroadcastSize"] == 6 for l in subs),
                                     "a per-channel constant")
 
+    def test_reduce_mean_is_a_global_average_pool(self):
+        """PyTorch's x.mean((2, 3)), with and without keepdim."""
+        class MeanNet(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.a = nn.Conv2d(3, 6, 3)
+                self.g = nn.Conv2d(6, 6, 1)
+                self.f = nn.Linear(6, 5)
+
+            def forward(self, x):
+                h = self.a(x)
+                h = h * torch.sigmoid(self.g(h.mean((2, 3), keepdim=True)))
+                return self.f(h.mean((-1, -2)))
+        for fmt in ("QDQ", "QOperator"):
+            torch.manual_seed(5)
+            layers = self.check_against_ort(MeanNet(), SE_INPUT_SHAPE, f"rmean_{fmt}", fmt)
+            self.assertEqual([l.op_type for l in layers].count("AveragePool"), 2)
+
+        class OtherAxis(nn.Module):
+            def forward(self, x):
+                return x.mean(2)
+        path = export_and_quantize(OtherAxis(), SE_INPUT_SHAPE, self.workdir, "QDQ", True, "rmean_h")
+        with self.assertRaisesRegex(ValueError, "ReduceMean over axes"):
+            ti.parse_onnx_model(path)
+
+    def test_activation_reads_the_input(self):
+        """The input's size comes from the file: a table does not state it."""
+        class First(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.a = nn.Conv2d(3, 4, 1)
+                self.f = nn.Linear(4 * 8 * 7, 5)
+
+            def forward(self, x):
+                return self.f(self.a(nn.functional.leaky_relu(x, 0.3)).flatten(1))
+        self.check_against_ort(First(), SE_INPUT_SHAPE, "first_act")
+
     def test_constants_of_a_flattened_map(self):
         for part, want in enumerate(({"Add": 1, "Mul": 1}, {"Sub": 2}, {"Maximum": 1, "Minimum": 1},
                                      {"PRelu": 1, "Add": 1})):
@@ -1258,6 +1295,19 @@ class GraphModels(unittest.TestCase):
                     self.assertEqual(kinds.count(kind), count, f"part {part} {fmt} {kind}: {kinds}")
                 full = [l for l in layers if l.weight is not None and l.geometry.get("BroadcastSize") == 6 * 8 * 7]
                 self.assertEqual(len(full), 1 if part == 3 else 2, "one constant for each value of the map")
+
+    def test_window_larger_than_its_input(self):
+        """PyTorch's ceil_mode can export a pool whose output ONNX Runtime
+        makes empty."""
+        from onnx import helper
+
+        def pool(nodes, inits, x):
+            nodes.append(helper.make_node("MaxPool", [x], ["p"], kernel_shape=[3, 1], strides=[3, 1]))
+            return "p"
+        for qop in (False, True):
+            ti.parse_onnx_model(self.layout_graph("window_fits", [1, 2, 3, 4], pool, qop))
+            with self.assertRaisesRegex(ValueError, "the output is empty"):
+                ti.parse_onnx_model(self.layout_graph("window_large", [1, 2, 2, 4], pool, qop))
 
     def test_flattened_map_refusals(self):
         """What ONNX orders C, H, W and tinymind H, W, C must not leave the

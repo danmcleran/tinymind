@@ -1,9 +1,9 @@
 # The tests' and the examples' Python packages, for a venv (never the system
 # Python). The importer itself needs only numpy.
-numpy
-tensorflow
+numpy==2.5.5
+tensorflow==2.21.0
 # Keras 2, matching the tensorflow version: builds the LSTM test models.
-tf_keras
+tf_keras==2.21.0
 # The first build that rounds its int8 rescaling once (tflite-micro #3933); the
 # tests then compile the models with TINYMIND_SINGLE_ROUNDING=1. See "Rounding"
 # in README.md.

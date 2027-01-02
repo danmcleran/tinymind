@@ -32,7 +32,7 @@ apps/import_onnx/
 | `Conv` / `QLinearConv` with dilations, or a group other than 1 and depthwise (grouped, depth multiplier, dilated depthwise) | `QConv2DGeneral` (OHWI weights over C / group input channels per filter) |
 | `MaxPool` (QDQ, or on the int8 tensor in QOperator form; padded, `auto_pad` `SAME_*` or `ceil_mode` 1, whose overhanging last window becomes end padding) | `QMaxPool2D`, padded taps skipped; input and output share one grid |
 | `AveragePool` / `QLinearAveragePool` padded (`ceil_mode` too) with `count_include_pad` 0 (ONNX's default) | an `AvgPool2D` record for `QAvgPool2D`'s padded form, each window divided by the number of its input taps; input and output share one grid |
-| `AveragePool` / `QLinearAveragePool` unpadded or with `count_include_pad` 1, `GlobalAveragePool` / `QLinearGlobalAveragePool` (`ceil_mode` 0) | an `AveragePool` record for `QDepthwiseConv2D` (see below), padding with the zero point |
+| `AveragePool` / `QLinearAveragePool` unpadded or with `count_include_pad` 1, `GlobalAveragePool` / `QLinearGlobalAveragePool` (`ceil_mode` 0), and `ReduceMean` over H and W (PyTorch's `x.mean((2, 3))`) | an `AveragePool` record for `QDepthwiseConv2D` (see below), padding with the zero point |
 | `Add` / `QLinearAdd` of two activations (same shape) | an `Add` record for `QAdd` with `buildQAddParams` |
 | `Add` / `QLinearAdd` with a constant operand (a scalar, a `[1, C, 1, 1]` vector or a full tensor; a `Constant` node that ONNX Runtime quantizes at run time is evaluated as it would be) or a broadcast `[1, C, 1, 1]` activation | an `Add` record for `QAddBroadcast` |
 | `Mul` / `QLinearMul`: element-wise, by a constant, or by a `[1, C, 1, 1]` channel vector (a squeeze-excite gate) | a `Mul` record for `QMulBroadcast` |
@@ -723,7 +723,15 @@ Five cover `activation_bits=16`:
   int8 input scale instead of the int16 one fails it.
 * `int4_dense`, `int4_conv` and a width other than 8 or 16 are refused.
 
-Not run in CI, because torch and onnxruntime are not CI dependencies.
+`make test-random PY=.venv/bin/python COUNT=300` (`random_models.py`) exports,
+quantizes, imports and runs random PyTorch models and compares them with ONNX
+Runtime. ONNX Runtime computes some layers in float, so a model fails when its
+outputs are more than 2.5 steps apart on average or more than 20 at most, which
+a wrong order, size or constant exceeds. A refused model passes, and the
+reasons are counted.
+
+Pull requests do not run these tests, because torch and onnxruntime are large;
+a nightly CI job (`.github/workflows/importers-nightly.yml`) runs both.
 `examples/onnx_digits_int8` commits a generated `model.hpp`, which `make
 check` and the clang example build compile and run.
 

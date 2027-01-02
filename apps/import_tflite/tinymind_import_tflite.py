@@ -522,6 +522,20 @@ def activation_range(act: int, scale: float, zero_point: int, label: str, bits: 
     raise ValueError(f"{label}: fused activation {fb.ACT_NAMES.get(act, act)} is not supported")
 
 
+def relu_lut(input_scale: float, input_zero_point: int, output_scale: float, output_zero_point: int,
+             single: bool = False, high: int = 127) -> list:
+    """TFLM's int8 RELU onto another grid (ReluQuantized) for every int8
+    input; entry k is the output for input k - 128. high: the largest output,
+    TFLite's RELU6 limit for a RELU6. single: for a TFLM that rounds its
+    rescaling once."""
+    f = np.float32
+    multiplier = quantize_multiplier_tflite(float(f(input_scale)) / float(f(output_scale)))
+
+    def rescaled(q: int) -> int:
+        return output_zero_point + multiply_by_quantized_multiplier(q - input_zero_point, *multiplier, single)
+    return [max(-128, output_zero_point, min(high, rescaled(q))) for q in range(-128, 128)]
+
+
 def checked_log2(x: float) -> tuple[bool, int]:
     """TFLite's CheckedLog2, in float32 as there: whether x is within 1e-3 of
     a power of two in the log domain, and that power's exponent."""
@@ -594,6 +608,9 @@ def mean_requantizer(input_scale: float, output_scale: float, count: int) -> tup
 # Model -> layer records.
 # ----------------------------------------------------------------------------
 
+FIXED_BATCH = ("convert the model with a fixed batch size of 1 (README, \"A fixed batch size\"), which fixes "
+               "every size")
+
 _SHAPE_OPS = ("SHAPE", "STRIDED_SLICE", "PACK", "CONCATENATION")
 _NAME_STEM = {"CONV_2D": "conv", "DEPTHWISE_CONV_2D": "dwconv", "FULLY_CONNECTED": "fc", "ADD": "add",
               "MAX_POOL_2D": "maxpool", "AVERAGE_POOL_2D": "avgpool", "MEAN": "mean", "SOFTMAX": "softmax",
@@ -604,7 +621,7 @@ _NAME_STEM = {"CONV_2D": "conv", "DEPTHWISE_CONV_2D": "dwconv", "FULLY_CONNECTED
               "RESIZE_NEAREST_NEIGHBOR": "resize", "RESIZE_BILINEAR": "resize",
               "SPLIT": "split", "SPLIT_V": "split", "TRANSPOSE": "transpose", "BATCH_MATMUL": "matmul",
               "REDUCE_MAX": "reducemax", "ARG_MAX": "argmax", "STRIDED_SLICE": "slice", "SLICE": "slice",
-              "UNIDIRECTIONAL_SEQUENCE_LSTM": "lstm", "SVDF": "svdf"}
+              "UNIDIRECTIONAL_SEQUENCE_LSTM": "lstm", "SVDF": "svdf", "TILE": "tile", "RELU6": "relu"}
 
 
 def _as_4d(shape: list, label: str, what: str) -> list:
@@ -1025,12 +1042,23 @@ def parse_tflite_model(model) -> list:
         label = f"operator {op.index} ({op.op})"
         o = op.options
 
+        # A size that is known only when the model runs is written as 1, and
+        # as -1 in the signature. Every layer after it would be too small.
+        for t in op.outputs if op is not detection else []:
+            if t >= 0 and any(size < 0 for size in T[t].signature[1:]):
+                raise ValueError(f"{label}: the size of its output {T[t].name!r} is not fixed in the model "
+                                 f"({T[t].signature}): {FIXED_BATCH}")
+
         if op.op in ("RESHAPE", "SQUEEZE", "EXPAND_DIMS"):
             src = op.inputs[0]
             if src not in origin:
                 raise ValueError(f"{label}: reshapes a tensor no supported layer produced")
             if T[op.outputs[0]].type != T[src].type:
                 raise ValueError(f"{label}: changes the tensor type")
+            n_in, n_out = (int(np.prod(T[t].shape)) for t in (src, op.outputs[0]))
+            if n_in != n_out:
+                raise ValueError(f"{label}: reshapes {n_in} values, {T[src].shape}, to {n_out}, {T[op.outputs[0]].shape}: "
+                                 f"the model does not hold the size it gets when it runs. {FIXED_BATCH}")
             if len(op.inputs) > 1 and op.inputs[1] >= 0:
                 st = op.inputs[1]
                 if st not in shape_tensors and T[st].data is None:
@@ -1156,12 +1184,29 @@ def parse_tflite_model(model) -> list:
             if wq.ndim != 2:
                 raise ValueError(f"{label}: weights have shape {list(wq.shape)}, expected [out, in]")
             n_out, n_in = wq.shape
-            if int(np.prod(T[x].shape)) != n_in:
-                raise ValueError(f"{label}: input {T[x].shape} is not one row of {n_in} values (batch 1)")
+            rows, rest = divmod(int(np.prod(T[x].shape)), n_in)
+            if rest or int(np.prod(T[y].shape)) != rows * n_out or (rows > 1 and T[x].shape[-1] != n_in):
+                raise ValueError(f"{label}: input {T[x].shape} is not rows of {n_in} values")
             if len(ws) not in (1, n_out) or (len(ws) > 1 and qdim != 0):
                 raise ValueError(f"{label}: {len(ws)} weight scales on axis {qdim} for {n_out} outputs")
             act_min, act_max = activation_range(o["fused_activation_function"], s_out, z_out, label, bits)
             mults, shifts = requantizers(s_in, ws, s_out)
+            if rows > 1:
+                # The same dense layer on each row (a Keras Dense on a
+                # sequence): a 1x1 convolution with the same sums, bias and
+                # rescaling.
+                refuse_wide(label, "a dense layer on a sequence")
+                add_record(op, ti.OnnxQuantizedLayer(
+                    op_type="Conv", name=name, input_name=T[x].name, input_scale=s_in, input_zp=z_in,
+                    output_scale=s_out, output_zp=z_out, output_name=T[y].name,
+                    weight=np.ascontiguousarray(wq).astype(np.int8).reshape(n_out, 1, 1, n_in), weight_scale=ws[0],
+                    weight_scales=ws, per_channel=len(ws) > 1, bias=bias(op, label, n_out), bias_scale=s_in * ws[0],
+                    multipliers=mults, shifts=shifts,
+                    geometry={"InputHeight": rows, "InputWidth": 1, "InputChannels": n_in, "KernelHeight": 1,
+                              "KernelWidth": 1, "StrideH": 1, "StrideW": 1, "NumFilters": n_out, "PadTop": 0,
+                              "PadLeft": 0, "PadBottom": 0, "PadRight": 0, "OutputHeight": rows, "OutputWidth": 1},
+                    sources=[source(x, label)], act_min=act_min, act_max=act_max))
+                continue
             add_record(op, ti.OnnxQuantizedLayer(
                 op_type="Dense", name=name, input_name=T[x].name, input_scale=s_in, input_zp=z_in,
                 output_scale=s_out, output_zp=z_out, output_name=T[y].name,
@@ -1341,26 +1386,42 @@ def parse_tflite_model(model) -> list:
                 # Only a padded pool records its pads, so an unpadded model's
                 # weights.hpp is what it was before padded pools were imported.
                 geometry.update({"PadTop": pt, "PadBottom": pb, "PadLeft": pl, "PadRight": pr})
-            if op.op == "MAX_POOL_2D" and (act_min, act_max) != full_range:
-                # Max pooling commutes with the clamp; keep it exact by refusing
-                # what QMaxPool2D cannot clamp.
-                raise ValueError(f"{label}: a fused activation that clamps a max pool is not supported")
+            clamped = op.op == "MAX_POOL_2D" and (act_min, act_max) != full_range
+            if clamped:
+                refuse_wide(label, "a fused activation that clamps a max pool")
             add_record(op, ti.OnnxQuantizedLayer(
                 op_type="MaxPool" if op.op == "MAX_POOL_2D" else "AvgPool2D", name=name, input_name=T[x].name,
                 input_scale=s_in, input_zp=z_in, output_scale=s_out, output_zp=z_out, output_name=T[y].name,
-                geometry=geometry, sources=[source(x, label)], act_min=act_min, act_max=act_max))
+                geometry=geometry, sources=[source(x, label)], act_min=-128 if clamped else act_min,
+                act_max=127 if clamped else act_max))
+            if clamped:
+                # QMaxPool2D has no clamp: a table after it.
+                add_record(op, ti.OnnxQuantizedLayer(
+                    op_type="Lookup", name=f"{name}_clamp", input_name=T[y].name, input_scale=s_out, input_zp=z_out,
+                    output_scale=s_out, output_zp=z_out, output_name=T[y].name, sources=[len(layers) - 1],
+                    lut=[max(act_min, min(act_max, q)) for q in range(-128, 128)]))
             continue
 
         if op.op == "MEAN":
             x, ax, y = op.inputs[0], op.inputs[1], op.outputs[0]
             s_in, z_in = qparams(x, label)
             s_out, z_out = qparams(y, label)
-            h, w, c = nhwc(x, label)
             if T[ax].data is None:
                 raise ValueError(f"{label}: the axes are not a constant")
-            axes = sorted(int(v) % 4 for v in T[ax].data.reshape(-1))
-            if axes != [1, 2]:
-                raise ValueError(f"{label}: MEAN over axes {axes} is not supported; only over H and W (1, 2)")
+            shape = list(T[x].shape)
+            axes = sorted({int(v) % len(shape) for v in T[ax].data.reshape(-1)})
+            if len(shape) == 4 and shape[0] == 1 and axes == [1, 2]:
+                h, w, c = shape[1:]
+            elif (axes and axes == list(range(axes[0], axes[-1] + 1))
+                  and int(np.prod(shape[:axes[0]])) == 1):
+                # Over the first axes that are not 1, such as the steps of a
+                # [1, T, C] sequence: a column of rows of all the values of
+                # the axes behind them.
+                h, w = int(np.prod(shape[axes[0]:axes[-1] + 1])), 1
+                c = int(np.prod(shape[axes[-1] + 1:]))
+            else:
+                raise ValueError(f"{label}: MEAN over axes {axes} of {shape} is not supported; only over axes next to "
+                                 "each other with no axis larger than 1 before them")
             mult, shift = mean_requantizer(s_in, s_out, h * w)
             add_record(op, ti.OnnxQuantizedLayer(
                 op_type="Mean", name=name, input_name=T[x].name, input_scale=s_in, input_zp=z_in,
@@ -1426,12 +1487,23 @@ def parse_tflite_model(model) -> list:
                 sources=[source(x, label)], lut=lut))
             continue
 
-        if op.op == "RELU":
+        if op.op in ("RELU", "RELU6"):
             x, y = op.inputs[0], op.outputs[0]
             s_in, z_in = qparams(x, label)
             s_out, z_out = qparams(y, label)
-            if np.float32(s_in) != np.float32(s_out) or z_in != z_out:
-                raise ValueError(f"{label}: a RELU that changes the grid is not supported")
+            if np.float32(s_in) != np.float32(s_out) or z_in != z_out or op.op == "RELU6":
+                # TFLM's RELU6 clamps the stored values and does not rescale
+                # them to the output's grid, so its results are wrong when
+                # the grids differ, as the converter writes them. The table
+                # holds TFLite's results.
+                refuse_wide(label, "a RELU6, or a RELU that changes the grid,")
+                high = 127 if op.op == "RELU" else activation_range(fb.ACT_RELU6, s_out, z_out, label)[1]
+                lut, lut_single = (relu_lut(s_in, z_in, s_out, z_out, k, high) for k in (False, True))
+                add_record(op, ti.OnnxQuantizedLayer(
+                    op_type="Lookup", name=name, input_name=T[x].name, input_scale=s_in, input_zp=z_in,
+                    output_scale=s_out, output_zp=z_out, output_name=T[y].name, sources=[source(x, label)],
+                    lut=lut, lut_single=None if lut_single == lut else lut_single))
+                continue
             add_record(op, ti.OnnxQuantizedLayer(
                 op_type="Relu", name=name, input_name=T[x].name, input_scale=s_in, input_zp=z_in,
                 output_scale=s_out, output_zp=z_out, output_name=T[y].name, sources=[source(x, label)]))
@@ -1600,6 +1672,36 @@ def parse_tflite_model(model) -> list:
                 op_type="ResizeNearest" if op.op == "RESIZE_NEAREST_NEIGHBOR" else "ResizeBilinear",
                 name=name, input_name=T[x].name, input_scale=s_in, input_zp=z_in, output_scale=s_out,
                 output_zp=z_out, output_name=T[y].name, geometry=geometry, sources=[source(x, label)]))
+            continue
+
+        if op.op == "TILE":
+            # Keras' nearest UpSampling2D: each row, or each pixel, written n
+            # times in a row, which is a nearest resize of a one-column map.
+            refuse_wide(label, op.op)
+            x, mu, y = op.inputs[0], op.inputs[1], op.outputs[0]
+            s_in, z_in = qparams(x, label)
+            s_out, z_out = qparams(y, label)
+            if np.float32(s_in) != np.float32(s_out) or z_in != z_out:
+                raise ValueError(f"{label}: a TILE that changes the grid is not supported")
+            if T[mu].data is None:
+                raise ValueError(f"{label}: the multiples are not a constant")
+            shape = list(T[x].shape)
+            times = [int(v) for v in np.asarray(T[mu].data).reshape(-1)]
+            repeated = [k for k, n in enumerate(times) if n != 1]
+            if len(times) != len(shape) or any(n < 1 for n in times) or len(repeated) > 1:
+                raise ValueError(f"{label}: tiling {shape} by {times} is not supported; only along one axis")
+            axis = repeated[0] if repeated else 0
+            outer = int(np.prod(shape[:axis]))
+            inner = int(np.prod(shape[axis:]))
+            if outer != 1 and shape[axis] != 1:
+                raise ValueError(f"{label}: tiling {shape} by {times} is not supported; only an axis of size 1, or the "
+                                 "first axis larger than 1")
+            add_record(op, ti.OnnxQuantizedLayer(
+                op_type="ResizeNearest", name=name, input_name=T[x].name, input_scale=s_in, input_zp=z_in,
+                output_scale=s_out, output_zp=z_out, output_name=T[y].name,
+                geometry={"InputHeight": outer, "InputWidth": 1, "InputChannels": inner,
+                          "OutputHeight": outer * times[axis], "OutputWidth": 1, "AlignCorners": False,
+                          "HalfPixelCenters": False}, sources=[source(x, label)]))
             continue
 
         if op.op in ("SPLIT", "SPLIT_V"):
@@ -1973,6 +2075,7 @@ def parse_tflite_model(model) -> list:
             raise ValueError(f"{DETECTION_POSTPROCESS} is not the last layer")
     elif model_out not in origin or origin[model_out] != len(layers) - 1:
         raise ValueError("the model's output is not written by its last layer")
+    ti.set_model_input_size(layers, int(np.prod(T[model_in].shape)))
     return layers
 
 
