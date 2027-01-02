@@ -6450,16 +6450,15 @@ BOOST_AUTO_TEST_CASE(test_case_binary_dense_backward_ste)
     double output[1];
     layer.forward(input, output);
 
-    double outputDeltas[1] = {1.0};
+    double outputDeltas[1] = {-1.0};
     double inputDeltas[2];
     layer.backward(outputDeltas, input, inputDeltas);
 
-    // Learning rate = -0.1 (negative because gradient descent)
-    layer.updateWeights(-0.1);
+    layer.updateWeights(0.1);
 
     // Latent weights should have been updated
-    // w0: 0.5 + (-0.1) * (1.0 * sign(1.0)) = 0.5 - 0.1 = 0.4
-    // w1: -0.3 + (-0.1) * (1.0 * sign(-1.0)) = -0.3 + 0.1 = -0.2
+    // w0: 0.5 + 0.1 * (-1.0 * sign(1.0)) = 0.5 - 0.1 = 0.4
+    // w1: -0.3 + 0.1 * (-1.0 * sign(-1.0)) = -0.3 + 0.1 = -0.2
     BOOST_TEST(fabs(layer.getLatentWeight(0, 0) - 0.4) < 0.01);
     BOOST_TEST(fabs(layer.getLatentWeight(0, 1) - (-0.2)) < 0.01);
 }
@@ -6475,16 +6474,16 @@ BOOST_AUTO_TEST_CASE(test_case_binary_dense_updateweights_sign_flip)
     layer.binarizeWeights();
     BOOST_TEST(layer.getBinaryWeight(0, 0) == 1.0);
 
-    // Run backward to populate gradient. With input=+1 and outputDelta=+1,
-    // mLatentGradients[0] = +1.0 (within STE clip range).
+    // Run backward to populate gradient. With input=+1 and outputDelta=-1,
+    // mLatentGradients[0] = -1.0 (within STE clip range).
     double input[1] = {1.0};
     double output[1];
     layer.forward(input, output);
-    double outputDeltas[1] = {1.0};
+    double outputDeltas[1] = {-1.0};
     layer.backward(outputDeltas, input, nullptr);
 
-    // lr = -0.1 pushes latent to 0.05 - 0.1 = -0.05; re-binarize to -1.
-    layer.updateWeights(-0.1);
+    // lr = 0.1 pushes latent to 0.05 - 0.1 = -0.05; re-binarize to -1.
+    layer.updateWeights(0.1);
     BOOST_TEST(fabs(layer.getLatentWeight(0, 0) - (-0.05)) < 1e-9);
     BOOST_TEST(layer.getBinaryWeight(0, 0) == -1.0);
 }
@@ -6503,14 +6502,14 @@ BOOST_AUTO_TEST_CASE(test_case_binary_dense_ste_clipping)
     double output[1];
     layer.forward(input, output);
 
-    double outputDeltas[1] = {1.0};
+    double outputDeltas[1] = {-1.0};
     layer.backward(outputDeltas, input, nullptr);
-    layer.updateWeights(-0.1);
+    layer.updateWeights(0.1);
 
     // w0 at 1.5 is outside [-1,1]: its gradient is zeroed, and the update
     // clips it back to the edge of the range, where it can learn again.
     BOOST_TEST(fabs(layer.getLatentWeight(0, 0) - 1.0) < 0.01);
-    // w1 at 0.5 is inside [-1,1], gradient applies => 0.5 + (-0.1)(1.0*1.0) = 0.4
+    // w1 at 0.5 is inside [-1,1], gradient applies => 0.5 + 0.1 * (-1.0 * 1.0) = 0.4
     BOOST_TEST(fabs(layer.getLatentWeight(0, 1) - 0.4) < 0.01);
 }
 
@@ -6711,17 +6710,17 @@ BOOST_AUTO_TEST_CASE(test_case_ternary_dense_backward_ste)
     double output[1];
     layer.forward(input, output);
 
-    double outputDeltas[1] = {1.0};
+    double outputDeltas[1] = {-1.0};
     double inputDeltas[2];
     layer.backward(outputDeltas, input, inputDeltas);
-    layer.updateWeights(-0.1);
+    layer.updateWeights(0.1);
 
-    // Gradient for w0: delta * input[0] = 1.0 * 2.0 = 2.0
-    // w0: 0.8 + (-0.1)(2.0) = 0.6
+    // Gradient for w0: delta * input[0] = -1.0 * 2.0 = -2.0
+    // w0: 0.8 + 0.1 * (-2.0) = 0.6
     BOOST_TEST(fabs(layer.getLatentWeight(0, 0) - 0.6) < 0.01);
 
-    // Gradient for w1: delta * input[1] = 1.0 * 3.0 = 3.0
-    // w1: -0.6 + (-0.1)(3.0) = -0.9
+    // Gradient for w1: delta * input[1] = -1.0 * 3.0 = -3.0
+    // w1: -0.6 + 0.1 * (-3.0) = -0.9
     BOOST_TEST(fabs(layer.getLatentWeight(0, 1) - (-0.9)) < 0.01);
 }
 
@@ -6740,10 +6739,10 @@ BOOST_AUTO_TEST_CASE(test_case_ternary_dense_updateweights_sign_flip)
     double input[1] = {2.0};
     double output[1];
     layer.forward(input, output);
-    double outputDeltas[1] = {1.0};
+    double outputDeltas[1] = {-1.0};
     layer.backward(outputDeltas, input, nullptr);
-    // Gradient = delta * input = 2.0; lr = -0.4 -> latent becomes 0.5 - 0.8 = -0.3.
-    layer.updateWeights(-0.4);
+    // Gradient = delta * input = -2.0; lr = 0.4 -> latent becomes 0.5 - 0.8 = -0.3.
+    layer.updateWeights(0.4);
     BOOST_TEST(fabs(layer.getLatentWeight(0, 0) - (-0.3)) < 1e-6);
     BOOST_TEST(layer.getTernaryWeightValue(0, 0) == -1.0);
 }
@@ -7048,7 +7047,7 @@ BOOST_AUTO_TEST_CASE(test_case_selfattention1d_gradients_nonzero)
 
 BOOST_AUTO_TEST_CASE(test_case_selfattention1d_weight_update)
 {
-    // Verify that updateWeights modifies weights in the correct direction
+    // updateWeights adds the learning rate times the gradient.
     tinymind::SelfAttention1D<double, 2, 2, 2> attn;
 
     for (size_t proj = 0; proj < 3; ++proj)
@@ -7070,15 +7069,15 @@ BOOST_AUTO_TEST_CASE(test_case_selfattention1d_weight_update)
     double wBefore = attn.getProjectionWeight(0, 0, 0);
     double bBefore = attn.getProjectionBias(0, 0);
 
-    // Negative learning rate for gradient descent
-    attn.updateWeights(-0.01);
+    attn.updateWeights(0.01);
 
     double wAfter = attn.getProjectionWeight(0, 0, 0);
     double bAfter = attn.getProjectionBias(0, 0);
 
-    // Weights should have changed
-    BOOST_TEST(fabs(wAfter - wBefore) > 1e-10);
-    BOOST_TEST(fabs(bAfter - bBefore) > 1e-10);
+    BOOST_TEST(fabs(wAfter - wBefore - 0.01 * attn.getGradient(0)) < 1e-12);
+    BOOST_TEST(fabs(bAfter - bBefore - 0.01 * attn.getBiasGradient(0)) < 1e-12);
+    BOOST_TEST(wAfter > wBefore);
+    BOOST_TEST(bAfter > bBefore);
 }
 
 BOOST_AUTO_TEST_CASE(test_case_selfattention1d_conv1d_pipeline)
@@ -8806,3 +8805,4 @@ BOOST_AUTO_TEST_SUITE_END()
 #include "value_converter_range_tests.hpp"
 #include "weight_file_tests.hpp"
 #include "memory_tests.hpp"
+#include "training_contract_tests.hpp"

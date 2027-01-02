@@ -15,5 +15,6 @@ Rules that bite here:
 - `nn/sgd_step_rounding_tests.hpp` and `nn/momentum_rounding_tests.hpp` pin the rounding of every SGD update site. A new trainable layer adds a case to both; planting a floored or toward-zero gradient step must fail a test.
 - `nn/output_error_range_tests.hpp` covers output errors too large for the fixed-point format and percentages in formats that cannot hold 100. A new trainable output layer or loss adds a case.
 - `nn/wide_mean_tests.hpp` covers means whose sum or count leaves the fixed-point format (average pools, the ternary threshold, batch statistics, mean squared error), with inputs at both ends of the format. A new layer that averages adds a case.
+- `nn/training_contract_tests.hpp` holds every trainable layer and network to one convention: a delta is minus the derivative of the loss, `backward()` and `getInputDeltas()` match finite differences, and a positive learning rate lowers the loss. A new trainable layer adds a case.
 - Under C++14 a test that uses a `static constexpr` member by reference (`BOOST_TEST(T::N == 3u)` binds by reference) must copy it to a local first.
 - `embedded/` and `formal/` have their own `AGENTS.md`.

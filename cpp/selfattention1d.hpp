@@ -142,12 +142,27 @@ namespace tinymind {
         }
 
         /**
-         * Compute gradients given output deltas and the input that produced them.
-         * Call after forward pass and error computation.
+         * Compute the gradients of the weights from the output's deltas, for
+         * the input of the last forward().
+         * Deltas are minus the derivative of the loss: target - output at the
+         * end of a network, elsewhere what the next layer passes back.
          *
-         * @param outputDeltas Array of OutputSize gradient values from the next layer
+         * @param outputDeltas Array of OutputSize deltas
          */
         void computeGradients(ValueType const* const outputDeltas)
+        {
+            this->backward(outputDeltas, nullptr);
+        }
+
+        /**
+         * The whole backward pass: the gradients as computeGradients() forms
+         * them, and the deltas of the input for the layer in front of this one.
+         * Call it before updateWeights().
+         *
+         * @param outputDeltas Array of OutputSize deltas
+         * @param inputDeltas  Array of InputSize deltas, overwritten, or nullptr
+         */
+        void backward(ValueType const* const outputDeltas, ValueType* inputDeltas)
         {
             static_assert(IsTrainable, "SelfAttention1D: this layer was declared with IsTrainable = false, so it has no gradients.");
 
@@ -197,11 +212,31 @@ namespace tinymind {
             computeBiasGradients(dQ, &mBiases.gradients[0]);
             computeBiasGradients(dK, &mBiases.gradients[BiasesPerProjection]);
             computeBiasGradients(dV, &mBiases.gradients[2 * BiasesPerProjection]);
+
+            // dX = dQ * W_q^T + dK * W_k^T + dV * W_v^T  (SequenceLength x EmbeddingDim)
+            if (inputDeltas != nullptr)
+            {
+                for (size_t t = 0; t < SequenceLength; ++t)
+                {
+                    for (size_t d = 0; d < EmbeddingDim; ++d)
+                    {
+                        detail::ExactSum<ValueType> sum;
+                        for (size_t p = 0; p < ProjectionDim; ++p)
+                        {
+                            sum.add(dQ[t * ProjectionDim + p], mWeights.weights[d * ProjectionDim + p]);
+                            sum.add(dK[t * ProjectionDim + p], mWeights.weights[WeightsPerProjection + d * ProjectionDim + p]);
+                            sum.add(dV[t * ProjectionDim + p], mWeights.weights[2 * WeightsPerProjection + d * ProjectionDim + p]);
+                        }
+                        inputDeltas[t * EmbeddingDim + d] = sum.value();
+                    }
+                }
+            }
         }
 
         /**
-         * Update weights using SGD with learning rate.
-         * @param learningRate Step size for weight update
+         * One step of gradient descent: adds learningRate * gradient to each
+         * weight. The gradients are made from deltas, which already point
+         * downhill, so the learning rate is positive.
          */
         void updateWeights(const ValueType& learningRate)
         {

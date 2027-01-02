@@ -22,10 +22,10 @@ To hear about new releases, open the **Watch** menu at the top of this page on G
 ### Neural Networks
 
 - **Feed-forward networks** with arbitrary depth and width
-- **1D convolution layer** for time-series feature extraction (sensor data, IMU, ECG)
+- **1D convolution layer** for time-series feature extraction (sensor data, IMU, ECG), with backpropagation
 - **1D pooling layers** (`MaxPool1D`, `AvgPool1D`) for downsampling with multi-channel support and backpropagation
 - **1D upsampling layers** (`UpsampleNearest1D`, `UpsampleLinear1D`) for integer-factor upsampling with backpropagation -- the decoder-side counterpart to pooling, a cheap alternative to a transposed convolution
-- **2D convolution layer** (`Conv2D`) with NHWC layout (channel-last) for spectrograms, images, and time-frequency tiles -- MFCC/keyword-spotting and small vision workloads
+- **2D convolution layer** (`Conv2D`) with NHWC layout (channel-last) for spectrograms, images, and time-frequency tiles -- MFCC/keyword-spotting and small vision workloads, with backpropagation
 - **Depthwise-separable blocks** (`DepthwiseConv2D` + `PointwiseConv2D`) -- MobileNet-style ~8-9x MAC reduction vs. full 2D convolution at K=3
 - **2D pooling layers** (`MaxPool2D`, `AvgPool2D`, `GlobalAvgPool2D`) with backpropagation -- GAP replaces the flatten-to-dense matrix that dominates flash in small CNNs
 - **Linear self-attention** (`SelfAttention1D`) using ReLU kernel feature map -- O(N*P^2) instead of O(N^2*D), no softmax/exp required, works with Q-format fixed-point
@@ -59,6 +59,7 @@ To hear about new releases, open the **Watch** menu at the top of this page on G
 - **Test-time adaptation** via `QTTAAdapter` (`cpp/qtta.hpp`): when a sensor's gain or offset drifts, an int8 convolution's per-channel accumulator statistics are steered back to the ones measured on clean data, in the manner of FORGE (TMLR 2026), with no gradients and no weight changes. Everything is integer: the statistics are taken on the int32 accumulator (so a fused ReLU does not bias them) and the correction is folded into each channel's requantizer and bias, so the layer keeps its normal kernel. On the optical digits under a simulated drift of the sensor's gain and offset, the generated digits model keeps 96.0% accuracy where the shipped one falls to 69.6% (`examples/onnx_digits_int8`, `make drift`)
 - **Teacher forcing / scheduled sampling** via `ScheduledSampling` for recurrent training -- linearly decays from ground truth to model predictions
 - **Recurrent training** truncates backpropagation through time to one step: each step's gradient treats h_{t-1} (and an LSTM's c_{t-1}) as inputs, so longer dependencies are carried by the recurrent state rather than by gradients flowing back through earlier steps
+- **Layers in front of a network** train with it: `NeuralNetwork::getInputDeltas()` gives the deltas that the convolution, attention, pooling, batch normalization, dropout, binary and ternary layers take in `backward()` and pass on, so a pipeline such as convolution, attention, network learns end to end (see [Training a Pipeline of Layers](https://danmcleran.github.io/tinymind/neural-networks#training-a-pipeline-of-layers))
 - All policies are optional template parameters with null/no-op defaults for full backward compatibility
 - Policies are extracted from `TransferFunctionsPolicy` via SFINAE traits -- existing user code compiles unchanged
 
@@ -826,7 +827,7 @@ layer.forward(input, output);  // XNOR + popcount, no multiplication
 // Training with straight-through estimator (STE)
 double outputDeltas[16] = {}, inputDeltas[64];  // deltas from the loss
 layer.backward(outputDeltas, input, inputDeltas);
-layer.updateWeights(-0.01);  // updates latent weights, then re-binarizes
+layer.updateWeights(0.01);  // updates latent weights, then re-binarizes
 ```
 
 ### Ternary Dense Layer (Multiply-Free with Sparsity)
@@ -850,7 +851,7 @@ layer.forward(input, output);  // conditional add/subtract/skip, no multiply
 // Training with STE
 double outputDeltas[16] = {}, inputDeltas[64];  // deltas from the loss
 layer.backward(outputDeltas, input, inputDeltas);
-layer.updateWeights(-0.01);
+layer.updateWeights(0.01);
 ```
 
 ### RMSprop Optimizer

@@ -104,8 +104,8 @@ namespace tinymind {
          * Backward pass: route gradients to the positions that produced
          * the maximum values during the forward pass.
          *
-         * @param outputDeltas Array of OutputSize gradient values
-         * @param inputDeltas  Array of InputSize gradient values (zeroed then populated)
+         * @param outputDeltas Array of OutputSize deltas
+         * @param inputDeltas  Array of InputSize deltas, overwritten
          */
         void backward(ValueType const* const outputDeltas, ValueType* inputDeltas) const
         {
@@ -195,8 +195,8 @@ namespace tinymind {
         /**
          * Backward pass: distribute gradients uniformly across the pooling window.
          *
-         * @param outputDeltas Array of OutputSize gradient values
-         * @param inputDeltas  Array of InputSize gradient values (zeroed then populated)
+         * @param outputDeltas Array of OutputSize deltas
+         * @param inputDeltas  Array of InputSize deltas, overwritten
          */
         void backward(ValueType const* const outputDeltas, ValueType* inputDeltas) const
         {

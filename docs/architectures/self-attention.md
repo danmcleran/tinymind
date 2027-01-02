@@ -166,15 +166,18 @@ classifier.feedForward(attnOut);
 
 ## Backward Pass and Training
 
-`SelfAttention1D` supports full backpropagation via `computeGradients()` and SGD weight updates:
+`SelfAttention1D` supports full backpropagation via `backward()` and SGD weight updates. Deltas are minus the derivative of the loss (`target - output`, or what the next layer passes back), so the learning rate is positive:
 
 ```cpp
 // After forward pass
-double outputDeltas[AttnType::OutputSize]; // from downstream layer
+double outputDeltas[AttnType::OutputSize]; // from the next layer, such as NeuralNetwork::getInputDeltas()
+double inputDeltas[AttnType::InputSize];   // for the layer in front
 
-attn.computeGradients(outputDeltas);
-attn.updateWeights(-0.01); // negative learning rate for gradient descent
+attn.backward(outputDeltas, inputDeltas);
+attn.updateWeights(0.01);
 ```
+
+`computeGradients(outputDeltas)` does the same without the input deltas. [Training a Pipeline of Layers]({{ site.baseurl }}/neural-networks#training-a-pipeline-of-layers) shows a convolution, attention and a network trained together.
 
 The backward pass computes gradients for all three projection matrices (W_q, W_k, W_v) and their biases by backpropagating through the linear attention computation.
 

@@ -210,9 +210,10 @@ namespace tinymind {
          * but are zeroed for latent weights outside [-1, +1] (which
          * updateWeights() never produces; see the class comment).
          *
-         * @param outputDeltas Array of OutputSize gradient values from downstream
+         * @param outputDeltas Array of OutputSize deltas (minus the derivative of the loss:
+         *                     target - output, or what the next layer passes back)
          * @param input        The same input array used in the forward pass
-         * @param inputDeltas  Array of InputSize gradient values to propagate upstream (may be nullptr)
+         * @param inputDeltas  Array of InputSize deltas for the layer in front (may be nullptr)
          */
         void backward(ValueType const* const outputDeltas, ValueType const* const input, ValueType* inputDeltas)
         {
@@ -269,7 +270,7 @@ namespace tinymind {
         /**
          * Update latent weights and biases, clip the latent weights to
          * [-1, +1], then re-binarize.
-         * @param learningRate Step size for weight update
+         * @param learningRate Step size, positive: learningRate * gradient is added
          */
         void updateWeights(const ValueType& learningRate)
         {

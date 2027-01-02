@@ -476,19 +476,19 @@ weights_static_regressions:
 
 # -----------------------------------------------------------------------------
 # Standalone layers without gradients (conv1d.hpp, conv2d.hpp, ...). Without
-# LAYER_BAD the file builds; training a layer that was declared with
+# LAYER_BAD the file builds; training a layer or a network that was declared with
 # IsTrainable = false must be refused.
 # -----------------------------------------------------------------------------
 LAYER_REG = layer_static_regressions.cpp
 
 .PHONY: layer_static_regressions
 layer_static_regressions:
-	$(CC) -std=c++14 $(WARN) -c $(LAYER_REG) -o /dev/null $(INCLUDES)
-	@for bad in 1 2 3 4 5 6 7 8 9 10; do \
+	$(CC) -std=c++14 $(WARN) -c $(LAYER_REG) -o /dev/null $(INCLUDES) -DTINYMIND_USE_SIGMOID_8_8=1
+	@for bad in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19; do \
 		echo "[layer] must fail: $$bad"; \
-		$(CC) -std=c++14 $(WARN) $(EXPECT_FAIL) -DLAYER_BAD=$$bad -c $(LAYER_REG) -o /dev/null $(INCLUDES) 2>&1 | grep -E 'error:' | grep -qF "IsTrainable = false, so it has no gradients" || { echo "[layer] FAIL: bad build $$bad was not refused as expected"; exit 1; }; \
+		$(CC) -std=c++14 $(WARN) $(EXPECT_FAIL) -DLAYER_BAD=$$bad -c $(LAYER_REG) -o /dev/null $(INCLUDES) -DTINYMIND_USE_SIGMOID_8_8=1 2>&1 | grep -E 'error:' | grep -qE "declared with IsTrainable = false(, so it has no gradients|: it has no (learning|momentum|acceleration) rate|: it has no deltas|: it cannot be trained)" || { echo "[layer] FAIL: bad build $$bad was not refused as expected"; exit 1; }; \
 	done
-	@echo "[layer] training was refused in every layer without gradients"
+	@echo "[layer] training was refused in every layer and network without gradients"
 
 # -----------------------------------------------------------------------------
 # Settings that every source file of a program has to share (cpp/qaffine.hpp).
