@@ -211,17 +211,18 @@ All storage is statically allocated. The total footprint includes weights, gradi
 | Input cache | N * D | Cached for backward pass |
 | Q', K', V | 3 * N * P | Projection outputs |
 | KV | P * P | Associative product |
-| Output cache | N * P | Cached for backward pass |
 
-**Total values = 6*D*P + 6*P + N*D + 4*N*P + P^2**
+**Total values = 6*D*P + 6*P + N*D + 3*N*P + P^2**
+
+The gradients and the input cache are for training only. Pass `false` as the last template parameter, `IsTrainable`, and the layer does not have them: **3*D*P + 3*P + 3*N*P + P^2** values. Training such a layer does not compile.
 
 ### Recommended Configurations
 
-| Target | ValueType | N | D | P | Weights | Total RAM |
-|---|---|---|---|---|---|---|
-| Small MCU (Cortex-M0, 8-32KB) | Q8.8 | 16 | 8 | 4 | 96 | ~768 bytes |
-| Mid-range MCU (Cortex-M4, 64-256KB) | Q16.16 | 32 | 16 | 8 | 384 | ~6 KB |
-| Large MCU (Cortex-M7, 256KB+) | Q16.16 | 64 | 32 | 16 | 1,536 | ~32 KB |
+| Target | ValueType | N | D | P | Weights | RAM, trainable | RAM, inference only |
+|---|---|---|---|---|---|---|---|
+| Small MCU (Cortex-M0, 8-32KB) | Q8.8 | 16 | 8 | 4 | 96 | 1,104 bytes | 632 bytes |
+| Mid-range MCU (Cortex-M4, 64-256KB) | Q16.16 | 32 | 16 | 8 | 384 | 8.4 KB | 4.8 KB |
+| Large MCU (Cortex-M7, 256KB+) | Q16.16 | 64 | 32 | 16 | 1,536 | 33.4 KB | 19.2 KB |
 
 ## Q-Format Considerations
 

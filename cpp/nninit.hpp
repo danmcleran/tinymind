@@ -30,7 +30,7 @@ namespace tinymind {
     {
         static ValueType initialAccelerationRate()
         {
-            static const ValueType rate(0, (1 << (ValueType::NumberOfFractionalBits - 4)));
+            const ValueType rate(0, (1 << (ValueType::NumberOfFractionalBits - 4)));
 
             return rate;
         }
@@ -52,14 +52,14 @@ namespace tinymind {
 
         static ValueType initialLearningRate()
         {
-            static const ValueType rate(0, (1 << (ValueType::NumberOfFractionalBits - 2)));
+            const ValueType rate(0, (1 << (ValueType::NumberOfFractionalBits - 2)));
 
             return rate;
         }
 
         static ValueType initialMomentumRate()
         {
-            static const ValueType rate(0, (1 << (ValueType::NumberOfFractionalBits - 1)));
+            const ValueType rate(0, (1 << (ValueType::NumberOfFractionalBits - 1)));
 
             return rate;
         }

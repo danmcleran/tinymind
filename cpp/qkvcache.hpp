@@ -132,8 +132,8 @@ namespace tinymind
      * causal mask (positions beyond length simply do not exist yet).
      *
      * append() is a no-op once the cache is full, so a runaway decode loop
-     * saturates at MaxSeq rather than overrunning the buffer; callers that
-     * need to know should compare length against MaxSeq before stepping.
+     * stops at MaxSeq rather than overrunning the buffer. It returns MaxSeq
+     * then, and QCausalAttentionSoftmax1D::step() returns false.
      */
     template<typename ProjStorage_, std::size_t MaxSeq_, std::size_t ProjectionDim_>
     struct QSoftmaxKVCache

@@ -22,7 +22,7 @@ On resource-constrained embedded systems, recurrent networks enable on-device te
 - **Sensor time-series** -- temperature/pressure trend prediction on IoT nodes, enabling local decision-making without network round-trips
 - **Embedded control** -- adaptive motor control, robotic joint coordination, and real-time signal processing
 
-A trainable GRU (2->3->1) in Q8.8 fixed-point takes just 808 bytes -- small enough to run on virtually any microcontroller, with no FPU, GPU, or OS required. For inference-only deployment after training in PyTorch, the memory footprint drops further to ~336 bytes.
+A trainable GRU (2->3->1) in Q8.8 fixed-point takes just 570 bytes -- small enough to run on virtually any microcontroller, with no FPU, GPU, or OS required. For inference-only deployment after training in PyTorch, the memory footprint drops further to 174 bytes.
 
 # Recurrent Network Templates
 
@@ -240,12 +240,12 @@ for (unsigned i = 0; i < TRAINING_ITERATIONS; ++i)
 
 | Architecture | Hidden | Trainable (double) | Trainable (Q8.8) | Non-trainable (Q8.8) |
 |---|---|---|---|---|
-| MLP (2->5->1) | 5 | 1,008 bytes | 328 bytes | 144 bytes |
-| Elman (2->3->1) | 3 | 1,056 bytes | 472 bytes | 192 bytes |
-| LSTM (2->3->1) | 3 | 3,024 bytes | 952 bytes | 384 bytes |
-| GRU (2->3->1) | 3 | 2,400 bytes | 808 bytes | 336 bytes |
+| MLP (2->5->1) | 5 | 896 bytes | 224 bytes | 70 bytes |
+| Elman (2->3->1) | 3 | 936 bytes | 234 bytes | 72 bytes |
+| LSTM (2->3->1) | 3 | 2,904 bytes | 726 bytes | 216 bytes |
+| GRU (2->3->1) | 3 | 2,280 bytes | 570 bytes | 174 bytes |
 
-GRU uses ~25% less memory than LSTM (3 gates vs 4 gates). Even a trainable LSTM in Q8.8 fixed-point fits in under 1 KB.
+GRU uses about 20% less memory than LSTM (3 gates vs 4 gates). Even a trainable LSTM in Q8.8 fixed-point fits in under 1 KB.
 
 # Resetting State
 

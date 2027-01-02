@@ -339,7 +339,7 @@ namespace tinymind {
         struct FeedForwardWeightAccess
         {
             template<typename NeuralNetworkType, typename ValueType>
-            static ValueType get(NeuralNetworkType& nn, const NetworkWeightLocation& loc)
+            static ValueType get(const NeuralNetworkType& nn, const NetworkWeightLocation& loc)
             {
                 switch (loc.kind)
                 {
@@ -383,7 +383,7 @@ namespace tinymind {
         struct NetworkWeightAccess
         {
             template<typename NeuralNetworkType, typename ValueType>
-            static ValueType get(NeuralNetworkType& nn, const NetworkWeightLocation& loc)
+            static ValueType get(const NeuralNetworkType& nn, const NetworkWeightLocation& loc)
             {
                 return FeedForwardWeightAccess::template get<NeuralNetworkType, ValueType>(nn, loc);
             }
@@ -399,7 +399,7 @@ namespace tinymind {
         struct NetworkWeightAccess<1>
         {
             template<typename NeuralNetworkType, typename ValueType>
-            static ValueType get(NeuralNetworkType& nn, const NetworkWeightLocation& loc)
+            static ValueType get(const NeuralNetworkType& nn, const NetworkWeightLocation& loc)
             {
                 if (RecurrentLayerWeight == loc.kind)
                 {
@@ -424,7 +424,7 @@ namespace tinymind {
         struct NetworkWeightAccess<2>
         {
             template<typename NeuralNetworkType, typename ValueType>
-            static ValueType get(NeuralNetworkType& nn, const NetworkWeightLocation& loc)
+            static ValueType get(const NeuralNetworkType& nn, const NetworkWeightLocation& loc)
             {
                 if (InnerRecurrentLayerWeight == loc.kind)
                 {
@@ -544,7 +544,7 @@ namespace tinymind {
                 return false;
             }
 
-            static ValueType get(NeuralNetworkType& nn, const NetworkWeightLocation& loc)
+            static ValueType get(const NeuralNetworkType& nn, const NetworkWeightLocation& loc)
             {
                 return AccessType::template get<NeuralNetworkType, ValueType>(nn, loc);
             }
@@ -799,7 +799,7 @@ namespace tinymind {
             return source.atEnd() && complete;
         }
 
-        static void storeNetworkProperties(NeuralNetworkType& neuralNetwork, std::ofstream& outFile, ValueType const* const output, ValueType const* const learnedValues)
+        static void storeNetworkProperties(const NeuralNetworkType& neuralNetwork, std::ofstream& outFile, ValueType const* const output, ValueType const* const learnedValues)
         {
             storeNetworkWeights(neuralNetwork, outFile, ",");
 
@@ -814,7 +814,7 @@ namespace tinymind {
             }
         }
 
-        static void storeNetworkWeights(NeuralNetworkType& neuralNetwork, std::ofstream& outFile, char const* const delimiter = "\n")
+        static void storeNetworkWeights(const NeuralNetworkType& neuralNetwork, std::ofstream& outFile, char const* const delimiter = "\n")
         {
             const detail::FullPrecisionStreamGuard precisionGuard(outFile);
             detail::NetworkWeightLocation loc;
@@ -825,7 +825,7 @@ namespace tinymind {
             }
         }
 
-        static void storeNetworkWeights(NeuralNetworkType& neuralNetwork, char const* const binaryFilePath)
+        static void storeNetworkWeights(const NeuralNetworkType& neuralNetwork, char const* const binaryFilePath)
         {
             typedef typename NeuralNetworkType::NeuralNetworkValueType::FullWidthValueType FullWidthValueType;
             std::ofstream outFile(binaryFilePath, std::ios::binary);
@@ -932,7 +932,7 @@ namespace tinymind {
             return source.atEnd() && complete;
         }
 
-        static void storeNetworkWeights(NeuralNetworkType& neuralNetwork, std::ofstream& outFile, char const* const delimiter = "\n")
+        static void storeNetworkWeights(const NeuralNetworkType& neuralNetwork, std::ofstream& outFile, char const* const delimiter = "\n")
         {
             const detail::FullPrecisionStreamGuard precisionGuard(outFile);
             detail::NetworkWeightLocation loc;

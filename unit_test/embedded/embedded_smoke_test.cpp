@@ -354,7 +354,7 @@ bool exerciseWeightsFromArray()
     static_assert(Weights::NumberOfWeights == 9u, "2 x 2 weights and 2 biases, then 2 weights and a bias");
     // Hidden: a and b. Output: 2 * a - b + 0.5.
     static const int16_t weights[Weights::NumberOfWeights] = {256, 0, 0, 256, 0, 0, 512, -256, 128};
-    static Net net;
+    Net net;
     Weights::setNetworkWeights(net, weights);
     const Q88 inputs[2] = {Q88(3, 0), Q88(1, 0)};
     Q88 output[1];
@@ -518,6 +518,8 @@ struct SmokeTreePool
 // C++14: QTreeWalkEval reads the pool at run time, so it needs a definition.
 constexpr tinymind::QTreeNode<int8_t> SmokeTreePool::nodes[];
 #endif
+
+tinymind::QMicroFrontend<8, 16, 2> gMicroFrontend;
 
 bool exerciseQuantPipeline()
 {
@@ -989,13 +991,12 @@ bool exerciseQuantPipeline()
     static const tinymind::QMicroFrontendConfig mf_config = {mf_window, 12, mf_tw, mf_sup, 1u, 7u,
         {2u, mf_w, mf_uw, mf_fs, mf_ws, mf_wd},
         {409u, 15975u, 983u, 15401u, 819u, 10, 14, false}, mf_lut, 6, 3, 64u, {256, 333, 666, -128, -128, 127}};
-    static tinymind::QMicroFrontend<8, 16, 2> mf_frontend;
-    mf_frontend.init(mf_config);
+    gMicroFrontend.init(mf_config);
     static const int16_t mf_frame[8] = {120, -90, 30, 150, -140, 20, 80, -110};
     int16_t mf_logs[2] = {0, 0};
     int8_t mf_features[2] = {0, 0};
-    mf_frontend.processLog(mf_frame, mf_logs);
-    mf_frontend.process(mf_frame, mf_features);
+    gMicroFrontend.processLog(mf_frame, mf_logs);
+    gMicroFrontend.process(mf_frame, mf_features);
 
     // FOMO decoding: a 3 x 3 grid of background and one class, two cells of
     // the class touching diagonally, joined with 8-connectivity.
@@ -1474,7 +1475,7 @@ bool exerciseQuantPipeline()
         && ut_first == 6u && ut_class == 1u && ut_s.disagreement == 15077u && ut_s.drift == 24702u
         && ut_s.flips == 65536u && ut_s.confidence == 23912u && ut_default == 124u && ut_fitted == 168u
         && mf_logs[0] == 499 && mf_logs[1] == 551 && mf_features[0] == 63 && mf_features[1] == 82
-        && mf_frontend.noise()[0] == 38066u && mf_frontend.noise()[1] == 189748u
+        && gMicroFrontend.noise()[0] == 38066u && gMicroFrontend.noise()[1] == 189748u
         && fomo_n == 1u && fomo_found[0].cells == 2u && fomo_found[0].score == 100
         && fomo_found[0].y == 220u && fomo_found[0].x == 476u
         && valueIsLive(i4_out[0])

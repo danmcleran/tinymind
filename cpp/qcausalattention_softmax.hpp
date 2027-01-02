@@ -175,8 +175,11 @@ namespace tinymind
          * attn_scratch are each at least (cache.length + 1) wide (size MaxSeq
          * is always sufficient). The new token is appended before scoring, so
          * it attends to itself plus all earlier cached positions.
+         *
+         * Returns false, and computes nothing, if the cache already holds
+         * MaxSeq tokens.
          */
-        void step(const InputType* x_row,
+        bool step(const InputType* x_row,
                   KVCache&         cache,
                   ProjType*        q_row,
                   ProjType*        k_row,
@@ -185,8 +188,12 @@ namespace tinymind
                   AttnType*        attn_scratch,
                   OutputType*      o_row) const
         {
+            if (cache.full())
+            {
+                return false;
+            }
             project(x_row, q_row, k_row, v_row);
-            cache.append(k_row, v_row);
+            (void)cache.append(k_row, v_row);
             // append() keeps length <= MaxSeq_; restating the bound lets GCC 15
             // see the loops below never run past the caller's scratch, which
             // it otherwise reports at -O3 as -Wstringop-overflow.
@@ -271,6 +278,7 @@ namespace tinymind
                 }
                 o_row[p] = output_requantizer.apply(acc);
             }
+            return true;
         }
 
         /**
@@ -293,14 +301,14 @@ namespace tinymind
             cache.reset();
             for (std::size_t t = 0; t < SequenceLength_; ++t)
             {
-                step(input + t * EmbeddingDim_,
-                     cache,
-                     q_scratch + t * ProjectionDim_,
-                     k_scratch + t * ProjectionDim_,
-                     v_scratch + t * ProjectionDim_,
-                     score_scratch,
-                     attn_scratch,
-                     output + t * ProjectionDim_);
+                (void)step(input + t * EmbeddingDim_,
+                            cache,
+                            q_scratch + t * ProjectionDim_,
+                            k_scratch + t * ProjectionDim_,
+                            v_scratch + t * ProjectionDim_,
+                            score_scratch,
+                            attn_scratch,
+                            output + t * ProjectionDim_);
             }
         }
 

@@ -183,7 +183,7 @@ namespace tinymind {
         {
             // 1 / (1 - p) where p = DropoutPercent / 100
             // = 100 / (100 - DropoutPercent)
-            static const ValueType s = detail::ConstantRatio<ValueType>::of(100u, 100u - DropoutPercent);
+            const ValueType s = detail::ConstantRatio<ValueType>::of(100u, 100u - DropoutPercent);
             return s;
         }
 

@@ -99,8 +99,8 @@ namespace tinymind {
      * and the 64-bit rescale of the 16x8 layers has one rounding in both.
      *
      * DefaultRounding is what every layer uses: DoubleRounding, unless the
-     * build sets TINYMIND_SINGLE_ROUNDING to 1. Every source file of a program
-     * has to be built with the same setting.
+     * build sets TINYMIND_SINGLE_ROUNDING to 1. Source files that disagree do
+     * not link (see below).
      */
     struct DoubleRounding
     {
@@ -114,6 +114,60 @@ namespace tinymind {
     typedef SingleRounding DefaultRounding;
 #else
     typedef DoubleRounding DefaultRounding;
+#endif
+
+    // Two settings change what the layers compute or how large a type is, so a
+    // program whose source files disagree about one of them would mix the two
+    // kinds of a function or read the wrong member. Each file therefore defines
+    // one symbol per setting, with the setting as its value. Linkers accept any
+    // number of absolute definitions with the same value and report a multiple
+    // definition when the values differ. The symbols take no memory.
+    //
+    // Clang's link-time optimizer refuses a symbol that the assembly code of
+    // two files defines, whatever its value, unless the code is in a function.
+    // That function is never called, and --gc-sections drops it. Link-time
+    // optimization hides a difference from the linker with either compiler.
+    // CBMC, which proves this header, reads one file at a time.
+#if defined(__ELF__) && defined(__GNUC__) && !defined(__CPROVER__)
+#define TINYMIND_DEFINE_SETTING(Setting, Value) \
+    ".globl " Setting "_differs_between_source_files\n" \
+    ".hidden " Setting "_differs_between_source_files\n" \
+    ".set " Setting "_differs_between_source_files, " Value "\n"
+#if TINYMIND_SINGLE_ROUNDING
+#define TINYMIND_DEFINE_ROUNDING TINYMIND_DEFINE_SETTING("TINYMIND_SINGLE_ROUNDING", "1")
+#else
+#define TINYMIND_DEFINE_ROUNDING TINYMIND_DEFINE_SETTING("TINYMIND_SINGLE_ROUNDING", "0")
+#endif
+#if TINYMIND_ENABLE_FLOAT
+#define TINYMIND_DEFINE_FLOAT TINYMIND_DEFINE_SETTING("TINYMIND_ENABLE_FLOAT", "1")
+#else
+#define TINYMIND_DEFINE_FLOAT TINYMIND_DEFINE_SETTING("TINYMIND_ENABLE_FLOAT", "0")
+#endif
+#if defined(__clang__)
+    namespace detail
+    {
+        __attribute__((used)) inline void defineSettings()
+        {
+            __asm__(TINYMIND_DEFINE_ROUNDING TINYMIND_DEFINE_FLOAT);
+        }
+    }
+#else
+    __asm__(TINYMIND_DEFINE_ROUNDING TINYMIND_DEFINE_FLOAT);
+#endif
+#undef TINYMIND_DEFINE_FLOAT
+#undef TINYMIND_DEFINE_ROUNDING
+#undef TINYMIND_DEFINE_SETTING
+#elif defined(_MSC_VER)
+#if TINYMIND_SINGLE_ROUNDING
+#pragma detect_mismatch("TINYMIND_SINGLE_ROUNDING", "1")
+#else
+#pragma detect_mismatch("TINYMIND_SINGLE_ROUNDING", "0")
+#endif
+#if TINYMIND_ENABLE_FLOAT
+#pragma detect_mismatch("TINYMIND_ENABLE_FLOAT", "1")
+#else
+#pragma detect_mismatch("TINYMIND_ENABLE_FLOAT", "0")
+#endif
 #endif
 
     namespace detail

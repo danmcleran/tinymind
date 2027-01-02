@@ -22,12 +22,12 @@ Instance sizes in bytes for XOR-class network configurations using `double` as t
 
 | Architecture | Hidden Neurons | Trainable | Non-trainable | Training Overhead |
 |---|---|---|---|---|
-| MLP (2->3->1) | 3 | 704 bytes | 264 bytes | +440 bytes (+167%) |
-| MLP (2->5->1) | 5 | 1,008 bytes | 360 bytes | +648 bytes (+180%) |
-| Elman RNN (2->3->1) | 3 | 1,056 bytes | 384 bytes | +672 bytes (+175%) |
-| LSTM (2->3->1) | 3 | 3,024 bytes | 960 bytes | +2,064 bytes (+215%) |
-| GRU (2->3->1) | 3 | 2,400 bytes | 792 bytes | +1,608 bytes (+203%) |
-| KAN (2->5->1, G=5, k=1) | 5 | 4,208 bytes | 1,256 bytes | +2,952 bytes (+235%) |
+| MLP (2->3->1) | 3 | 608 bytes | 192 bytes | +416 bytes (+217%) |
+| MLP (2->5->1) | 5 | 896 bytes | 272 bytes | +624 bytes (+229%) |
+| Elman RNN (2->3->1) | 3 | 936 bytes | 288 bytes | +648 bytes (+225%) |
+| LSTM (2->3->1) | 3 | 2,904 bytes | 864 bytes | +2,040 bytes (+236%) |
+| GRU (2->3->1) | 3 | 2,280 bytes | 696 bytes | +1,584 bytes (+228%) |
+| KAN (2->5->1, G=5, k=1) | 5 | 4,152 bytes | 1,200 bytes | +2,952 bytes (+246%) |
 
 ### Using Q8.8 Fixed-Point (XOR Configuration)
 
@@ -35,12 +35,12 @@ Instance sizes in bytes for XOR network configurations using `QValue<8,8,true>` 
 
 | Architecture | Hidden Neurons | Trainable | Non-trainable | Training Overhead |
 |---|---|---|---|---|
-| MLP (2->3->1) | 3 | 328 bytes | 144 bytes | +184 bytes (+128%) |
-| MLP (2->5->1) | 5 | 440 bytes | 200 bytes | +240 bytes (+120%) |
-| Elman RNN (2->3->1) | 3 | 472 bytes | 192 bytes | +280 bytes (+146%) |
-| LSTM (2->3->1) | 3 | 952 bytes | 384 bytes | +568 bytes (+148%) |
-| GRU (2->3->1) | 3 | 808 bytes | 336 bytes | +472 bytes (+140%) |
-| KAN (2->5->1, G=5, k=1) | 5 | 1,200 bytes | 416 bytes | +784 bytes (+188%) |
+| MLP (2->3->1) | 3 | 152 bytes | 50 bytes | +102 bytes (+204%) |
+| MLP (2->5->1) | 5 | 224 bytes | 70 bytes | +154 bytes (+220%) |
+| Elman RNN (2->3->1) | 3 | 234 bytes | 72 bytes | +162 bytes (+225%) |
+| LSTM (2->3->1) | 3 | 726 bytes | 216 bytes | +510 bytes (+236%) |
+| GRU (2->3->1) | 3 | 570 bytes | 174 bytes | +396 bytes (+228%) |
+| KAN (2->5->1, G=5, k=1) | 5 | 1,056 bytes | 312 bytes | +744 bytes (+238%) |
 
 The KAN row is a 5-neuron hidden layer, so the matched comparison is the MLP (2->5->1) row, not the 3-neuron row used for the recurrent architectures.
 
@@ -50,14 +50,14 @@ The KAN row is a 5-neuron hidden layer, so the matched comparison is the MLP (2-
 |---|---|---|
 | **double** | | |
 | Elman / MLP | 1.5x | 1.5x |
-| LSTM / MLP | 4.3x | 3.6x |
-| GRU / MLP | 3.4x | 3.0x |
-| KAN / MLP | 4.2x | 3.5x |
+| LSTM / MLP | 4.8x | 4.5x |
+| GRU / MLP | 3.8x | 3.6x |
+| KAN / MLP | 4.6x | 4.4x |
 | **Q8.8** | | |
-| Elman / MLP | 1.4x | 1.3x |
-| LSTM / MLP | 2.9x | 2.7x |
-| GRU / MLP | 2.5x | 2.3x |
-| KAN / MLP | 2.7x | 2.1x |
+| Elman / MLP | 1.5x | 1.4x |
+| LSTM / MLP | 4.8x | 4.3x |
+| GRU / MLP | 3.8x | 3.5x |
+| KAN / MLP | 4.7x | 4.5x |
 
 Each ratio is against the MLP of the same hidden width: the Elman / LSTM / GRU rows divide by MLP (2->3->1), the KAN rows by MLP (2->5->1).
 
@@ -65,10 +65,10 @@ Each ratio is against the MLP of the same hidden width: the Elman / LSTM / GRU r
 
 | | Trainable | Non-trainable |
 |---|---|---|
-| **double**: GRU / LSTM | 79% | 83% |
-| **Q8.8**: GRU / LSTM | 85% | 88% |
+| **double**: GRU / LSTM | 79% | 81% |
+| **Q8.8**: GRU / LSTM | 79% | 81% |
 
-GRU uses 3 gates (update, reset, candidate) versus LSTM's 4 gates (input, forget, output, cell candidate), saving ~15-21% memory per hidden neuron.
+GRU uses 3 gates (update, reset, candidate) versus LSTM's 4 gates (input, forget, output, cell candidate), saving 19-21% of the memory.
 
 ### Why Each Architecture is Larger
 
@@ -78,7 +78,7 @@ GRU uses 3 gates (update, reset, candidate) versus LSTM's 4 gates (input, forget
 - **GRU**: 3 gates (update, reset, candidate) multiply connection weights by 3x, plus recurrent state. ~20% smaller than LSTM.
 - **KAN**: Each edge stores B-spline coefficients (`GridSize + SplineDegree` = 6 per edge with G=5, k=1), plus a base weight and spline weight. Training adds gradient, delta weight, and previous delta weight for every learnable parameter.
 
-All architectures remain under 1.25 KB in Q8.8 fixed-point even in trainable form, making them suitable for embedded deployment.
+All architectures remain under 1.1 KB in Q8.8 fixed-point even in trainable form, making them suitable for embedded deployment.
 
 ## Liquid Cells (Continuous-Time): LTC & CfC
 
@@ -157,7 +157,7 @@ All 2D layers use NHWC layout. Sizes below are in `float` (the type used by the 
 | MaxPool2D (18x18x8, pool=2, stride=2) | 5,184 bytes |
 | GlobalAvgPool2D (7x7x16) | 1 byte |
 
-Conv2D / DepthwiseConv2D / PointwiseConv2D store both weights and gradients (2x overhead) to support on-device training. MaxPool2D stores `size_t` argmax indices per output. GlobalAvgPool2D is stateless.
+Conv2D / DepthwiseConv2D / PointwiseConv2D store a gradient for each weight (2x overhead) to support on-device training. With `false` as the last template parameter, `IsTrainable`, they store the weights only and take half of the sizes above; Conv1D does the same. MaxPool2D stores `size_t` argmax indices per output. GlobalAvgPool2D is stateless.
 
 ### Full Pipeline: Conv2D -> MaxPool2D -> DepthwiseConv2D -> PointwiseConv2D -> GlobalAvgPool2D -> Dense
 

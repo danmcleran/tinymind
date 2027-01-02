@@ -325,11 +325,6 @@ namespace tinymind {
             }
         }
 
-        void setIndex(const size_t index)
-        {
-            this->mIndex = index;
-        }
-
         void * operator new(size_t, void *p)
         {
             return p;
@@ -345,12 +340,10 @@ namespace tinymind {
                 new (&this->mOutgoingConnectionsBuffer[bufferIndex]) KanConnectionType();
             }
             this->mOutputValue = static_cast<ValueType>(0);
-            this->mIndex = 0;
         }
 
         alignas(KanConnectionType) unsigned char mOutgoingConnectionsBuffer[NumberOfOutgoingConnections * sizeof(KanConnectionType)];
         ValueType mOutputValue;
-        size_t mIndex;
 
         static_assert(NumberOfOutgoingConnections > 0, "Invalid number of outgoing connections.");
     };
@@ -541,14 +534,6 @@ namespace tinymind {
             return this->mKnotVector;
         }
 
-        void initializeNeurons()
-        {
-            for (size_t neuron = 0; neuron < NumberOfNeurons; ++neuron)
-            {
-                this->getNeuron(neuron)->setIndex(neuron);
-            }
-        }
-
         void initializeKnots(const ValueType& gridMin, const ValueType& gridMax)
         {
             this->mKnotVector.initialize(gridMin, gridMax);
@@ -681,14 +666,6 @@ namespace tinymind {
             this->getNeuron(neuron)->setNodeDelta(value);
         }
 
-        void initializeNeurons()
-        {
-            for (size_t neuron = 0; neuron < NumberOfNeurons; ++neuron)
-            {
-                this->getNeuron(neuron)->setIndex(neuron);
-            }
-        }
-
         template<typename PreviousLayerType>
         void feedForward(const PreviousLayerType& previousLayer)
         {
@@ -738,14 +715,6 @@ namespace tinymind {
             this->pLayers = reinterpret_cast<InnerHiddenLayerType*>(&this->mBuffer[0]);
         }
 
-        void initializeNeurons()
-        {
-            for (size_t i = 0; i < NumberOfInnerHiddenLayers; ++i)
-            {
-                this->pLayers[i].initializeNeurons();
-            }
-        }
-
         void initializeWeights()
         {
             for (size_t i = 0; i < NumberOfInnerHiddenLayers; ++i)
@@ -785,7 +754,6 @@ namespace tinymind {
 #endif
         }
 
-        static void initializeNeurons() {}
         static void initializeWeights() {}
 
         template<typename ValueType>
@@ -1339,10 +1307,6 @@ namespace tinymind {
         KolmogorovArnoldNetwork()
         {
             // Initialize layers
-            this->mInputLayer.initializeNeurons();
-            this->mInnerHiddenLayerManager.initializeNeurons();
-            this->mLastHiddenLayer.initializeNeurons();
-            this->mOutputLayer.initializeNeurons();
 
             // Initialize knot vectors for all layers
             static_assert(HoldsWholeNumber<ValueType, 2u>::result, "KAN: this Q format cannot represent 2, the width of the grid [-1, 1].");

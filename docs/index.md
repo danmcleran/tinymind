@@ -26,8 +26,8 @@ Most ML frameworks assume abundant resources: gigabytes of RAM, a GPU, an operat
 
 | | tinymind (Q8.8 MLP) | TF Lite Micro | PyTorch |
 |---|---|---|---|
-| Minimum footprint | 144 bytes (inference) | ~50-100 KB | ~100 MB |
-| Trainable XOR network | 328 bytes | N/A (inference only) | ~100 MB |
+| Minimum footprint | 50 bytes (inference) | ~50-100 KB | ~100 MB |
+| Trainable XOR network | 152 bytes | N/A (inference only) | ~100 MB |
 | Requires FPU | No | Recommended | Yes |
 | Requires OS | No | No | Yes |
 | Runtime library | None (header-only) | ~50 KB interpreter | ~100 MB |

@@ -395,7 +395,7 @@ See the runnable [`examples/kws_cortex_m/`](https://github.com/danmcleran/tinymi
 | `GlobalAvgPool2D` | 1 | 64 |
 | `PointwiseConv2D 16->10` (dense) | 1,360 | 40 |
 
-Total weight bytes: **8,976**. Peak activation: **10,368** bytes (first conv dominates). The layer objects include both weights and gradients -- for pure-inference MCU builds, a planned templated variant drops the gradient array and roughly halves the weight footprint.
+Total weight bytes: **8,976**. Peak activation: **10,368** bytes (first conv dominates). The layer objects above hold a gradient for each weight. A layer that only runs does not need them: pass `false` as the last template parameter, `IsTrainable`, and the object is the weights and nothing else, half the size. Training such a layer does not compile.
 
 ---
 

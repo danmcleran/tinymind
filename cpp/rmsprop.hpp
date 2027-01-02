@@ -106,13 +106,13 @@ namespace tinymind {
 
         static ValueType decay()
         {
-            static const ValueType value(static_cast<typename ValueType::FixedPartFieldType>(DecayInt), static_cast<typename ValueType::FractionalPartFieldType>(DecayFrac));
+            const ValueType value(static_cast<typename ValueType::FixedPartFieldType>(DecayInt), static_cast<typename ValueType::FractionalPartFieldType>(DecayFrac));
             return value;
         }
 
         static ValueType epsilon()
         {
-            static const ValueType value(static_cast<typename ValueType::FixedPartFieldType>(EpsilonInt), static_cast<typename ValueType::FractionalPartFieldType>(EpsilonFrac));
+            const ValueType value(static_cast<typename ValueType::FixedPartFieldType>(EpsilonInt), static_cast<typename ValueType::FractionalPartFieldType>(EpsilonFrac));
             return value;
         }
 

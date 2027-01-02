@@ -41,14 +41,14 @@ namespace tinymind {
     {
         static ValueType getMaxValue()
         {
-            static const ValueType zeroTolerance(1 << ZeroToleranceShiftValue<ValueType::NumberOfFractionalBits>::result);
+            const ValueType zeroTolerance(1 << ZeroToleranceShiftValue<ValueType::NumberOfFractionalBits>::result);
             return zeroTolerance;
         }
 
         static ValueType getMinValue()
         {
-            static const ValueType zeroTolerance(1 << ZeroToleranceShiftValue<ValueType::NumberOfFractionalBits>::result);
-            static const ValueType negativeTolerance = (Constants<ValueType>::negativeOne() * zeroTolerance);
+            const ValueType zeroTolerance(1 << ZeroToleranceShiftValue<ValueType::NumberOfFractionalBits>::result);
+            const ValueType negativeTolerance = (Constants<ValueType>::negativeOne() * zeroTolerance);
             return negativeTolerance;
         }
     };
@@ -58,7 +58,7 @@ namespace tinymind {
     {
         static ValueType getMaxValue()
         {
-            static const ValueType zeroTolerance(1 << ZeroToleranceShiftValue<ValueType::NumberOfFractionalBits>::result);
+            const ValueType zeroTolerance(1 << ZeroToleranceShiftValue<ValueType::NumberOfFractionalBits>::result);
             return zeroTolerance;
         }
 
@@ -73,8 +73,8 @@ namespace tinymind {
     {
         static bool isWithinZeroTolerance(const ValueType& value)
         {
-            static const ValueType maxValue = ZeroToleranceResolution<ValueType, ValueType::IsSigned>::getMaxValue();
-            static const ValueType minValue = ZeroToleranceResolution<ValueType, ValueType::IsSigned>::getMinValue();
+            const ValueType maxValue = ZeroToleranceResolution<ValueType, ValueType::IsSigned>::getMaxValue();
+            const ValueType minValue = ZeroToleranceResolution<ValueType, ValueType::IsSigned>::getMinValue();
 
             return ((Constants<ValueType>::zero() == value) || ((value < maxValue) && (value > minValue)));
         }

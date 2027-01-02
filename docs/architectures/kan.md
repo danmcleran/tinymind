@@ -21,7 +21,7 @@ KAN can be more parameter-efficient than MLP for certain smooth, low-dimensional
 
 KAN uses more memory per connection than MLP (8 parameters per edge vs 1 weight at `GridSize=5, SplineDegree=1`), so at the *same* topology it is roughly 2.7x larger trainable and 2.1x larger inference-only. It is not 8x, because both networks carry the same neuron and layer scaffolding. KAN can sometimes approximate smooth functions with fewer neurons than an equivalent MLP, offsetting part of the per-edge cost.
 
-A trainable KAN (2->5->1) in Q8.8 fixed-point is 1,200 bytes -- well within reach for any ARM Cortex-M class device. For inference-only deployment (`IsTrainable=false`), this drops to 416 bytes.
+A trainable KAN (2->5->1) in Q8.8 fixed-point is 1,056 bytes -- well within reach for any ARM Cortex-M class device. For inference-only deployment (`IsTrainable=false`), this drops to 312 bytes.
 
 For fixed-point targets, always use `SplineDegree=1` (piecewise linear). Higher-degree polynomials involve multi-step intermediate computations that risk overflow in Q-format arithmetic.
 
@@ -184,12 +184,12 @@ Matched topology, `sizeof` of the whole network object. The KAN is `GridSize=5, 
 
 | | MLP [2]->[5]->[1] | KAN [2]->[5]->[1] G=5 k=1 |
 |---|---|---|
-| Trainable (Q8.8) | 440 bytes | 1,200 bytes |
-| Non-trainable (Q8.8) | 200 bytes | 416 bytes |
-| Trainable (Q16.16) | 632 bytes | 2,200 bytes |
-| Non-trainable (Q16.16) | 224 bytes | 696 bytes |
-| Trainable (double) | 1,008 bytes | 4,208 bytes |
-| Non-trainable (double) | 360 bytes | 1,256 bytes |
+| Trainable (Q8.8) | 224 bytes | 1,056 bytes |
+| Non-trainable (Q8.8) | 70 bytes | 312 bytes |
+| Trainable (Q16.16) | 448 bytes | 2,088 bytes |
+| Non-trainable (Q16.16) | 136 bytes | 608 bytes |
+| Trainable (double) | 896 bytes | 4,152 bytes |
+| Non-trainable (double) | 272 bytes | 1,200 bytes |
 | Parameters per edge | 1 scalar weight | 8 (6 coefficients + w_b + w_s) |
 
 Trainable storage is roughly 3x inference storage: `TrainableKanConnection` adds a gradient, a delta weight, and a previous delta weight for *every* learnable parameter. Setting `IsTrainable=false` drops all of it.

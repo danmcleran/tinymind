@@ -475,6 +475,47 @@ weights_static_regressions:
 	@echo "[weights] every bad array was refused"
 
 # -----------------------------------------------------------------------------
+# Standalone layers without gradients (conv1d.hpp, conv2d.hpp, ...). Without
+# LAYER_BAD the file builds; training a layer that was declared with
+# IsTrainable = false must be refused.
+# -----------------------------------------------------------------------------
+LAYER_REG = layer_static_regressions.cpp
+
+.PHONY: layer_static_regressions
+layer_static_regressions:
+	$(CC) -std=c++14 $(WARN) -c $(LAYER_REG) -o /dev/null $(INCLUDES)
+	@for bad in 1 2 3 4 5 6 7 8 9 10; do \
+		echo "[layer] must fail: $$bad"; \
+		$(CC) -std=c++14 $(WARN) $(EXPECT_FAIL) -DLAYER_BAD=$$bad -c $(LAYER_REG) -o /dev/null $(INCLUDES) 2>&1 | grep -E 'error:' | grep -qF "IsTrainable = false, so it has no gradients" || { echo "[layer] FAIL: bad build $$bad was not refused as expected"; exit 1; }; \
+	done
+	@echo "[layer] training was refused in every layer without gradients"
+
+# -----------------------------------------------------------------------------
+# Settings that every source file of a program has to share (cpp/qaffine.hpp).
+# Two files with the same settings link and run; with different ones the linker
+# must report the setting by name.
+# -----------------------------------------------------------------------------
+SETTINGS_SRC = settings_mismatch.cpp
+SETTINGS_OUT = ./output/settings_mismatch
+SETTINGS     = -DTINYMIND_ENABLE_QUANTIZATION=1
+
+.PHONY: settings_mismatch
+settings_mismatch:
+	$(MKDIR)
+	@set -e; for set in "" "-DTINYMIND_SINGLE_ROUNDING=1" "-DTINYMIND_ENABLE_FLOAT=1"; do \
+		$(CC) -std=c++14 $(WARN) $(SETTINGS) $$set -DSETTINGS_MAIN -c $(SETTINGS_SRC) -o $(SETTINGS_OUT)_main$$set.o $(INCLUDES); \
+		$(CC) -std=c++14 $(WARN) $(SETTINGS) $$set -c $(SETTINGS_SRC) -o $(SETTINGS_OUT)_other$$set.o $(INCLUDES); \
+		$(CC) $(SETTINGS_OUT)_main$$set.o $(SETTINGS_OUT)_other$$set.o -o $(SETTINGS_OUT); \
+		$(SETTINGS_OUT); \
+	done
+	@for name in TINYMIND_SINGLE_ROUNDING TINYMIND_ENABLE_FLOAT; do \
+		echo "[settings] must not link: $$name"; \
+		if $(CC) $(SETTINGS_OUT)_main.o $(SETTINGS_OUT)_other-D$$name=1.o -o $(SETTINGS_OUT) >$(SETTINGS_OUT).log 2>&1; then echo "[settings] FAIL: files that disagree about $$name were linked"; exit 1; fi; \
+		grep -qF "$${name}_differs_between_source_files" $(SETTINGS_OUT).log || { echo "[settings] FAIL: the linker did not name $$name"; cat $(SETTINGS_OUT).log; exit 1; }; \
+	done
+	@echo "[settings] files with different settings do not link"
+
+# -----------------------------------------------------------------------------
 # ARM cross-compilation (build-only). HARD gate.
 #
 # The matrix above builds every gate corner with the host g++ and freestanding
@@ -728,11 +769,11 @@ heapfree:
 	$(CC) $(ARM_STD) $(WARN) -c $(SOURCES) $(INCLUDES) -o ./output/heapfree_free.o
 	$(CC) $(ARM_STD) $(WARN) -c $(SOURCES) $(INCLUDES) -DTINYMIND_ENABLE_QUANTIZATION=1 -o ./output/heapfree_quant.o
 	@fail=0; for o in free quant; do \
-	  syms="$$(nm -u ./output/heapfree_$$o.o | grep -iE '(^| )(malloc|calloc|realloc|free|_Zn[aw][jm]|_Zd[al][apv])' || true)"; \
-	  if [ -n "$$syms" ]; then echo "HEAP GATE FAIL ($$o corner): dynamic-allocation symbols referenced:"; echo "$$syms"; fail=1; fi; \
+	  syms="$$(nm -u ./output/heapfree_$$o.o | grep -iE '(^| )(malloc|calloc|realloc|free|_Zn[aw][jm]|_Zd[al][apv]|__cxa_guard)' || true)"; \
+	  if [ -n "$$syms" ]; then echo "HEAP GATE FAIL ($$o corner): dynamic-allocation or static-guard symbols referenced:"; echo "$$syms"; fail=1; fi; \
 	done; \
 	if [ $$fail -ne 0 ]; then exit 1; fi; \
-	echo "heapfree: no dynamic-allocation symbols in freestanding or quant object"
+	echo "heapfree: no dynamic-allocation or static-guard symbols in freestanding or quant object"
 
 # -----------------------------------------------------------------------------
 # Static stack-usage report (build-only). ADVISORY.

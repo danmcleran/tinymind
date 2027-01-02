@@ -242,19 +242,19 @@ namespace tinymind {
 
         static ValueType beta1()
         {
-            static const ValueType value(static_cast<typename ValueType::FixedPartFieldType>(Beta1Int), static_cast<typename ValueType::FractionalPartFieldType>(Beta1Frac));
+            const ValueType value(static_cast<typename ValueType::FixedPartFieldType>(Beta1Int), static_cast<typename ValueType::FractionalPartFieldType>(Beta1Frac));
             return value;
         }
 
         static ValueType beta2()
         {
-            static const ValueType value(static_cast<typename ValueType::FixedPartFieldType>(Beta2Int), static_cast<typename ValueType::FractionalPartFieldType>(Beta2Frac));
+            const ValueType value(static_cast<typename ValueType::FixedPartFieldType>(Beta2Int), static_cast<typename ValueType::FractionalPartFieldType>(Beta2Frac));
             return value;
         }
 
         static ValueType epsilon()
         {
-            static const ValueType value(static_cast<typename ValueType::FixedPartFieldType>(EpsilonInt), static_cast<typename ValueType::FractionalPartFieldType>(EpsilonFrac));
+            const ValueType value(static_cast<typename ValueType::FixedPartFieldType>(EpsilonInt), static_cast<typename ValueType::FractionalPartFieldType>(EpsilonFrac));
             return value;
         }
 
