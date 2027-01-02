@@ -439,6 +439,24 @@ one_static_regressions:
 	@echo "[one] every format behaved as expected"
 
 # -----------------------------------------------------------------------------
+# Activations whose lookup table was not compiled in (cpp/tanh.hpp and the
+# others). Without LUT_BAD the file builds; each LUT_BAD=n must be refused with
+# a message that names the macro to define.
+# -----------------------------------------------------------------------------
+LUT_REG = lut_static_regressions.cpp
+LUT_BAD = "1|TINYMIND_USE_TANH_8_8=1" "2|TINYMIND_USE_SIGMOID_8_8=1" "3|TINYMIND_USE_EXP_8_8=1" \
+          "4|TINYMIND_USE_LOG_8_8=1" "5|TINYMIND_USE_SIN_8_8=1" "6|TINYMIND_USE_COS_8_8=1"
+
+.PHONY: lut_static_regressions
+lut_static_regressions:
+	$(CC) -std=c++14 $(WARN) -c $(LUT_REG) -o /dev/null $(INCLUDES)
+	@for bad in $(LUT_BAD); do \
+		echo "[lut] must fail and name $${bad#*|}"; \
+		$(CC) -std=c++14 $(WARN) $(EXPECT_FAIL) -DLUT_BAD=$${bad%%|*} -c $(LUT_REG) -o /dev/null $(INCLUDES) 2>&1 | grep -E 'error:.*static' | grep -qF "$${bad#*|}" || { echo "[lut] FAIL: bad build $${bad%%|*} was not refused as expected"; exit 1; }; \
+	done
+	@echo "[lut] every missing table is named"
+
+# -----------------------------------------------------------------------------
 # ARM cross-compilation (build-only). HARD gate.
 #
 # The matrix above builds every gate corner with the host g++ and freestanding

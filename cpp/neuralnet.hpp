@@ -24,6 +24,7 @@
 #include <cstdint>
 
 #include <cstddef>
+#include <new>
 
 #include "activationFunctions.hpp"
 #include "gradientClipping.hpp"
@@ -4817,11 +4818,6 @@ namespace tinymind {
         }
 
     protected:
-        void feedForwardHiddenLayers()
-        {
-            ChainFeedForwardDispatcher<HasRecurrentLayer>::template feedForward<InnerHiddenLayerChainType>(this->mInputLayer, this->mInnerHiddenLayerChain, this->mLastHiddenLayer, this->mRecurrentLayer);
-        }
-
         void feedForwardInputLayer(ValueType const* const values)
         {
             this->mInputLayer.feedForward(values);

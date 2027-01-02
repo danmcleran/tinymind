@@ -93,6 +93,7 @@ The rules for headers under `cpp/` (include `tinymind_platform.hpp` first, featu
 | Change touches | Run |
 |---|---|
 | Anything | `make check` |
+| A C++ block in `README.md` or `docs/index.md` | `make check-readme` (part of `make check`): each block must compile, run and exit with 0 |
 | A header added to or removed from `cpp/` or `cpp/include/` | `python3 -I tools/gen_src_forwarders.py` (commit `src/`) |
 | `cpp/` | `make check-cxx14`, `make check-clang`, `make header-selfcheck` |
 | `cpp/` or `fuzz/` | `make check-ci-image` |
@@ -103,7 +104,7 @@ The rules for headers under `cpp/` (include `tinymind_platform.hpp` first, featu
 
 Toolchain gates at the top level:
 
-- Two more g++-only checks hang off the top-level `make analyze`: `header-selfcheck` (HARD — each `cpp/**/*.hpp` compiled standalone behind a `tinymind_platform.hpp` prelude, and the lookup-table headers a second time with every `TINYMIND_USE_*` table gate on, since with the gates at their default of 0 they compile empty; a header that only builds via bundled include order fails, so every header carries its own `<cstddef>`/`<cstdint>` includes) and `warnings-strict` (advisory — `-Wconversion`/`-Wsign-conversion`/`-Wdouble-promotion` over the fixed-point paths).
+- Two more g++-only checks hang off the top-level `make analyze`: `header-selfcheck` (HARD — each `cpp/**/*.hpp` compiled standalone behind a `tinymind_platform.hpp` prelude, and the lookup-table headers a second time with every `TINYMIND_USE_*` table gate on, since with the gates at their default of 0 they compile empty; then each section of `unit_test/embedded/header_instantiations.cpp`, which instantiates the class templates of one header with only that header included; a header that only builds via bundled include order fails, so every header carries its own `<cstddef>`/`<cstdint>` includes) and `warnings-strict` (advisory — `-Wconversion`/`-Wsign-conversion`/`-Wdouble-promotion` over the fixed-point paths).
 - Two top-level clang targets cover second-toolchain conformance: `check-clang` (HARD — the embedded gate matrix plus the `CLANG_SUITES` Boost suites built and run with `clang++`) and `check-clang-avx2` (HARD — the `TSAN_SUITES` dispatch consumers with the AVX2 backend compiled in).
 - `CLANG_SUITES` omits only `unit_test/integration` (it shells out to already-built example binaries, so it exits 127 on a clean tree); `check-clang-integration` (HARD) covers it instead by building the twelve exemplars it consumes with `clang++` first, which also proves the int8 pipelines are bit-exact across compilers since the goldens are shared.
 - `check-clang-examples` (HARD) builds every example under `clang++` — the list is discovered from the tree rather than enumerated, so a new example is covered when it is added; it is a regression guard, since the two examples that were failing the clang build (`maze`, `dqn_maze`) were fixed in #174.

@@ -227,15 +227,17 @@ All storage is statically allocated. The total footprint includes weights, gradi
 
 ### Accumulator Width
 
-Each dot product in the matrix multiplications accumulates `P` multiply-accumulate operations. Each Q-format multiply doubles the bit width before the rounding policy truncates back:
+Each product is rounded back to the format, and the products are added in the format itself. There is no wider accumulator, so a sum that leaves the format's range wraps (or saturates at that step, with `MinMaxSaturatePolicy`). What counts is the size of the values, not the projection dimension alone:
 
-| ValueType | Safe ProjectionDim | Reason |
+| Sum | Terms | Stays in the format when |
 |---|---|---|
-| Q8.8 | up to 4 | Accumulator fits in 32-bit with 2 bits headroom |
-| Q16.16 | up to 8 | Accumulator fits in 128-bit (via `typeChooser.hpp`) |
-| Q24.8 | up to 8 | Same 128-bit accumulator |
+| Projections `Q`, `K`, `V` | `D` products and a bias | the weighted sum of one time step is in range |
+| `K'^T V` | `N` products, one per time step | `N * max(K') * max(abs(V))` is in range |
+| Output | `P` products | the weighted sum of a row of `K'^T V` is in range |
 
-**Q16.16 with ProjectionDim=8 is the recommended sweet spot** -- enough precision for meaningful attention patterns while keeping accumulator math clean.
+The middle one is the one to watch, because it grows with the sequence length. In Q8.8 (up to 128) a sequence of 32 steps leaves the format as soon as `K'` and `V` average 2. In Q16.16 (up to 32768) the same sequence has room for averages of 32.
+
+**Use Q16.16 unless you have checked the ranges of your inputs and weights.**
 
 ### Why No Softmax?
 

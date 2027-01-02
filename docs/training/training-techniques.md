@@ -77,7 +77,7 @@ typedef tinymind::QValue<16, 16, true, tinymind::RoundUpPolicy> ValueType;
 
 typedef tinymind::FixedPointTransferFunctions<
     ValueType,
-    UniformRealRandomNumberGenerator<ValueType>,
+    tinymind::UniformRandomWeights<ValueType>,
     tinymind::TanhActivationPolicy<ValueType>,
     tinymind::TanhActivationPolicy<ValueType>,
     1,
@@ -100,8 +100,8 @@ nn.setLearningRate(ValueType(0, 655)); // ~ 0.01 in Q16.16
 ```cpp
 typedef double ValueType;
 
-struct AdamTF : public FloatingPointTransferFunctions<
-    ValueType, RandomNumberGenerator,
+struct AdamTF : public tinymind::FloatingPointTransferFunctions<
+    ValueType, tinymind::UniformRandomWeights,
     tinymind::TanhActivationPolicy,
     tinymind::TanhActivationPolicy>
 {
@@ -216,7 +216,7 @@ typedef tinymind::QValue<16, 16, true, tinymind::RoundUpPolicy> ValueType;
 
 typedef tinymind::FixedPointTransferFunctions<
     ValueType,
-    RandomNumberGenerator<ValueType>,
+    tinymind::UniformRandomWeights<ValueType>,
     tinymind::TanhActivationPolicy<ValueType>,
     tinymind::TanhActivationPolicy<ValueType>,
     1,                                                    // NumberOfOutputNeurons

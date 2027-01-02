@@ -57,7 +57,9 @@ The optional tiers below are summarized only in `docs/ARCHITECTURE.md`: int8 **Q
 - **`qformat.hpp`** — Fixed-point arithmetic templates. Supports Q8.8, Q16.16, Q24.8, Q32.32, and other formats (up to 128-bit). Also supports `float` as a value type.
 - **`neuralnet.hpp`** — The main neural network template (~5000 lines). Supports feed-forward and recurrent networks. Network topology, value type, activation function, and other policies are all template parameters.
 - **`qlearn.hpp`** — Q-learning and DQN reinforcement learning implementation.
-- **`activationFunctions.hpp`**, **`fixedPointTransferFunctions.hpp`** — Activation functions (sigmoid, tanh, ReLU, etc.) with separate implementations for fixed-point vs. float.
+- **`activationFunctions.hpp`**, **`fixedPointTransferFunctions.hpp`** — Activation functions (sigmoid, tanh, ReLU, etc.) and the transfer functions of a fixed-point network.
+- **`floatingPointTransferFunctions.hpp`** — The same for `float` and `double` networks: it specializes `Constants`, the tanh and sigmoid policies and `ZeroToleranceCalculator` for both types. No library header may include it, because programs that specialize those templates themselves would stop compiling.
+- **`random.hpp`** — `UniformRandomWeights`, a weight generator for any signed Q format, `float` and `double` that needs neither `<random>` nor `rand()`.
 - **`lookupTables.cpp`** — Large pre-computed lookup tables for fixed-point activation functions (sigmoid, tanh, exp, log, sin, cos). This is the only `.cpp` file in the core library; everything else is headers.
 - **`lookupFunctions.hpp`** — `LogLookup` (log via mantissa and exponent) and `TrigLookup` (sin/cos via reduction by pi/2 into a quarter-wave table), over the whole range of a signed Q format. The activation tables clamp to [-6, 6); these do not.
 - **`cpp/include/nnproperties.hpp`** — Defines the property/policy classes used to configure neural network templates (layer sizes, learning rates, activation functions, etc.).

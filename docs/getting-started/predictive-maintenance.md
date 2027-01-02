@@ -59,7 +59,7 @@ using ValueType = tinymind::QValue<16, 16, true>;
 
 using Transfer = tinymind::FixedPointTransferFunctions<
     ValueType,
-    RandomNumberGenerator,
+    RandomNumberGenerator,  // the example's own, over rand()
     tinymind::ReluActivationPolicy<ValueType>,
     tinymind::SigmoidActivationPolicy<ValueType>>;
 

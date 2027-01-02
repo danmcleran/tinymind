@@ -22,6 +22,9 @@
 
 #pragma once
 #include <cstddef>
+#include <cstdint>
+
+#include "constants.hpp"
 
 namespace tinymind {
     template<typename ValueType>
@@ -47,6 +50,88 @@ namespace tinymind {
         void setRandomActionDecisionPoint(const size_t randomActionDecisionPoint)
         {
             (void)randomActionDecisionPoint; // suppress unused parameter warning
+        }
+    };
+
+    namespace detail
+    {
+        // rawWeight is uniform over [-32768, 32767] and stands for
+        // [-0.5, 0.5) in steps of 2^-16.
+        template<typename ValueType>
+        struct WeightFromBits
+        {
+            static ValueType convert(const int32_t rawWeight)
+            {
+                return static_cast<ValueType>(rawWeight) / static_cast<ValueType>(65536);
+            }
+        };
+
+        template<unsigned NumFixedBits, unsigned NumFractionalBits,
+                 template<typename, unsigned> class QValueRoundingPolicy,
+                 template<typename> class QValueSaturatePolicy>
+        struct WeightFromBits<QValue<NumFixedBits, NumFractionalBits, true, QValueRoundingPolicy, QValueSaturatePolicy> >
+        {
+            typedef QValue<NumFixedBits, NumFractionalBits, true, QValueRoundingPolicy, QValueSaturatePolicy> ValueType;
+
+            static ValueType convert(const int32_t rawWeight)
+            {
+                static const unsigned Up = (NumFractionalBits > 16u) ? (NumFractionalBits - 16u) : 0u;
+                static const unsigned Down = (NumFractionalBits < 16u) ? (16u - NumFractionalBits) : 0u;
+                // Toward zero, so both signs are equally likely in a coarse format.
+                const int64_t scaled = (static_cast<int64_t>(rawWeight) * (static_cast<int64_t>(1) << Up)) / (static_cast<int64_t>(1) << Down);
+                ValueType result;
+                result.setValue(static_cast<typename ValueType::FullWidthValueType>(scaled));
+
+                return result;
+            }
+        };
+    }
+
+    /**
+     * Starting weights drawn uniformly from [-0.5, 0.5), for the weight
+     * generator parameter of a network's transfer functions or of a layer's
+     * initializeWeights(). Works for float, double and any signed Q format,
+     * without <random> or rand().
+     *
+     * Every program run draws the same weights. Call seed() before building
+     * the network for other ones, for example from a hardware random number
+     * generator or an unconnected ADC pin. The state is one word per value
+     * type, shared by everything that draws from it, and is not protected
+     * against use from several threads at once.
+     */
+    template<typename ValueType>
+    struct UniformRandomWeights
+    {
+        static ValueType generateRandomWeight()
+        {
+            // xorshift32 (Marsaglia, 2003). The high half is the better one.
+            uint32_t& bits = state();
+            bits ^= bits << 13;
+            bits ^= bits >> 17;
+            bits ^= bits << 5;
+
+            return detail::WeightFromBits<ValueType>::convert(static_cast<int32_t>(bits >> 16) - 32768);
+        }
+
+        static void seed(const uint32_t value)
+        {
+            // Spread nearby seeds apart (the finalizer of MurmurHash3).
+            uint32_t bits = value + 0x9E3779B9u;
+            bits ^= bits >> 16;
+            bits *= 0x85EBCA6Bu;
+            bits ^= bits >> 13;
+            bits *= 0xC2B2AE35u;
+            bits ^= bits >> 16;
+            // The generator would never leave 0.
+            state() = (bits == 0u) ? 1u : bits;
+        }
+
+    private:
+        static uint32_t& state()
+        {
+            static uint32_t bits = 2463534242u;
+
+            return bits;
         }
     };
 }

@@ -116,28 +116,59 @@ Every push and pull request is gated. **Blocking** gates (must pass to merge):
 ## Quick Start
 
 ```cpp
+#include <cstdlib>
+#include <iostream>
+
+#include "qformat.hpp"
 #include "neuralnet.hpp"
+#include "fixedPointTransferFunctions.hpp"
+#include "random.hpp"
 
-// Q8.8 fixed-point -- no FPU needed
+// A Q8.8 fixed-point XOR network. Build it from the repository root with
+//   g++ -Icpp -Icpp/include -DTINYMIND_USE_TANH_8_8=1 xor.cpp cpp/lookupTables.cpp
 typedef tinymind::QValue<8, 8, true> ValueType;
-
-typedef tinymind::FixedPointTransferFunctions<ValueType,
-    RandomNumberGenerator,
+typedef tinymind::FixedPointTransferFunctions<
+    ValueType,
+    tinymind::UniformRandomWeights<ValueType>,
     tinymind::TanhActivationPolicy<ValueType>,
-    tinymind::TanhActivationPolicy<ValueType>> TransferFunctionsType;
+    tinymind::TanhActivationPolicy<ValueType>> TransferFunctions;
 
-// 2 inputs, 1 hidden layer with 3 neurons, 1 output
-typedef tinymind::MultilayerPerceptron<ValueType, 2, 1, 3, 1,
-    TransferFunctionsType> NeuralNetworkType;
+// 2 inputs, 3 hidden neurons, 1 output
+typedef tinymind::NeuralNetwork<ValueType, 2, tinymind::HiddenLayers<3>, 1,
+    TransferFunctions> XorNetwork;
 
-NeuralNetworkType nn;
-
-// Train
-nn.feedForward(&inputs[0]);
-ValueType error = nn.calculateError(&expected[0]);
-if (!TransferFunctionsType::isWithinZeroTolerance(error))
+int main()
 {
-    nn.trainNetwork(&expected[0]);
+    // QValue(integer, fraction): ValueType(1, 0) is 1.0. Assigning a bare integer
+    // (inputs[0] = 1) would set the raw value, i.e. 1/256 in Q8.8.
+    const ValueType zero(0, 0), one(1, 0);
+    const ValueType inputs[4][2] = {{zero, zero}, {zero, one}, {one, zero}, {one, one}};
+    const ValueType targets[4][1] = {{zero}, {one}, {one}, {zero}};
+
+    XorNetwork nn;
+
+    // Training: show the network the four patterns in random order. In a fixed
+    // order it often settles on the same answer for all of them.
+    for (int i = 0; i < 20000; ++i)
+    {
+        const int pattern = std::rand() % 4;
+        nn.feedForward(inputs[pattern]);
+        nn.trainNetwork(targets[pattern]);
+    }
+
+    // Inference: an output above one half is a 1 (128 is 0.5 in Q8.8)
+    int wrong = 0;
+    for (int i = 0; i < 4; ++i)
+    {
+        ValueType output[1];
+        nn.feedForward(inputs[i]);
+        nn.getLearnedValues(output);
+        const bool learned = output[0].getValue() > 128;
+        wrong += (learned != (targets[i][0] == one));
+        std::cout << "pattern " << i << ": " << output[0].getValue() / 256.0 << std::endl;
+    }
+
+    return wrong;
 }
 ```
 

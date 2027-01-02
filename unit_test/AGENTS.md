@@ -6,7 +6,7 @@ descriptions of each suite are in `docs/ARCHITECTURE.md`.
 
 `nn/` (NN correctness), `qformat/` (QValue runtime + `static_assert`), `qformat_oracle/` (differential oracle vs an exact 128-bit reference; known-defect ratchet; operation chains; nightly seeded soak via `make oracle-soak`), `exhaustive/` (every input of small domains: LUT activations per format, requantizer fast paths, int8 dot per SIMD lane, softmax rows, layernorm sqrt; built `-O2`; `make full` = every int32, nightly), `qlearn/`, `quantization/` (int8 path), `embedded/` (cross-corner regression matrix + `simd_prereq_regressions`), `integration/` (Phase 16 golden-byte exemplar suite; int8 exemplars plus the Q16.16 ANFIS one), `pinn/`, `ltc/`, `cfc/`.
 
-Suites not named above: `kan/` (KAN layers, including the fixed-point step-rounding case), `dual/` (forward-mode automatic differentiation: `Dual`, `MultiDual`, the dual activations), `lookuptable/` (the LUT interpolation helpers).
+Suites not named above: `kan/` (KAN layers, including the fixed-point step-rounding case), `dual/` (forward-mode automatic differentiation: `Dual`, `MultiDual`, the dual activations), `lookuptable/` (the LUT interpolation helpers, `UniformRandomWeights`, and `floatingPointTransferFunctions.hpp`, which cannot be included in `nn/` because that suite specializes the same templates).
 
 Rules that bite here:
 

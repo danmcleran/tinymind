@@ -751,10 +751,13 @@ jobs:
     # earlier TU to drag in <cstddef>/<cstdint> et al. -- fails the gate.
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-        if: needs.changes.outputs.code == 'true'
       - name: Compile each header standalone
         if: needs.changes.outputs.code == 'true'
         run: make header-selfcheck
+      # The README's and the documentation front page's C++ blocks, as a
+      # reader would paste them. Also on a change of documentation alone.
+      - name: Compile and run the README's code
+        run: make check-readme
 
   host-tools:
     name: Host tools (numpy tests)

@@ -8,7 +8,8 @@ check :
 	cd unit_test/qlearn && make clean && make && make run && cd -
 	cd unit_test/lookuptable && make clean && make && make run && cd -
 	cd unit_test/exhaustive && make clean && make && make run && cd -
-	cd unit_test/embedded && make clean && make && make run && make simd_prereq_regressions && make qtree_static_regressions && make qpool_static_regressions && make qattention_static_regressions && make qsum_static_regressions && make head_static_regressions && make one_static_regressions && make freestanding_headers && cd -
+	cd unit_test/embedded && make clean && make && make run && make simd_prereq_regressions && make qtree_static_regressions && make qpool_static_regressions && make qattention_static_regressions && make qsum_static_regressions && make head_static_regressions && make one_static_regressions && make lut_static_regressions && make freestanding_headers && cd -
+	$(MAKE) check-readme
 	cd unit_test/quantization && make clean && make && make run && cd -
 	cd unit_test/dual && make clean && make && make run && cd -
 	cd unit_test/pinn && make clean && make && make run && cd -
@@ -388,6 +389,11 @@ HDR_FLAGS ?=
 # gate is set, and every gate defaults to 0, so the pass above compiles them
 # empty. They get a second pass with every table gate on (all 24 value headers
 # once used uint*_t without <cstdint> and passed the first pass).
+# Each section of this file instantiates one header's class templates.
+HDR_CXX  ?= g++
+HDR_INSTANTIATION_SRC = unit_test/embedded/header_instantiations.cpp
+HDR_INSTANTIATIONS = $(shell grep -oE 'INSTANTIATE_[A-Z0-9_]+' $(HDR_INSTANTIATION_SRC))
+HDR_INSTANTIATION_DEF = -DTINYMIND_ENABLE_FLOAT=1 -DTINYMIND_ENABLE_STD=1 -DTINYMIND_USE_TANH_16_16=1 -DTINYMIND_USE_SIGMOID_16_16=1 -DTINYMIND_USE_EXP_16_16=1
 LUT_HDRS  = $(sort $(wildcard cpp/*Values*Bit.hpp) $(addprefix cpp/,tanh.hpp sigmoid.hpp exp.hpp log.hpp sin.hpp cos.hpp))
 LUT_GATES = $(addsuffix =1,$(addprefix -D,$(sort $(shell grep -hoE 'TINYMIND_USE_[A-Z]+_[0-9]+_[0-9]+' $(LUT_HDRS)))))
 .PHONY : header-selfcheck
@@ -410,7 +416,16 @@ header-selfcheck :
 	    fail=$$((fail+1)); failed="$$failed $$h(tables-on)"; \
 	  fi; \
 	done; \
-	echo "header-selfcheck (-std=$(HDR_STD)): $$pass self-contained, $$lpass lookup-table headers with every table on, $$fail not"; \
+	ipass=0; \
+	for n in $(HDR_INSTANTIATIONS); do \
+	  if $(HDR_CXX) -std=$(HDR_STD) $(HDR_FLAGS) -fsyntax-only $(ANALYZE_INC) $(HDR_INSTANTIATION_DEF) \
+	         -D$$n $(HDR_INSTANTIATION_SRC); then \
+	    ipass=$$((ipass+1)); \
+	  else \
+	    fail=$$((fail+1)); failed="$$failed $(HDR_INSTANTIATION_SRC)($$n)"; \
+	  fi; \
+	done; \
+	echo "header-selfcheck (-std=$(HDR_STD)): $$pass self-contained, $$lpass lookup-table headers with every table on, $$ipass headers with their templates instantiated, $$fail not"; \
 	if [ -n "$$failed" ]; then \
 	  echo "Does not compile standalone at -std=$(HDR_STD) $(HDR_FLAGS) (a missing standard include, or under check-cxx14 a construct newer than C++14):"; \
 	  for f in $$failed; do echo "  $$f"; done; \
@@ -468,7 +483,8 @@ check-clang :
 	   $(MAKE) CC="$(CLANG_CXX)" qattention_static_regressions && \
 	   $(MAKE) CC="$(CLANG_CXX)" qsum_static_regressions && \
 	   $(MAKE) CC="$(CLANG_CXX)" head_static_regressions && \
-	   $(MAKE) CC="$(CLANG_CXX)" one_static_regressions ) \
+	   $(MAKE) CC="$(CLANG_CXX)" one_static_regressions && \
+	   $(MAKE) CC="$(CLANG_CXX)" lut_static_regressions ) \
 	   || { echo "CHECK-CLANG FAIL: unit_test/embedded"; exit 1; }
 	@for d in $(CLANG_SUITES); do \
 		echo "=== check-clang: $$d ==="; \
@@ -1072,6 +1088,13 @@ check-msan-libcxx :
 	fi; \
 	test $$fail -eq 0 || exit 1; \
 	echo "check-msan-libcxx: no uninitialized reads across the Boost suites"
+
+# Compile and run every C++ block of README.md and docs/index.md as a reader
+# would paste it.
+.PHONY : check-readme
+check-readme :
+	python3 -I tools/check_readme_code.py --cxx "$(README_CXX)"
+README_CXX ?= g++ -std=c++14
 
 analyze : misra tidy cppcheck header-selfcheck warnings-strict
 

@@ -125,6 +125,8 @@ typedef tinymind::FixedPointTransferFunctions<
 > TransferFunctionsType;
 ```
 
+For the weight initialization, `tinymind::UniformRandomWeights<ValueType>` (`cpp/random.hpp`) draws from [-0.5, 0.5) in any signed Q format, `float` or `double`. Every run draws the same weights unless you call its `seed()` first. A `float` or `double` network takes its transfer functions from `cpp/floatingPointTransferFunctions.hpp`, which also holds the activation policies for both types.
+
 The new training policies include:
 - **Gradient clipping** (`GradientClipByValue`) -- clamps gradients to prevent overflow
 - **L2 weight decay** (`L2WeightDecay`) -- ridge regularization
