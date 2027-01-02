@@ -323,12 +323,20 @@ int main(int argc, char** argv)
 
     if (0 == std::strcmp(argv[2], "double"))
     {
-        tinymind::RecurrentNetworkPropertiesFileManager<DoubleGruType>::template loadNetworkWeights<double, double>(doubleGru, weightsFile);
+        if (!tinymind::RecurrentNetworkPropertiesFileManager<DoubleGruType>::template loadNetworkWeights<double, double>(doubleGru, weightsFile))
+        {
+            std::fprintf(stderr, "%s does not hold this network's weights\n", argv[1]);
+            return 2;
+        }
         return runSequences<DoubleGruType, double>(doubleGru, identityIn, identityOut);
     }
     else if (0 == std::strcmp(argv[2], "q16"))
     {
-        tinymind::RecurrentNetworkPropertiesFileManager<QGruType>::template loadNetworkWeights<QValueType, QValueType>(qGru, weightsFile);
+        if (!tinymind::RecurrentNetworkPropertiesFileManager<QGruType>::template loadNetworkWeights<QValueType, QValueType>(qGru, weightsFile))
+        {
+            std::fprintf(stderr, "%s does not hold this network's weights\n", argv[1]);
+            return 2;
+        }
         return runSequences<QGruType, QValueType>(qGru, toQ, fromQ);
     }
 

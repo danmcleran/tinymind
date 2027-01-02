@@ -457,6 +457,24 @@ lut_static_regressions:
 	@echo "[lut] every missing table is named"
 
 # -----------------------------------------------------------------------------
+# Weights from an array (cpp/include/nnproperties.hpp). Without WEIGHTS_BAD the
+# file builds; an array of the wrong length, of 64-bit unsigned integers, or of
+# raw integers for a floating-point network must be refused.
+# -----------------------------------------------------------------------------
+WEIGHTS_REG = weights_static_regressions.cpp
+WEIGHTS_BAD = "1|exactly one value for each weight" "2|exactly one value for each weight" \
+              "3|Raw weights of 64 bits have to be signed" "4|takes its weights from an array of float or double"
+
+.PHONY: weights_static_regressions
+weights_static_regressions:
+	$(CC) -std=c++14 $(WARN) -c $(WEIGHTS_REG) -o /dev/null $(INCLUDES)
+	@for bad in $(WEIGHTS_BAD); do \
+		echo "[weights] must fail: $${bad%%|*} $${bad#*|}"; \
+		$(CC) -std=c++14 $(WARN) $(EXPECT_FAIL) -DWEIGHTS_BAD=$${bad%%|*} -c $(WEIGHTS_REG) -o /dev/null $(INCLUDES) 2>&1 | grep -E 'error:' | grep -qF "$${bad#*|}" || { echo "[weights] FAIL: bad build $${bad%%|*} was not refused as expected"; exit 1; }; \
+	done
+	@echo "[weights] every bad array was refused"
+
+# -----------------------------------------------------------------------------
 # ARM cross-compilation (build-only). HARD gate.
 #
 # The matrix above builds every gate corner with the host g++ and freestanding

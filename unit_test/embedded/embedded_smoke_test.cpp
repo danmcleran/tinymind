@@ -72,7 +72,10 @@
 #include "fft1d.hpp"
 #include "adam.hpp"
 #include "rmsprop.hpp"
+#include "fixedPointTransferFunctions.hpp"
+#include "neuralnet.hpp"
 #include "nnproperties.hpp"
+#include "random.hpp"
 #include "networkStats.hpp"
 #include "densehead.hpp"
 #include "prototypehead.hpp"
@@ -339,6 +342,25 @@ Q88 exerciseValueConverter()
 {
     typedef tinymind::ValueConverter<Q88, Q88> ConverterType;
     return ConverterType::convertToDestinationType(Q88(1, 0));
+}
+
+// A network whose weights are a constant array: no file system, no float.
+bool exerciseWeightsFromArray()
+{
+    typedef tinymind::FixedPointTransferFunctions<Q88, tinymind::UniformRandomWeights<Q88>, tinymind::ReluActivationPolicy<Q88>,
+                                                  tinymind::LinearActivationPolicy<Q88> > Functions;
+    typedef tinymind::MultilayerPerceptron<Q88, 2, 1, 2, 1, Functions, false> Net;
+    typedef tinymind::NetworkPropertiesFileManager<Net> Weights;
+    static_assert(Weights::NumberOfWeights == 9u, "2 x 2 weights and 2 biases, then 2 weights and a bias");
+    // Hidden: a and b. Output: 2 * a - b + 0.5.
+    static const int16_t weights[Weights::NumberOfWeights] = {256, 0, 0, 256, 0, 0, 512, -256, 128};
+    static Net net;
+    Weights::setNetworkWeights(net, weights);
+    const Q88 inputs[2] = {Q88(3, 0), Q88(1, 0)};
+    Q88 output[1];
+    net.feedForward(inputs);
+    net.getLearnedValues(output);
+    return output[0].getValue() == ((5 * 256) + 128);
 }
 
 // A format narrower than its storage word (24 bits in an int32_t here) must
@@ -1639,6 +1661,7 @@ int main()
     ok = ok && exerciseAnfis();
     ok = ok && exerciseHeads();
     ok = ok && exerciseNarrowFormat();
+    ok = ok && exerciseWeightsFromArray();
 
 #if TINYMIND_ENABLE_QUANTIZATION
     ok = ok && exerciseQuantPipeline();

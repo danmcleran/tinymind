@@ -1270,7 +1270,7 @@ tinymind compiles cleanly on freestanding embedded targets that lack an FPU, a h
 |---|---|
 | `TINYMIND_ENABLE_FLOAT` | `float`/`double` as `ValueType` (in addition to `QValue`); `ValueParser`/`ValueConverter` float specializations |
 | `TINYMIND_ENABLE_STD` | `<cmath>`, `<type_traits>`, `namespace std::`; required for the float-typed `Adam`/`RMSprop`/`Xavier` paths (which need `std::sqrt`) |
-| `TINYMIND_ENABLE_HOSTED_IO` | `<fstream>`, `<vector>`, `<cstdlib>`, `<cstdio>`; required for `NetworkPropertiesFileManager` weight serialization |
+| `TINYMIND_ENABLE_HOSTED_IO` | `<fstream>`, `<vector>`, `<cstdlib>`, `<cstdio>`; required for the weight files of `NetworkPropertiesFileManager` (loading weights from an array needs no gate) |
 | `TINYMIND_ENABLE_OSTREAMS` | `<ostream>` and `QValue::operator<<` for debug printing |
 | `TINYMIND_ENABLE_HOSTED_RAND` | `<cstdlib>` `rand()`/`RAND_MAX`; required by `Dropout` (training mode), `ScheduledSampling`, and `Xavier` |
 | `TINYMIND_ENABLE_QUANTIZATION` | Parallel int8 quantization layer family (`cpp/q*.hpp`) plus `Requantizer`. Calibration helpers in `cpp/include/qcalibration.hpp` are additionally gated on `FLOAT && STD` (host-only) |

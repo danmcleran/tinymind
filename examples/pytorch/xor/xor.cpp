@@ -100,7 +100,11 @@ int main(const int argc, char *argv[])
         return 1;
     }
 
-    NetworkPropertiesFileManagerType::template loadNetworkWeights<ValueType, ValueType>(testNeuralNet, weightsInputFile);
+    if (!NetworkPropertiesFileManagerType::template loadNetworkWeights<ValueType, ValueType>(testNeuralNet, weightsInputFile))
+    {
+        cerr << "These are not this network's weights: " << inPath << endl;
+        return 1;
+    }
 
     NetworkPropertiesFileManagerType::writeHeader(results);
 

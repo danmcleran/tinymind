@@ -108,7 +108,9 @@
  */
 
 #include "tinymind_platform.hpp"
+#include "tinymind_traits.hpp"
 
+#include <cstddef>
 #include <cstdint>
 
 #if TINYMIND_ENABLE_HOSTED_IO
@@ -120,24 +122,42 @@
 
 namespace tinymind {
 #if TINYMIND_ENABLE_HOSTED_IO
+    namespace detail {
+        // Whether a number that was read from `text` up to `end` is all there
+        // is, but for white space (the carriage return of a Windows file).
+        inline bool isWholeText(char const* const text, char const* end)
+        {
+            const bool found = (end != text);
+            while ((' ' == *end) || ('\t' == *end) || ('\r' == *end))
+            {
+                ++end;
+            }
+            return found && ('\0' == *end);
+        }
+    }
+
     template<typename SourceType>
     struct ValueParser
     {
         typedef typename SourceType::FullWidthValueType FullWidthValueType;
         typedef int64_t ParsedValueType;
 
-        // A raw fixed-point value, limited to the format: past its ends the
-        // nearest value it holds, not the one that is left when bits are cut
-        // off, which often has the wrong sign.
-        static int64_t parseValue(char const* const buffer)
+        // Reads a raw fixed-point value, limited to the format: past its ends
+        // the nearest value it holds, not the one that is left when bits are
+        // cut off, which often has the wrong sign. Returns false, and a value
+        // of 0, if the text is not one whole number: "0.5" is a real value,
+        // and read as a raw one it would be 0.
+        static bool parse(char const* const buffer, int64_t& parsed)
         {
             static_assert(SourceType::NumberOfFixedBits + SourceType::NumberOfFractionalBits + (SourceType::IsSigned ? 0u : 1u) <= 64u,
                           "ValueParser: a raw value of this format does not fit int64_t.");
             const int64_t largest = static_cast<int64_t>(SourceType::QFormatMaxValue());
             const int64_t smallest = static_cast<int64_t>(SourceType::QFormatMinValue());
-            char* endPtr;
-            const int64_t value = strtoll(buffer, &endPtr, 10);
-            return (value > largest) ? largest : ((value < smallest) ? smallest : value);
+            char* end;
+            const int64_t value = strtoll(buffer, &end, 10);
+            const bool valid = detail::isWholeText(buffer, end);
+            parsed = !valid ? 0 : ((value > largest) ? largest : ((value < smallest) ? smallest : value));
+            return valid;
         }
     };
 
@@ -148,9 +168,16 @@ namespace tinymind {
         typedef double FullWidthValueType;
         typedef double ParsedValueType;
 
-        static double parseValue(char const* const buffer)
+        // Reads a real value. Returns false, and a value of 0, if the text is
+        // not one number, or one that is not finite.
+        static bool parse(char const* const buffer, double& parsed)
         {
-            return atof(buffer);
+            char* end;
+            const double value = strtod(buffer, &end);
+            // The difference is 0 for every finite value, else a NaN.
+            const bool valid = detail::isWholeText(buffer, end) && ((value - value) == static_cast<double>(0));
+            parsed = valid ? value : static_cast<double>(0);
+            return valid;
         }
     };
 
@@ -160,9 +187,16 @@ namespace tinymind {
         typedef float FullWidthValueType;
         typedef float ParsedValueType;
 
-        static float parseValue(char const* const buffer)
+        // Reads a real value. Returns false, and a value of 0, if the text is
+        // not one number, or one that is not finite as a float.
+        static bool parse(char const* const buffer, float& parsed)
         {
-            return static_cast<float>(atof(buffer));
+            char* end;
+            const float value = strtof(buffer, &end);
+            // The difference is 0 for every finite value, else a NaN.
+            const bool valid = detail::isWholeText(buffer, end) && ((value - value) == static_cast<float>(0));
+            parsed = valid ? value : static_cast<float>(0);
+            return valid;
         }
     };
 #endif // TINYMIND_ENABLE_FLOAT
@@ -280,7 +314,6 @@ namespace tinymind {
     };
 #endif // TINYMIND_ENABLE_FLOAT
 
-#if TINYMIND_ENABLE_HOSTED_IO
     namespace detail
     {
         // Where one value of a weight file lives in the network.
@@ -412,6 +445,30 @@ namespace tinymind {
             }
         };
 
+        // How many weights a network has, biases included.
+        template<typename NeuralNetworkType>
+        struct NetworkWeightCount
+        {
+            // Also the number of values in a weight file, whatever its order.
+            static constexpr size_t of()
+            {
+                const size_t gates = NeuralNetworkType::HiddenLayerGateMultiplier;
+                const size_t lastLayer = NeuralNetworkType::NeuralNetworkNumberOfHiddenLayers - 1;
+                size_t count = (NeuralNetworkType::NumberOfInputLayerNeurons + 1) * gates * NeuralNetworkType::getHiddenLayerSize(0);
+
+                for (size_t layer = 0; layer <= lastLayer; ++layer)
+                {
+                    const size_t size = NeuralNetworkType::getHiddenLayerSize(layer);
+                    const size_t outputs = (layer == lastLayer) ? static_cast<size_t>(NeuralNetworkType::NumberOfOutputLayerNeurons)
+                                                                : (gates * NeuralNetworkType::getHiddenLayerSize(layer + 1));
+                    count += (size + 1) * outputs;
+                    count += NeuralNetworkType::NeuralNetworkHasRecurrentLayer ? (size * gates * size) : 0;
+                }
+
+                return count;
+            }
+        };
+
         /**
          * Order of the values in a weight file: every trainable weight of the
          * network exactly once, using each hidden layer's own size and, for
@@ -439,6 +496,7 @@ namespace tinymind {
             static const size_t Gates = NeuralNetworkType::HiddenLayerGateMultiplier;
             static const bool HasRecurrentLayer = NeuralNetworkType::NeuralNetworkHasRecurrentLayer;
             static const int RecurrentLevel = HasRecurrentLayer ? ((NumberOfHiddenLayers > 1) ? 2 : 1) : 0;
+            static const size_t NumberOfWeights = NetworkWeightCount<NeuralNetworkType>::of();
             typedef NetworkWeightAccess<RecurrentLevel> AccessType;
 
             // Map the k-th value of the file to its weight; false past the end.
@@ -496,6 +554,7 @@ namespace tinymind {
                 AccessType::template set<NeuralNetworkType, ValueType>(nn, loc, value);
             }
 
+#if TINYMIND_ENABLE_HOSTED_IO
             // Column name for the CSV header (the long-standing names for
             // feed-forward weights).
             static void writeName(std::ofstream& outFile, const NetworkWeightLocation& loc)
@@ -527,6 +586,7 @@ namespace tinymind {
                         break;
                 }
             }
+#endif // TINYMIND_ENABLE_HOSTED_IO
 
         private:
             // Consume a rows x columns block: if k falls inside it, fill loc,
@@ -547,6 +607,88 @@ namespace tinymind {
             }
         };
 
+        // One element of a weight array as a weight.
+        template<typename ElementType, typename WeightType, bool IsReal, bool IsSameType>
+        struct ArrayWeight
+        {
+            // A raw fixed-point value, limited to the format.
+            static WeightType of(const ElementType value)
+            {
+                static_assert(!is_floating_point<WeightType>::value,
+                              "A floating-point network takes its weights from an array of float or double.");
+                static_assert(WeightType::NumberOfFixedBits + WeightType::NumberOfFractionalBits + (WeightType::IsSigned ? 0u : 1u) <= 64u,
+                              "A raw value of this format does not fit int64_t.");
+                static_assert((sizeof(ElementType) < sizeof(int64_t)) || (static_cast<ElementType>(-1) < static_cast<ElementType>(0)),
+                              "Raw weights of 64 bits have to be signed.");
+                const int64_t largest = static_cast<int64_t>(WeightType::QFormatMaxValue());
+                const int64_t smallest = static_cast<int64_t>(WeightType::QFormatMinValue());
+                const int64_t raw = static_cast<int64_t>(value);
+                typedef typename WeightType::FullWidthValueType FullWidthValueType;
+                return WeightType(static_cast<FullWidthValueType>((raw > largest) ? largest : ((raw < smallest) ? smallest : raw)));
+            }
+        };
+
+        template<typename ElementType, typename WeightType, bool IsReal>
+        struct ArrayWeight<ElementType, WeightType, IsReal, true>
+        {
+            static WeightType of(const ElementType& value)
+            {
+                return value;
+            }
+        };
+
+#if TINYMIND_ENABLE_FLOAT
+        template<typename ElementType, typename WeightType>
+        struct ArrayWeight<ElementType, WeightType, true, false>
+        {
+            // A real value.
+            static WeightType of(const ElementType value)
+            {
+                return ValueConverter<ElementType, WeightType>::convertToDestinationType(value);
+            }
+        };
+#endif // TINYMIND_ENABLE_FLOAT
+
+        // Weights from an array in memory: raw integers for a fixed-point
+        // network, real values, or values of the network's own type.
+        template<typename ElementType>
+        struct ArrayWeightSource
+        {
+            explicit ArrayWeightSource(ElementType const* const weights) : mNext(weights)
+            {
+            }
+
+            template<typename WeightType>
+            bool next(WeightType& weight)
+            {
+                weight = ArrayWeight<ElementType, WeightType, is_floating_point<ElementType>::value,
+                                     is_same<ElementType, WeightType>::value>::of(*mNext);
+                ++mNext;
+                return true;
+            }
+
+        private:
+            ElementType const* mNext;
+        };
+
+        // Every weight of a network, in LayoutType's order.
+        template<typename LayoutType, typename WeightType, typename SourceType, typename NeuralNetworkType>
+        bool loadWeights(NeuralNetworkType& neuralNetwork, SourceType& source)
+        {
+            NetworkWeightLocation loc;
+            bool complete = true;
+
+            for (size_t k = 0; LayoutType::locate(k, loc); ++k)
+            {
+                WeightType weight;
+                complete = source.next(weight) && complete;
+                LayoutType::set(neuralNetwork, loc, weight);
+            }
+
+            return complete;
+        }
+
+#if TINYMIND_ENABLE_HOSTED_IO
         // Floating-point weights are written with enough digits to read back
         // the same value (max_digits10 of double); the stream's precision is
         // restored afterwards. Fixed-point values print as raw integers.
@@ -570,34 +712,39 @@ namespace tinymind {
             FullPrecisionStreamGuard& operator=(const FullPrecisionStreamGuard&) = delete;
         };
 
-        // The next line of a weight file as a weight. When the file has no
-        // more lines the weight is 0 and the result false.
-        template<typename SourceType, typename DestinationType>
-        bool readWeight(std::ifstream& inFile, DestinationType& weight)
+        // Weights from a text file, one value per line.
+        template<typename SourceType>
+        struct TextWeightSource
         {
-            char buffer[256] = {};
-            const bool read = !inFile.getline(buffer, 255).fail();
-            weight = ValueConverter<SourceType, DestinationType>::convertToDestinationType(
-                ValueParser<SourceType>::parseValue(read ? buffer : "0"));
-            return read;
-        }
-
-        // Every weight of a network, in LayoutType's order.
-        template<typename LayoutType, typename SourceType, typename DestinationType, typename NeuralNetworkType>
-        bool loadWeights(NeuralNetworkType& neuralNetwork, std::ifstream& inFile)
-        {
-            NetworkWeightLocation loc;
-            bool complete = true;
-
-            for (size_t k = 0; LayoutType::locate(k, loc); ++k)
+            explicit TextWeightSource(std::ifstream& inFile) : mInFile(inFile)
             {
-                DestinationType weight;
-                complete = readWeight<SourceType>(inFile, weight) && complete;
-                LayoutType::set(neuralNetwork, loc, weight);
             }
 
-            return complete;
-        }
+            // False, and a weight of 0, if there is no more line, or one that
+            // is not a number of SourceType's kind.
+            template<typename WeightType>
+            bool next(WeightType& weight)
+            {
+                char buffer[256] = {};
+                typename ValueParser<SourceType>::ParsedValueType parsed;
+                const bool read = !mInFile.getline(buffer, sizeof(buffer)).fail();
+                const bool valid = ValueParser<SourceType>::parse(buffer, parsed);
+                weight = ValueConverter<SourceType, WeightType>::convertToDestinationType(parsed);
+
+                return read && valid;
+            }
+
+            // Whether only white space is left.
+            bool atEnd()
+            {
+                mInFile >> std::ws;
+                return mInFile.eof();
+            }
+
+        private:
+            std::ifstream& mInFile;
+        };
+#endif // TINYMIND_ENABLE_HOSTED_IO
     } // namespace detail
 
     /**
@@ -616,40 +763,40 @@ namespace tinymind {
         static const size_t NumberOfHiddenLayerNeurons = NeuralNetworkType::NumberOfHiddenLayerNeurons;
         static const size_t NumberOfOutputLayerNeurons = NeuralNetworkType::NumberOfOutputLayerNeurons;
 
+        static const size_t NumberOfWeights = LayoutType::NumberOfWeights;
+
         /**
-         * Reads one value per line, limited to DestinationType's range.
-         * Returns false if the file has fewer lines than the network has
-         * weights; the weights that are missing are 0.
+         * Sets every weight from an array, in the order of the weight file.
+         * It needs no file system, so the array can be a constant in a
+         * microcontroller's program memory. The elements are raw integers
+         * for a fixed-point network, or real values, or values of the
+         * network's own type; one outside the format becomes the nearest
+         * value it has. An array of any other length does not compile.
+         */
+        template<typename ElementType, size_t ArrayLength>
+        static void setNetworkWeights(NeuralNetworkType& neuralNetwork, const ElementType (&weights)[ArrayLength])
+        {
+            static_assert(ArrayLength == NumberOfWeights, "The array has to hold exactly one value for each weight of the network.");
+            detail::ArrayWeightSource<ElementType> source(weights);
+            detail::loadWeights<LayoutType, ValueType>(neuralNetwork, source);
+        }
+
+#if TINYMIND_ENABLE_HOSTED_IO
+        /**
+         * Reads one value per line, limited to DestinationType's range:
+         * raw integers if SourceType is a QValue, real values if it is
+         * float or double. Returns false if the file is not exactly this
+         * network's weights: too few lines, a line that is not such a
+         * number, or more values after the last one. A weight that could
+         * not be read is 0. Do not run a network that returned false.
          */
         template<typename SourceType, typename DestinationType>
         static bool loadNetworkWeights(NeuralNetworkType& neuralNetwork, std::ifstream& inFile)
         {
-            return detail::loadWeights<LayoutType, SourceType, DestinationType>(neuralNetwork, inFile);
-        }
+            detail::TextWeightSource<SourceType> source(inFile);
+            const bool complete = detail::loadWeights<LayoutType, DestinationType>(neuralNetwork, source);
 
-        template<typename SourceType, typename DestinationType>
-        static void loadStates(
-                               NeuralNetworkType&,
-                               std::ifstream& inFile,
-                               std::vector<SourceType>& sourceTypeStates,
-                               std::vector<DestinationType>& destinationTypeStates)
-        {
-            typedef ValueParser<SourceType> ValueParserType;
-            typedef ValueConverter<SourceType, DestinationType> ValueConverterType;
-            typedef typename ValueParserType::ParsedValueType ParsedValueType;
-            char buffer[256];
-            ParsedValueType parsedValue;
-            ValueType destinationValue;
-
-            while(!inFile.eof())
-            {
-                inFile.getline(buffer, 255);
-                parsedValue = ValueParserType::parseValue(buffer);
-                destinationValue = ValueConverterType::convertToDestinationType(parsedValue);
-
-                sourceTypeStates.push_back(parsedValue);
-                destinationTypeStates.push_back(destinationValue);
-            }
+            return source.atEnd() && complete;
         }
 
         static void storeNetworkProperties(NeuralNetworkType& neuralNetwork, std::ofstream& outFile, ValueType const* const output, ValueType const* const learnedValues)
@@ -714,7 +861,7 @@ namespace tinymind {
             outFile << "Error" << std::endl;
             outFile << std::dec;
         }
-
+#endif // TINYMIND_ENABLE_HOSTED_IO
     };
 
     /**
@@ -749,15 +896,40 @@ namespace tinymind {
 
         static_assert(NeuralNetworkType::NeuralNetworkHasRecurrentLayer, "RecurrentNetworkPropertiesFileManager needs a recurrent network; use NetworkPropertiesFileManager.");
 
+        static const size_t NumberOfWeights = LayoutType::NumberOfWeights;
+
         /**
-         * Reads one value per line, limited to DestinationType's range.
-         * Returns false if the file has fewer lines than the network has
-         * weights; the weights that are missing are 0.
+         * Sets every weight from an array, in the order of the weight file.
+         * It needs no file system, so the array can be a constant in a
+         * microcontroller's program memory. The elements are raw integers
+         * for a fixed-point network, or real values, or values of the
+         * network's own type; one outside the format becomes the nearest
+         * value it has. An array of any other length does not compile.
+         */
+        template<typename ElementType, size_t ArrayLength>
+        static void setNetworkWeights(NeuralNetworkType& neuralNetwork, const ElementType (&weights)[ArrayLength])
+        {
+            static_assert(ArrayLength == NumberOfWeights, "The array has to hold exactly one value for each weight of the network.");
+            detail::ArrayWeightSource<ElementType> source(weights);
+            detail::loadWeights<LayoutType, ValueType>(neuralNetwork, source);
+        }
+
+#if TINYMIND_ENABLE_HOSTED_IO
+        /**
+         * Reads one value per line, limited to DestinationType's range:
+         * raw integers if SourceType is a QValue, real values if it is
+         * float or double. Returns false if the file is not exactly this
+         * network's weights: too few lines, a line that is not such a
+         * number, or more values after the last one. A weight that could
+         * not be read is 0. Do not run a network that returned false.
          */
         template<typename SourceType, typename DestinationType>
         static bool loadNetworkWeights(NeuralNetworkType& neuralNetwork, std::ifstream& inFile)
         {
-            return detail::loadWeights<LayoutType, SourceType, DestinationType>(neuralNetwork, inFile);
+            detail::TextWeightSource<SourceType> source(inFile);
+            const bool complete = detail::loadWeights<LayoutType, DestinationType>(neuralNetwork, source);
+
+            return source.atEnd() && complete;
         }
 
         static void storeNetworkWeights(NeuralNetworkType& neuralNetwork, std::ofstream& outFile, char const* const delimiter = "\n")
@@ -770,6 +942,7 @@ namespace tinymind {
                 outFile << LayoutType::get(neuralNetwork, loc) << delimiter;
             }
         }
+#endif // TINYMIND_ENABLE_HOSTED_IO
     };
 
     /**
@@ -798,18 +971,45 @@ namespace tinymind {
         static const size_t SplineDegree = KanNetworkType::KanSplineDegree;
         static const size_t NumberOfCoefficients = GridSize + SplineDegree;
 
+        static const size_t NumberOfWeights = 
+            ((NumberOfInputLayerNeurons * NumberOfHiddenLayerNeurons) +
+             (NumberOfInnerHiddenLayers * NumberOfHiddenLayerNeurons * NumberOfHiddenLayerNeurons) +
+             (NumberOfHiddenLayerNeurons * NumberOfOutputLayerNeurons)) * (2 + NumberOfCoefficients);
+
         /**
-         * Reads one value per line, limited to DestinationType's range.
-         * Returns false if the file has fewer lines than the network has
-         * weights; the weights that are missing are 0.
+         * Sets every weight from an array, in the order of the weight file.
+         * It needs no file system, so the array can be a constant in a
+         * microcontroller's program memory. The elements are raw integers
+         * for a fixed-point network, or real values, or values of the
+         * network's own type; one outside the format becomes the nearest
+         * value it has. An array of any other length does not compile.
+         */
+        template<typename ElementType, size_t ArrayLength>
+        static void setNetworkWeights(KanNetworkType& network, const ElementType (&weights)[ArrayLength])
+        {
+            static_assert(ArrayLength == NumberOfWeights, "The array has to hold exactly one value for each weight of the network.");
+            detail::ArrayWeightSource<ElementType> source(weights);
+            ConnectionLoader<detail::ArrayWeightSource<ElementType>, ValueType> loader(source);
+            forEachConnection(network, loader);
+        }
+
+#if TINYMIND_ENABLE_HOSTED_IO
+        /**
+         * Reads one value per line, limited to DestinationType's range:
+         * raw integers if SourceType is a QValue, real values if it is
+         * float or double. Returns false if the file is not exactly this
+         * network's weights: too few lines, a line that is not such a
+         * number, or more values after the last one. A weight that could
+         * not be read is 0. Do not run a network that returned false.
          */
         template<typename SourceType, typename DestinationType>
         static bool loadNetworkWeights(KanNetworkType& network, std::ifstream& inFile)
         {
-            ConnectionLoader<SourceType, DestinationType> loader(inFile);
+            detail::TextWeightSource<SourceType> source(inFile);
+            ConnectionLoader<detail::TextWeightSource<SourceType>, DestinationType> loader(source);
             forEachConnection(network, loader);
 
-            return loader.mComplete;
+            return source.atEnd() && loader.mComplete;
         }
 
         static void storeNetworkWeights(KanNetworkType& network, std::ofstream& outFile, char const* const delimiter = "\n")
@@ -818,12 +1018,13 @@ namespace tinymind {
             ConnectionStorer storer(outFile, delimiter);
             forEachConnection(network, storer);
         }
+#endif // TINYMIND_ENABLE_HOSTED_IO
 
     private:
-        template<typename SourceType, typename DestinationType>
+        template<typename SourceType, typename WeightType>
         struct ConnectionLoader
         {
-            explicit ConnectionLoader(std::ifstream& inFile) : mComplete(true), mInFile(inFile)
+            explicit ConnectionLoader(SourceType& source) : mComplete(true), mSource(source)
             {
             }
 
@@ -842,17 +1043,18 @@ namespace tinymind {
             bool mComplete;
 
         private:
-            DestinationType next()
+            WeightType next()
             {
-                DestinationType weight;
-                mComplete = detail::readWeight<SourceType>(mInFile, weight) && mComplete;
+                WeightType weight;
+                mComplete = mSource.next(weight) && mComplete;
 
                 return weight;
             }
 
-            std::ifstream& mInFile;
+            SourceType& mSource;
         };
 
+#if TINYMIND_ENABLE_HOSTED_IO
         struct ConnectionStorer
         {
             ConnectionStorer(std::ofstream& outFile, char const* const delimiter) : mOutFile(outFile), mDelimiter(delimiter)
@@ -875,6 +1077,7 @@ namespace tinymind {
             std::ofstream& mOutFile;
             char const* const mDelimiter;
         };
+#endif // TINYMIND_ENABLE_HOSTED_IO
 
         // The connections of every layer, in the order of the file.
         template<typename Visitor>
@@ -903,5 +1106,4 @@ namespace tinymind {
             }
         }
     };
-#endif // TINYMIND_ENABLE_HOSTED_IO
 }

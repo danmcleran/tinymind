@@ -23,8 +23,9 @@
 #pragma once
 
 // Text weight files that do not match the network: raw values outside the
-// format, files that are too short, and every layer of a KAN. Included by
-// nn_unit_test.cpp inside its test suite.
+// format, files that are too short or too long, lines that are not numbers,
+// and every layer of a KAN. The same weights from an array in memory. Included
+// by nn_unit_test.cpp inside its test suite.
 
 namespace weight_file_test
 {
@@ -44,6 +45,14 @@ namespace weight_file_test
     struct KanFunctions : public tinymind::KanTransferFunctions<V, Zero<V>, Outputs>
     {
     };
+
+    template<typename Source>
+    void checkParser(char const* const text, const typename tinymind::ValueParser<Source>::ParsedValueType expected)
+    {
+        typename tinymind::ValueParser<Source>::ParsedValueType parsed;
+        BOOST_TEST(tinymind::ValueParser<Source>::parse(text, parsed));
+        BOOST_TEST(parsed == expected);
+    }
 
     inline void write(char const* const path, const std::vector<std::string>& lines)
     {
@@ -94,6 +103,40 @@ namespace weight_file_test
         expected.back() = "0";
         BOOST_TEST(stored<Manager>(*net, path) == expected);
 
+        // One value more than the network has.
+        std::vector<std::string> longer(lines);
+        longer.push_back("1");
+        write(path, longer);
+        {
+            std::ifstream in(path);
+            BOOST_TEST(!(Manager::template loadNetworkWeights<Source, Destination>(*net, in)));
+        }
+
+        // Blank lines at the end and Windows line ends are not values.
+        std::vector<std::string> windows;
+        for (std::size_t i = 0; i < lines.size(); ++i)
+        {
+            windows.push_back(lines[i] + "\r");
+        }
+        windows.push_back("");
+        windows.push_back(" \r");
+        write(path, windows);
+        {
+            std::ifstream in(path);
+            BOOST_TEST((Manager::template loadNetworkWeights<Source, Destination>(*net, in)));
+        }
+
+        // A line that is not a number, first and last.
+        char const* const bad[5] = {"", "weight", "12 13", "12x", "nan"};
+        for (std::size_t i = 0; i < 10; ++i)
+        {
+            std::vector<std::string> broken(lines);
+            broken[(i < 5) ? 0 : (broken.size() - 1)] = bad[i % 5];
+            write(path, broken);
+            std::ifstream in(path);
+            BOOST_TEST(!(Manager::template loadNetworkWeights<Source, Destination>(*net, in)));
+        }
+
         std::ifstream missing("output/no_such_weight_file.txt");
         BOOST_TEST(!(Manager::template loadNetworkWeights<Source, Destination>(*net, missing)));
     }
@@ -115,6 +158,11 @@ namespace weight_file_test
             realOut.push_back((i % 5 == 0) ? "32767" : std::to_string((i < 128) ? i * 256 + 128 : 32767));
         }
         check<Manager, Q8_8, Q8_8, Net>(in, out);
+
+        // Real values in a file that is read as raw ones: each would be 0.
+        write("output/weight_file_limits.txt", std::vector<std::string>(count, "0.5"));
+        std::ifstream reals("output/weight_file_limits.txt");
+        BOOST_TEST(!(Manager::template loadNetworkWeights<Q8_8, Q8_8>(*net, reals)));
         check<Manager, double, Q8_8, Net>(realIn, realOut);
         check<Manager, float, Q8_8, Net>(realIn, realOut);
     }
@@ -123,20 +171,39 @@ namespace weight_file_test
 BOOST_AUTO_TEST_CASE(weight_file_values_are_limited_to_the_format)
 {
     using namespace weight_file_test;
-    typedef tinymind::ValueParser<Q8_8> Parser;
-    BOOST_TEST(Parser::parseValue("32767") == 32767);
-    BOOST_TEST(Parser::parseValue("32768") == 32767);
-    BOOST_TEST(Parser::parseValue("-32768") == -32768);
-    BOOST_TEST(Parser::parseValue("-32769") == -32768);
-    BOOST_TEST(Parser::parseValue("") == 0);
+    checkParser<Q8_8>("32767", 32767);
+    checkParser<Q8_8>("32768", 32767);
+    checkParser<Q8_8>("-32768", -32768);
+    checkParser<Q8_8>("-32769", -32768);
+    checkParser<Q8_8>(" +7 \t\r", 7);
     typedef tinymind::QValue<8, 8, false> UQ8_8;
-    BOOST_TEST(tinymind::ValueParser<UQ8_8>::parseValue("65536") == 65535);
-    BOOST_TEST(tinymind::ValueParser<UQ8_8>::parseValue("-1") == 0);
+    checkParser<UQ8_8>("65536", 65535);
+    checkParser<UQ8_8>("-1", 0);
     typedef tinymind::QValue<32, 32, true> Q32_32;
-    BOOST_TEST(tinymind::ValueParser<Q32_32>::parseValue("9223372036854775807") == INT64_MAX);
-    BOOST_TEST(tinymind::ValueParser<Q32_32>::parseValue("-9223372036854775809") == INT64_MIN);
+    checkParser<Q32_32>("9223372036854775807", INT64_MAX);
+    checkParser<Q32_32>("-9223372036854775809", INT64_MIN);
     typedef tinymind::QValue<8, 24, true> Q8_24;
-    BOOST_TEST(tinymind::ValueParser<Q8_24>::parseValue("2147483648") == 2147483647);
+    checkParser<Q8_24>("2147483648", 2147483647);
+    checkParser<double>("-1.5e2\r", -150.0);
+    checkParser<float>("0.25", 0.25f);
+
+    char const* const notRaw[6] = {"", " ", "0.5", "1e3", "-", "0x10"};
+    char const* const notReal[8] = {"", "-", "1,5", "1.5 2.5", "nan", "inf", "-inf", "1e999"};
+    for (std::size_t i = 0; i < 6; ++i)
+    {
+        int64_t raw = 1;
+        BOOST_TEST(!tinymind::ValueParser<Q8_8>::parse(notRaw[i], raw));
+        BOOST_TEST(raw == 0);
+    }
+    for (std::size_t i = 0; i < 8; ++i)
+    {
+        double real = 1.0;
+        float single = 1.0f;
+        BOOST_TEST(!tinymind::ValueParser<double>::parse(notReal[i], real));
+        BOOST_TEST(!tinymind::ValueParser<float>::parse(notReal[i], single));
+        BOOST_TEST(real == 0.0);
+        BOOST_TEST(single == 0.0f);
+    }
 }
 
 BOOST_AUTO_TEST_CASE(weight_file_too_short_is_reported)
@@ -184,4 +251,111 @@ BOOST_AUTO_TEST_CASE(weight_file_keeps_every_digit_of_a_kan)
     std::ifstream in(path);
     BOOST_TEST((Manager::loadNetworkWeights<double, double>(b, in)));
     BOOST_TEST(stored<Manager>(b, path) == lines);
+}
+
+namespace weight_file_test
+{
+    template<typename Element>
+    Element arrayElement(const std::size_t i);
+
+    template<>
+    inline int32_t arrayElement<int32_t>(const std::size_t i)
+    {
+        return (0 == i) ? 40000 : ((1 == i) ? -40000 : static_cast<int32_t>(i * 37) - 500);
+    }
+
+    template<>
+    inline int16_t arrayElement<int16_t>(const std::size_t i)
+    {
+        return static_cast<int16_t>(static_cast<int32_t>(i * 37) - 500);
+    }
+
+    template<>
+    inline double arrayElement<double>(const std::size_t i)
+    {
+        return (0 == i) ? 200.0 : (static_cast<double>(i) * 0.25 - 3.0);
+    }
+
+    template<>
+    inline float arrayElement<float>(const std::size_t i)
+    {
+        return static_cast<float>(arrayElement<double>(i));
+    }
+
+    template<>
+    inline Q8_8 arrayElement<Q8_8>(const std::size_t i)
+    {
+        return Q8_8(static_cast<Q8_8::FullWidthValueType>(i * 3 + 1));
+    }
+
+    template<typename Element>
+    std::string rawText(const Element value)
+    {
+        const int64_t raw = static_cast<int64_t>(value);
+        return std::to_string((raw > 32767) ? 32767 : ((raw < -32768) ? -32768 : raw));
+    }
+
+    inline std::string rawText(const double value)
+    {
+        return rawText<int64_t>(static_cast<int64_t>(value * 256.0));
+    }
+
+    inline std::string rawText(const float value)
+    {
+        return rawText(static_cast<double>(value));
+    }
+
+    inline std::string rawText(const Q8_8& value)
+    {
+        return std::to_string(value.getValue());
+    }
+
+    // The array must give the network that a file with the same values gives.
+    template<typename Manager, typename Net, typename Element>
+    void checkArray()
+    {
+        const std::size_t count = Manager::NumberOfWeights;
+        static Element weights[Manager::NumberOfWeights];
+        std::vector<std::string> expected;
+        for (std::size_t i = 0; i < count; ++i)
+        {
+            weights[i] = arrayElement<Element>(i);
+            expected.push_back(rawText(weights[i]));
+        }
+
+        std::unique_ptr<Net> net(new Net);
+        BOOST_TEST(stored<Manager>(*net, "output/weight_array.txt").size() == count);
+        Manager::setNetworkWeights(*net, weights);
+        BOOST_TEST(stored<Manager>(*net, "output/weight_array.txt") == expected);
+    }
+
+    template<typename Manager, typename Net>
+    void checkArrays()
+    {
+        checkArray<Manager, Net, int32_t>();
+        checkArray<Manager, Net, int16_t>();
+        checkArray<Manager, Net, double>();
+        checkArray<Manager, Net, float>();
+        checkArray<Manager, Net, Q8_8>();
+    }
+}
+
+BOOST_AUTO_TEST_CASE(weights_from_an_array)
+{
+    using namespace weight_file_test;
+    typedef tinymind::FixedPointTransferFunctions<Q8_8, Zero<Q8_8>, tinymind::SigmoidActivationPolicy<Q8_8>,
+                                                  tinymind::SigmoidActivationPolicy<Q8_8> > Functions;
+    typedef tinymind::FixedPointTransferFunctions<Q8_8, Zero<Q8_8>, tinymind::SigmoidActivationPolicy<Q8_8>,
+                                                  tinymind::SigmoidActivationPolicy<Q8_8>, 2> TwoOutputs;
+    typedef tinymind::NeuralNetwork<Q8_8, 2, tinymind::HiddenLayers<3, 2>, 1, Functions, false> Perceptron;
+    typedef tinymind::ElmanNeuralNetwork<Q8_8, 2, 3, 2, TwoOutputs, false> Elman;
+    typedef tinymind::GruNeuralNetwork<Q8_8, 2, tinymind::HiddenLayers<4, 3>, 1, Functions, false> Gru;
+    typedef tinymind::LstmNeuralNetwork<Q8_8, 3, tinymind::HiddenLayers<2>, 2, TwoOutputs, false> Lstm;
+    typedef tinymind::KolmogorovArnoldNetwork<Q8_8, 2, 3, 2, 1, KanFunctions<Q8_8, 1>, false, 1, 5, 1> Kan;
+    checkArrays<tinymind::NetworkPropertiesFileManager<Perceptron>, Perceptron>();
+    checkArrays<tinymind::NetworkPropertiesFileManager<Gru>, Gru>();
+    checkArrays<tinymind::RecurrentNetworkPropertiesFileManager<Elman>, Elman>();
+    checkArrays<tinymind::RecurrentNetworkPropertiesFileManager<Gru>, Gru>();
+    checkArrays<tinymind::RecurrentNetworkPropertiesFileManager<Lstm>, Lstm>();
+    checkArrays<tinymind::KanNetworkPropertiesFileManager<Kan>, Kan>();
 }
