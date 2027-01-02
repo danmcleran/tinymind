@@ -15,7 +15,7 @@ The [single-block encoder](transformer_encoder_int8.html) grown into an end-to-e
 - `QEmbedding` (`cpp/qembedding.hpp`) gathers int8 rows from a `[Vocab, E]` table by token id. A `nullptr` requantizer means the table already lives on the output activation grid (the common case — the embedding defines the grid the rest of the network calibrates to); a non-null requantizer rescales each gathered code onto a different downstream grid.
 - `QPositionalEncoding1D` (`cpp/qpositional.hpp`) injects token order by adding a per-position table to the embedding sequence. It is a thin wrapper over `QAdd`, binding the constant table as the second operand. The host-only `sinusoidalPositionalTable()` helper generates the fixed "Attention Is All You Need" encoding; a learned table imported from a trained model drops in unchanged.
 - Blocks are **grid-chained**: block N's output affine grid feeds block N+1's input grid directly, exactly as a real deployment stacks layers. Calibration is host-side over an 8-sample synthetic token dataset.
-- End-to-end error is ~1% of output range (pass threshold 40%) for the full embedding + positional + 2-block stack, with no QAT and no cross-layer equalization.
+- End-to-end error is ~0.7% of output range (pass threshold 40%) for the full embedding + positional + 2-block stack, with no QAT and no cross-layer equalization.
 
 ## Build and run
 
@@ -36,6 +36,6 @@ For standard (softmax) self-attention instead of the linear kernel, see the [sof
 
 ![int8 vs float parity for the transformer encoder stack]({{ site.baseurl }}/assets/plots/transformer_encoder_stack_int8.png)
 
-Left panel overlays the float reference against the int8-dequantized output across all 64 elements — the two tracks are nearly indistinguishable. Right panel shows the per-element absolute error, all under ~0.034, consistent with the ~1% of output range for this embedding + positional + 2-block int8 stack.
+Left panel overlays the float reference against the int8-dequantized output across all 64 elements — the two tracks are nearly indistinguishable. Right panel shows the per-element absolute error, all under 0.02, consistent with the ~0.7% of output range for this embedding + positional + 2-block int8 stack.
 
 [Source on GitHub](https://github.com/danmcleran/tinymind/tree/master/examples/transformer_encoder_stack_int8)

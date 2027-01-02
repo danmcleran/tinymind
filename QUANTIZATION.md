@@ -187,7 +187,7 @@ Each phase = self-contained PR. Builds on prior. Ships with regression corner + 
 - `cpp/include/qcalibration.hpp` additions:
   - `foldBatchNorm(conv_w, conv_b, bn_gamma, bn_beta, bn_mean, bn_var, eps)` → fused conv weights/bias. Host-only, gated on `FLOAT && STD`.
 - `cpp/qbatchnorm.hpp` — standalone int8 batchnorm for cases that cannot fold (post-pool BN). Per-channel scale + shift.
-- `cpp/qlayernorm.hpp` — int8 LayerNorm: integer mean + rsqrt LUT or Newton iteration. Required for transformer.
+- `cpp/qlayernorm.hpp` — int8 LayerNorm: exact integer row statistics, one integer square root and one division per row. Required for transformer.
 - `cpp/qsoftmax.hpp` — int8 → int8 softmax. exp LUT + integer normalize. Output scale fixed 1/256, zero_point = -128 (TFLite convention).
 
 **Tests:** per-layer parity vs float reference (max abs error ≤ 1 on int8 grid). Fold-pass regression: float Conv+BN vs int8 fused Conv must agree pre-quantization.
@@ -240,7 +240,7 @@ Each phase = self-contained PR. Builds on prior. Ships with regression corner + 
 
 **Embedded regression:** `quant_freestanding` corner now exercises `QFFT1D`, `QAttention1D`, `QAttentionSoftmax1D`, and `QMultiHeadLinearAttention1D` so the new headers stay free of `<cmath>` / `<type_traits>` / stdlib.
 
-**Example:** `examples/transformer_encoder_int8/` — single encoder block (LayerNorm + linear attention + Add + LayerNorm + Dense+ReLU+Dense + Add). Calibrates every intermediate tensor on a small synthetic dataset, quantizes weights and biases, runs end-to-end on int8 and reports max-abs error vs the float reference (~2 % of output range on the bundled dataset; tolerance set at 40 %).
+**Example:** `examples/transformer_encoder_int8/` — single encoder block (LayerNorm + linear attention + Add + LayerNorm + Dense+ReLU+Dense + Add). Calibrates every intermediate tensor on a small synthetic dataset, quantizes weights and biases, runs end-to-end on int8 and reports max-abs error vs the float reference (~0.7 % of output range on the bundled dataset; tolerance set at 40 %).
 
 **Success criteria:** transformer encoder block runs int8 end-to-end. ✓ shipped. QFFT magnitude spectrum tracks float DFT within ~0.5 dB on the bundled sinusoid. ✓ shipped.
 

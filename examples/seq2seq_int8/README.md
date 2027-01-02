@@ -65,7 +65,7 @@ make plot       # int8/float overlay + per-element error PNG
 The driver builds the identical encoder+decoder in float, calibrates every
 activation tensor on a small synthetic source/target token dataset
 (post-training, per-tensor), builds the int8 layers, and prints the
-worst-case max-abs error after dequantization (~0.7% of the output range on
+worst-case max-abs error after dequantization (~0.6% of the output range on
 the bundled data).
 
 Cross-attention reads two different affine grids — Q from the decoder hidden

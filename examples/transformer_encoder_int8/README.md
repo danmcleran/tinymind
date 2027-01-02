@@ -52,7 +52,7 @@ fused-clamp pattern used elsewhere in the Q* family.
 
 After `make run`, with the bundled synthetic dataset:
 
-- block end-to-end max-abs error: ~2 % of output dynamic range (8 samples)
+- block end-to-end max-abs error: ~0.7 % of output dynamic range (8 samples)
 
 Pass threshold is 40 % of the dynamic range — generous because this is a
 six-stage int8 chain (LN, Attn, Add, LN, FFN, Add) with no QAT and no

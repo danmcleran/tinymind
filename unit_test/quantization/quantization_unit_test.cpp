@@ -149,7 +149,6 @@ using tinymind::QBatchNormChannelParams;
 using tinymind::QLayerNorm1D;
 using tinymind::QSoftmax1D;
 using tinymind::qIntegerSqrt64;
-using tinymind::qInvSqrtQ30;
 #if TINYMIND_ENABLE_FLOAT && TINYMIND_ENABLE_STD
 using tinymind::quantizeMultiplier;
 using tinymind::AffineParams;
@@ -4162,24 +4161,27 @@ BOOST_AUTO_TEST_CASE(qinteger_sqrt_basic)
     BOOST_TEST(qIntegerSqrt64(65025u) == 255u);
 }
 
-BOOST_AUTO_TEST_CASE(qinv_sqrt_q30_matches_float)
+BOOST_AUTO_TEST_CASE(qlayernorm_inverse_root_parity)
 {
-    // Spot-check qInvSqrtQ30 against the float reference 1/sqrt(x). The
-    // representation is Q1.30 (so the int value = real / 2^30).
-    const uint32_t inputs[] = {1u, 4u, 16u, 100u, 10000u, 65025u};
-    for (uint32_t x : inputs)
+    // mantissa * 2^(exponent - 55) against 1 / sqrt(x), with and without a
+    // fraction, up to the largest x that a row can have.
+    const uint64_t whole[] = {0u, 1u, 2u, 3u, 100u, 65025u, 1u << 30, UINT64_C(1) << 40, UINT64_C(1) << 62, UINT64_C(1) << 63};
+    const uint32_t fraction[] = {0u, 1u, 32768u, 65535u};
+    for (const uint64_t w : whole)
     {
-        const uint32_t q = qInvSqrtQ30(x);
-        const double real = static_cast<double>(q) /
-                            static_cast<double>(1u << 30);
-        const double ref = 1.0 / std::sqrt(static_cast<double>(x));
-        // 14 bits of sqrt precision through the Newton iteration, so
-        // 0.1% relative error is comfortable for everything except x=1
-        // where Q1.30 saturates.
-        const double rel = std::fabs(real - ref) / ref;
-        BOOST_TEST(rel < 0.01,
-                   "x=" << x << " q=" << q << " real=" << real
-                        << " ref=" << ref);
+        for (const uint32_t f : fraction)
+        {
+            const tinymind::detail::RowInverseRoot got = tinymind::detail::RowInverseRoot::of(w, f);
+            if ((w == 0u) && (f == 0u))
+            {
+                BOOST_TEST(got.mantissa == 0u);
+                continue;
+            }
+            const double want = 1.0 / std::sqrt(static_cast<double>(w) + static_cast<double>(f) / 65536.0);
+            const double value = std::ldexp(static_cast<double>(got.mantissa), static_cast<int>(got.exponent) - 55);
+            BOOST_TEST(std::fabs(value - want) <= want * std::ldexp(1.0, -23));
+            BOOST_TEST(got.exponent <= 39u);
+        }
     }
 }
 
@@ -4369,7 +4371,7 @@ BOOST_AUTO_TEST_CASE(qlayernorm_constant_row_emits_zero_plus_beta)
     QLayerNorm1D<int8_t, int8_t, R, F> ln;
     ln.gamma = gamma_int;
     ln.beta = beta_int;
-    ln.epsilon_q = 1;
+    ln.epsilon_q16 = 1;
     ln.output_multiplier = out_mult;
     ln.output_shift = out_shift;
     ln.output_zero_point = 0;
@@ -4389,9 +4391,7 @@ BOOST_AUTO_TEST_CASE(qlayernorm_constant_row_emits_zero_plus_beta)
 BOOST_AUTO_TEST_CASE(qlayernorm_parity_vs_float_reference)
 {
     // Drive a single-row LayerNorm and check that the int8 output is
-    // within a few ulps of the rounded float reference. eps quantized
-    // to var_q domain is small (rounds to 1 here); both gamma and beta
-    // are non-trivial.
+    // the rounded float reference.
     constexpr std::size_t R = 1, F = 8;
 
     const float input_scale = 0.1f;
@@ -4411,12 +4411,12 @@ BOOST_AUTO_TEST_CASE(qlayernorm_parity_vs_float_reference)
     int32_t out_mult = 0;
     int32_t out_shift = 0;
     buildQLayerNormOutputParams(output_scale, out_mult, out_shift);
-    const int32_t eps_q = quantizeLayerNormEpsilon(1e-5f, input_scale);
+    const int64_t eps_q = quantizeLayerNormEpsilon(1e-5f, input_scale);
 
     QLayerNorm1D<int8_t, int8_t, R, F> ln;
     ln.gamma = gamma_int;
     ln.beta = beta_int;
-    ln.epsilon_q = eps_q;
+    ln.epsilon_q16 = eps_q;
     ln.output_multiplier = out_mult;
     ln.output_shift = out_shift;
     ln.output_zero_point = static_cast<int8_t>(output_zp);
@@ -4458,10 +4458,7 @@ BOOST_AUTO_TEST_CASE(qlayernorm_parity_vs_float_reference)
                                   static_cast<int>(expect));
         if (diff > max_err) max_err = diff;
     }
-    // Phase 11 tolerance is "max abs error <= 1 on int8 grid" in spirit;
-    // the integer rsqrt + per-element rescale stack can drift one ulp
-    // further on small-magnitude features, so allow 3.
-    BOOST_TEST(max_err <= 3);
+    BOOST_TEST(max_err == 0);
 }
 
 BOOST_AUTO_TEST_CASE(qsoftmax_parity_vs_float_reference)
@@ -6258,33 +6255,6 @@ BOOST_AUTO_TEST_CASE(qpool_rounded_divide_zero_denominator)
     BOOST_TEST(tinymind::detail::roundedDivide(-7, 0) == 0);
     BOOST_TEST(tinymind::detail::roundedDivide(5, 2) == 3);    // half away from zero
     BOOST_TEST(tinymind::detail::roundedDivide(-5, 2) == -3);
-}
-
-// QLayerNorm1D variance saturation: with wide (int32) input storage the per-row
-// sum of squared deviations / N can exceed INT32_MAX, exercising the int64->
-// int32 clamp on var_q (unreachable with the int8 deployable config).
-BOOST_AUTO_TEST_CASE(qlayernorm_variance_saturates_int32)
-{
-    typedef tinymind::QLayerNorm1D<int32_t, int8_t, 1, 4> LN;
-    int16_t gamma[4] = { 16384, 16384, 16384, 16384 };   // Q1.14 == 1.0
-    int32_t beta[4]  = { 0, 0, 0, 0 };
-
-    LN ln;
-    ln.gamma = gamma; ln.beta = beta;
-    ln.epsilon_q = 1;
-    ln.output_multiplier = static_cast<int32_t>(1) << 30;
-    ln.output_shift = 0;
-    ln.output_zero_point = 0; ln.qmin = -128; ln.qmax = 127;
-
-    // Mean 0, huge deviations: ssum/N = 1e12 > INT32_MAX -> var_q clamps.
-    int32_t in[4]  = { 1000000, -1000000, 1000000, -1000000 };
-    int8_t  out[4] = { 0, 0, 0, 0 };
-    ln.forward(in, out);
-    for (int i = 0; i < 4; ++i)
-    {
-        BOOST_TEST(out[i] >= -128);
-        BOOST_TEST(out[i] <= 127);
-    }
 }
 
 // ============================================================================
@@ -9815,6 +9785,7 @@ BOOST_AUTO_TEST_CASE(qstatic_gbdt_policies_match_qgbdt)
 #include "qsum16x8_tests.hpp"
 #include "qexactsum_tests.hpp"
 #include "qbiassum_tests.hpp"
+#include "qlayernorm_tests.hpp"
 #include "qhostvalues_tests.hpp"
 #include "qusablescales_tests.hpp"
 #include "qstatedlimits_tests.hpp"

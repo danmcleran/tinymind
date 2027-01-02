@@ -680,7 +680,7 @@ bool exerciseQuantPipeline()
     tinymind::QLayerNorm1D<Q, Q, 1, 4> qln;
     qln.gamma = ln_gamma;
     qln.beta  = ln_beta;
-    qln.epsilon_q = 1;
+    qln.epsilon_q16 = 1;
     qln.output_multiplier = static_cast<int32_t>(1) << 30;
     qln.output_shift = 0;
     qln.output_zero_point = 0;
