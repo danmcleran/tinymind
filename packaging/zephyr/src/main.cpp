@@ -26,7 +26,7 @@
 #include <zephyr/kernel.h>
 #include <zephyr/sys/printk.h>
 
-#include "tanhValues16Bit.hpp"
+#include <tinymind/tanhValues16Bit.hpp>
 #include "tinymind_selftest.hpp"
 
 #if !TINYMIND_ENABLE_QUANTIZATION || !TINYMIND_USE_TANH_8_8

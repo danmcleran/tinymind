@@ -31,6 +31,11 @@
 #   target_link_libraries(app PRIVATE tinymind::tinymind)
 #   target_compile_definitions(app PRIVATE TINYMIND_ENABLE_QUANTIZATION=1)
 #
+# and include the headers as <tinymind/qdense.hpp>. Their names without the
+# directory work too ("qdense.hpp"), which puts cpp/ and cpp/include/ on the
+# include path, and with them such general names as log.hpp and error.hpp. Turn
+# TINYMIND_FLAT_HEADERS off if your project has headers of the same names.
+#
 # The feature macros (TINYMIND_ENABLE_*, see cpp/include/tinymind_platform.hpp)
 # all default to 0, a freestanding build. Set them on your own target, or turn
 # on the TINYMIND_ENABLE_* options below to have tinymind::tinymind carry them
@@ -50,7 +55,7 @@ if(ESP_PLATFORM)
     # Set feature macros and table flags for the whole project with
     # idf_build_set_property(COMPILE_DEFINITIONS ... APPEND) before project().
     idf_component_register(SRCS "cpp/lookupTables.cpp"
-                           INCLUDE_DIRS "cpp" "cpp/include")
+                           INCLUDE_DIRS "cpp" "cpp/include" "src")
     return()
 endif()
 
@@ -77,13 +82,45 @@ endforeach()
 set(TINYMIND_LOOKUP_TABLES "" CACHE STRING
     "Lookup tables tinymind::lookup_tables compiles, as a list of TINYMIND_USE_* names (for example TINYMIND_USE_TANH_8_8)")
 
+option(TINYMIND_FLAT_HEADERS "Put the headers on the include path without the tinymind/ directory as well" ON)
+
+# tinymind/<name>.hpp for every header, in the build tree; and, to install
+# next to the headers of cpp/, one for each header of cpp/include/.
+set(tinymind_prefix_dir ${CMAKE_CURRENT_BINARY_DIR}/prefixed)
+set(tinymind_install_dir ${CMAKE_CURRENT_BINARY_DIR}/prefixed_install)
+function(tinymind_forward_header path target)
+    set(text "#pragma once\n#include \"${target}\"\n")
+    set(current "")
+    if(EXISTS "${path}")
+        file(READ "${path}" current)
+    endif()
+    if(NOT current STREQUAL text)
+        file(WRITE "${path}" "${text}")
+    endif()
+endfunction()
+file(GLOB tinymind_headers CONFIGURE_DEPENDS cpp/*.hpp)
+file(GLOB tinymind_core_headers CONFIGURE_DEPENDS cpp/include/*.hpp)
+foreach(header IN LISTS tinymind_headers tinymind_core_headers)
+    get_filename_component(name ${header} NAME)
+    tinymind_forward_header(${tinymind_prefix_dir}/tinymind/${name} ${header})
+endforeach()
+foreach(header IN LISTS tinymind_core_headers)
+    get_filename_component(name ${header} NAME)
+    tinymind_forward_header(${tinymind_install_dir}/${name} include/${name})
+endforeach()
+
 add_library(tinymind INTERFACE)
 add_library(tinymind::tinymind ALIAS tinymind)
 target_include_directories(tinymind INTERFACE
-    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/cpp>
-    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/cpp/include>
-    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/tinymind>
-    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/tinymind/include>)
+    $<BUILD_INTERFACE:${tinymind_prefix_dir}>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
+if(TINYMIND_FLAT_HEADERS)
+    target_include_directories(tinymind INTERFACE
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/cpp>
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/cpp/include>
+        $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/tinymind>
+        $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/tinymind/include>)
+endif()
 target_compile_features(tinymind INTERFACE cxx_std_14)
 foreach(feature IN LISTS TINYMIND_FEATURES)
     if(TINYMIND_ENABLE_${feature})
@@ -106,6 +143,8 @@ endif()
 install(DIRECTORY cpp/
         DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/tinymind
         FILES_MATCHING PATTERN "*.hpp" PATTERN "*.h")
+install(DIRECTORY ${tinymind_install_dir}/
+        DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/tinymind)
 install(TARGETS ${tinymind_targets}
         EXPORT tinymindTargets
         ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})

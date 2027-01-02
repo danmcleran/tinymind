@@ -24,7 +24,7 @@
 
 if(CONFIG_TINYMIND)
     set(TINYMIND_DIR ${ZEPHYR_CURRENT_MODULE_DIR})
-    zephyr_include_directories(${TINYMIND_DIR}/cpp ${TINYMIND_DIR}/cpp/include)
+    zephyr_include_directories(${TINYMIND_DIR}/cpp ${TINYMIND_DIR}/cpp/include ${TINYMIND_DIR}/src)
 
     if(CONFIG_TINYMIND_QUANTIZATION)
         zephyr_compile_definitions(TINYMIND_ENABLE_QUANTIZATION=1)

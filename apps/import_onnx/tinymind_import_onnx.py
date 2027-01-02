@@ -2521,6 +2521,12 @@ def check_layer_graph(graph, inits, layers: list[OnnxQuantizedLayer]) -> None:
 # ----------------------------------------------------------------------------
 
 
+def library_include(header: str, include_dir: str = "") -> str:
+    """The #include line for a library header: "header", or
+    <include_dir/header>."""
+    return f"#include <{include_dir}/{header}>" if include_dir else f'#include "{header}"'
+
+
 def _fmt_int_array(name: str, values, cpp_type: str, per_line: int = 12) -> str:
     vs = list(values)
     lines: list[str] = []

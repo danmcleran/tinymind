@@ -355,6 +355,10 @@ class FrontendCase(unittest.TestCase):
         spec = tf_frontend.parse_frontend(blob)
         with open(os.path.join(d, "frontend.hpp"), "w") as fh:
             fh.write(tf_frontend.emit_frontend_header(spec, "fe_test", tag + ".tflite"))
+        plain = tf_frontend.emit_frontend_header(spec, "fe_test", tag + ".tflite").splitlines()
+        prefixed = tf_frontend.emit_frontend_header(spec, "fe_test", tag + ".tflite", "tinymind").splitlines()
+        self.assertEqual([(a, b) for a, b in zip(plain, prefixed) if a != b],
+                         [('#include "qmicrofrontend.hpp"', "#include <tinymind/qmicrofrontend.hpp>")])
         with open(os.path.join(d, "driver.cpp"), "w") as fh:
             fh.write(DRIVER)
         exe = os.path.join(d, "driver")

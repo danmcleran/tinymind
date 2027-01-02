@@ -3085,9 +3085,14 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
                       adapt: Optional[list] = None, adapt_pixel_step: int = 1,
                       overlap=True, overlap_band_rows: int = 1, lut_palettes: bool = True,
                       uncertainty: bool = False, fomo: Optional[int] = None,
-                      row_stream=False, reconstruction: bool = False) -> GeneratedModel:
+                      row_stream=False, reconstruction: bool = False, include_dir: str = "") -> GeneratedModel:
     """Write model.hpp for parsed records whose constants weights_header
     (written by emit_weights_header with the same namespace) holds.
+
+    include_dir: the directory the library's headers are included from:
+    "tinymind" writes `#include <tinymind/qdense.hpp>`, for a project that
+    does not have cpp/ itself on its include path; "" (the default) writes
+    `#include "qdense.hpp"`.
 
     overlap: let a convolution or pooling layer whose input dies with it
     write its output over that input, starting far enough below it that no
@@ -3483,7 +3488,7 @@ def emit_model_header(path: str, namespace: str, layers, weights_header: str,
     p.append("\n#pragma once\n\n#include <cstddef>\n#include <cstdint>\n"
              + ("#include <new>\n" if detection else "") + "\n")
     for hdr in includes:
-        p.append(f'#include "{hdr}"\n')
+        p.append(ti.library_include(hdr, include_dir) + "\n")
     if weights_blob:
         p.append("\n")
     else:
@@ -4319,11 +4324,14 @@ def import_onnx_model_with_code(model_path: str, weights_path: str, model_header
                                 trainable: Optional[dict] = None, train_value_type: str = "float",
                                 adapt: Optional[list] = None, adapt_pixel_step: int = 1,
                                 overlap=True, overlap_band_rows: int = 1, uncertainty: bool = False,
-                                fomo: Optional[int] = None, row_stream=False, reconstruction: bool = False):
+                                fomo: Optional[int] = None, row_stream=False, reconstruction: bool = False,
+                                include_dir: str = ""):
     """Parse an ONNX model and write both the weights header and model.hpp.
     Returns (layers, GeneratedModel). streaming: write step() instead of
     forward() (see plan_stream). weights_blob: model.hpp binds its trained
     values from a weight blob (GeneratedModel.blob; see emit_model_header).
+    include_dir: "tinymind" includes the library as <tinymind/...> (see
+    emit_model_header).
     reconstruction: the model is an autoencoder; also write
     modelReconstructionError() (see emit_model_header). Its input and output
     must be vectors or maps of one shape: tinymind's maps are NHWC, so a
@@ -4340,5 +4348,6 @@ def import_onnx_model_with_code(model_path: str, weights_path: str, model_header
                                   train_value_type=train_value_type, adapt=adapt,
                                   adapt_pixel_step=adapt_pixel_step, overlap=overlap,
                                   overlap_band_rows=overlap_band_rows, uncertainty=uncertainty, fomo=fomo,
-                                  row_stream=row_stream, reconstruction=reconstruction)
+                                  row_stream=row_stream, reconstruction=reconstruction,
+                                  include_dir=include_dir)
     return layers, generated

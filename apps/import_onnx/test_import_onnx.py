@@ -1442,6 +1442,30 @@ class GraphModels(unittest.TestCase):
         with self.assertRaises(subprocess.CalledProcessError):
             compile_model(layers, self.workdir, "stack_over", extra=[limit[0].format(269)])
 
+    def test_include_dir(self):
+        """include_dir="tinymind": the model compiles with no include path
+        that holds the headers' plain names."""
+        net = nn.Sequential(nn.Conv2d(2, 3, 3, padding=1), nn.ReLU(), nn.Flatten(), nn.Linear(48, 4))
+        path = export_and_quantize(net, (1, 2, 4, 4), self.workdir, "QDQ", False, "incdir")
+        only = os.path.join(self.workdir, "only_prefix")
+        os.makedirs(only)
+        os.symlink(os.path.join(REPO, "src", "tinymind"), os.path.join(only, "tinymind"))
+
+        def syntax(include_dir):
+            weights, model = (os.path.join(self.workdir, f"incdir_{kind}.hpp") for kind in ("w", "m"))
+            cg.import_onnx_model_with_code(path, weights, model, "incdir", include_dir=include_dir)
+            src = os.path.join(self.workdir, "incdir.cpp")
+            with open(src, "w") as f:
+                f.write('#include "incdir_m.hpp"\nint main() { return 0; }\n')
+            return subprocess.run([GXX, "-std=c++14", "-Wall", "-Wextra", "-Werror", "-fsyntax-only",
+                                   "-DTINYMIND_ENABLE_QUANTIZATION=1", "-I" + only, src],
+                                  capture_output=True, text=True)
+        built = syntax("tinymind")
+        self.assertEqual(built.returncode, 0, built.stderr)
+        plain = syntax("")
+        self.assertNotEqual(plain.returncode, 0)
+        self.assertIn("No such file", plain.stderr)
+
     def test_window_larger_than_its_input(self):
         """PyTorch's ceil_mode can export a pool whose output ONNX Runtime
         makes empty."""

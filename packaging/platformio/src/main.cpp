@@ -26,7 +26,7 @@
 // result and returns it; on the F411 it is only built.
 
 #include <tinymind.h>
-#include "tanhValues16Bit.hpp"
+#include <tinymind/tanhValues16Bit.hpp>
 #include "../../selftest/tinymind_selftest.hpp"
 
 #if !defined(__arm__)
