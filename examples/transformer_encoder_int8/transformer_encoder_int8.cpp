@@ -451,15 +451,16 @@ int main(int argc, char** argv)
     // LayerNorm 1: input -> ln1.
     int16_t gamma1_q[E];
     int32_t beta1_q[E];
-    quantizeLayerNormGamma(gamma1, E, gamma1_q);
+    int32_t gammaExponent1 = 0;
+    quantizeLayerNormGamma(gamma1, E, gamma1_q, gammaExponent1);
     quantizeLayerNormBeta(beta1, E, p_ln1.scale, beta1_q);
     int32_t ln1_out_mult = 0, ln1_out_shift = 0;
-    buildQLayerNormOutputParams(p_ln1.scale, ln1_out_mult, ln1_out_shift);
+    buildQLayerNormOutputParams(p_ln1.scale, gammaExponent1, ln1_out_mult, ln1_out_shift);
 
     QLayerNorm1D<int8_t, int8_t, S, E> qln1;
     qln1.gamma = gamma1_q;
     qln1.beta = beta1_q;
-    qln1.epsilon_q = quantizeLayerNormEpsilon(ln_eps, p_in.scale);
+    qln1.epsilon_q16 = quantizeLayerNormEpsilon(ln_eps, p_in.scale);
     qln1.output_multiplier = ln1_out_mult;
     qln1.output_shift = ln1_out_shift;
     qln1.output_zero_point = static_cast<int8_t>(p_ln1.zero_point);
@@ -469,15 +470,16 @@ int main(int argc, char** argv)
     // LayerNorm 2: skip1 -> ln2.
     int16_t gamma2_q[E];
     int32_t beta2_q[E];
-    quantizeLayerNormGamma(gamma2, E, gamma2_q);
+    int32_t gammaExponent2 = 0;
+    quantizeLayerNormGamma(gamma2, E, gamma2_q, gammaExponent2);
     quantizeLayerNormBeta(beta2, E, p_ln2.scale, beta2_q);
     int32_t ln2_out_mult = 0, ln2_out_shift = 0;
-    buildQLayerNormOutputParams(p_ln2.scale, ln2_out_mult, ln2_out_shift);
+    buildQLayerNormOutputParams(p_ln2.scale, gammaExponent2, ln2_out_mult, ln2_out_shift);
 
     QLayerNorm1D<int8_t, int8_t, S, E> qln2;
     qln2.gamma = gamma2_q;
     qln2.beta = beta2_q;
-    qln2.epsilon_q = quantizeLayerNormEpsilon(ln_eps, p_skip1.scale);
+    qln2.epsilon_q16 = quantizeLayerNormEpsilon(ln_eps, p_skip1.scale);
     qln2.output_multiplier = ln2_out_mult;
     qln2.output_shift = ln2_out_shift;
     qln2.output_zero_point = static_cast<int8_t>(p_ln2.zero_point);

@@ -5,8 +5,8 @@
  * baked in as const arrays by the offline importers, so there is no parser to
  * fuzz. The real input-dependent risk is *arithmetic* in the int8 layers fed
  * adversarial activation tensors and quantization parameters: the exact class
- * of bug that fixed-input unit tests miss (e.g. the int32 overflow in
- * QLayerNorm's gamma multiply that only a near-zero-variance row triggers).
+ * of bug that fixed-input unit tests miss (e.g. an int32
+ * overflow that only a near-zero-variance row triggers).
  *
  * This harness drives QLayerNorm1D::forward with fuzz-derived input, gamma,
  * beta and output scale, under ASan+UBSan. Short/empty inputs decay to
@@ -16,17 +16,13 @@
  * not artifacts of impossible parameter values.
  *
  * Properties checked on every input (a failure traps):
- *   1. Accuracy: given the kernel's integer row mean and variance (the two
- *      documented integer roundings), each output is within a derived error
- *      bound of gamma * (x - mean) / sqrt(var + eps) + beta computed in
- *      double. The bound covers the Q30 inverse square root, the Q14
- *      normalized value, the Q28 product clamp and the output rounding, so
- *      a scaling, sign or indexing error lands far outside it.
+ *   1. Accuracy: each output is the exact value of
+ *      gamma * (x - mean) / sqrt(var + eps) + beta, rounded to the nearest
+ *      output step and clamped.
  *   2. Constant rows: a row with zero variance outputs exactly
  *      clamp(beta + zero point) for each feature.
- *   3. Shift invariance: adding a constant to a row whose sum keeps its
- *      sign leaves the output unchanged bit for bit (the mean rounds half
- *      away from zero, so the constant passes through it exactly).
+ *   3. Shift invariance: adding a constant to a row leaves the output
+ *      unchanged bit for bit.
  *
  * Build/run: see fuzz/Makefile (`make fuzz` / `make fuzz-ci`).
  *
@@ -35,6 +31,7 @@
 #include <cstddef>
 #include <cstdint>
 
+#include <algorithm>
 #include <cmath>
 
 #include "qlayernorm.hpp"
@@ -81,19 +78,19 @@ void run(ByteReader& br)
     // A small positive output scale spanning the realistic range.
     const float output_scale = br.f(1.0f / 4096.0f, 1.0f);
 
-    quantizeLayerNormGamma(gamma_f, F, gamma_int);
+    int32_t gamma_exponent = 0;
+    TINYMIND_FUZZ_CHECK(quantizeLayerNormGamma(gamma_f, F, gamma_int, gamma_exponent));
     quantizeLayerNormBeta(beta_f, F, output_scale, beta_int);
 
     int32_t out_mult = 0;
     int32_t out_shift = 0;
-    buildQLayerNormOutputParams(output_scale, out_mult, out_shift);
+    buildQLayerNormOutputParams(output_scale, gamma_exponent, out_mult, out_shift);
 
     QLayerNorm1D<int8_t, int8_t, R, F> ln;
     ln.gamma = gamma_int;
     ln.beta = beta_int;
-    // epsilon down to 1 keeps inv-sqrt finite while letting near-zero variance
-    // drive inv_stddev as large as the fixed-point domain allows.
-    ln.epsilon_q = static_cast<int32_t>(br.u8()) + 1;
+    // Any power of two from the smallest epsilon to the largest.
+    ln.epsilon_q16 = static_cast<int64_t>(1) << (br.u8() % 47u);
     ln.output_multiplier = out_mult;
     ln.output_shift = out_shift;
     ln.output_zero_point = 0;
@@ -112,47 +109,29 @@ void run(ByteReader& br)
     ln.forward(input, output);
     tinymind_fuzz::emit(output, sizeof(output));
 
-    const int32_t N = static_cast<int32_t>(F);
     for (std::size_t r = 0; r < R; ++r)
     {
         const int8_t* in  = input  + r * F;
         const int8_t* out = output + r * F;
 
-        // The kernel's integer statistics: mean rounded half away from zero,
-        // variance (about that mean) rounded half up.
-        int64_t sum = 0;
-        for (std::size_t i = 0; i < F; ++i) { sum += in[i]; }
-        const int64_t bias = (sum >= 0) ? (N / 2) : -(N / 2);
-        const int32_t mean_q = static_cast<int32_t>((sum + bias) / N);
-        int64_t ssum = 0;
-        for (std::size_t i = 0; i < F; ++i)
-        {
-            const int64_t dev = in[i] - mean_q;
-            ssum += dev * dev;
-        }
-        const int64_t var_q = (ssum + N / 2) / N;
-        const double denom = std::sqrt(static_cast<double>(var_q + ln.epsilon_q));
+        double mean = 0.0;
+        for (std::size_t i = 0; i < F; ++i) { mean += in[i]; }
+        mean /= static_cast<double>(F);
+        double variance = 0.0;
+        for (std::size_t i = 0; i < F; ++i) { variance += (in[i] - mean) * (in[i] - mean); }
+        variance /= static_cast<double>(F);
+        const double epsilon = std::min(static_cast<double>(ln.epsilon_q16) / 65536.0, std::ldexp(1.0, 30));
+        const double denom = std::sqrt(variance + epsilon);
 
         for (std::size_t i = 0; i < F; ++i)
         {
-            const double normalized = static_cast<double>(in[i] - mean_q) / denom;
-            const double gamma_real = static_cast<double>(gamma_int[i]) / 16384.0;
-            double weighted = normalized * gamma_real;
-            // The kernel holds gamma * normalized as an int32 Q28 value.
-            if (weighted > 8.0)  { weighted = 8.0; }
-            if (weighted < -8.0) { weighted = -8.0; }
-            double want = weighted / static_cast<double>(output_scale) +
+            const double gamma_real = std::ldexp(static_cast<double>(gamma_int[i]), gamma_exponent - 14);
+            double want = gamma_real * (in[i] - mean) / denom / static_cast<double>(output_scale) +
                           static_cast<double>(beta_int[i]) +
                           static_cast<double>(ln.output_zero_point);
             if (want < -128.0) { want = -128.0; }
             if (want > 127.0)  { want = 127.0; }
-
-            // Error of the Q14 normalized value: the inverse square root is
-            // within 2^-13 relative, plus one unit of the floor.
-            const double q14_error = (2.0 * std::fabs(normalized) + 2.0) / 16384.0;
-            const double bound = q14_error * std::fabs(gamma_real) /
-                                 static_cast<double>(output_scale) + 1.0;
-            TINYMIND_FUZZ_CHECK(std::fabs(static_cast<double>(out[i]) - want) <= bound);
+            TINYMIND_FUZZ_CHECK(std::fabs(static_cast<double>(out[i]) - want) <= 0.501);
 
             if (constant_rows)
             {
@@ -164,21 +143,16 @@ void run(ByteReader& br)
         }
     }
 
-    // Shift every row by one constant, kept only where each row's sum keeps
-    // its sign (so its mean rounds the same way) and every value stays in
+    // Shift every row by one constant, kept only where every value stays in
     // range.
     int32_t delta = (static_cast<int32_t>(br.u8()) % 33) - 16;
     for (std::size_t r = 0; r < R && delta != 0; ++r)
     {
-        int64_t sum = 0;
         for (std::size_t i = 0; i < F; ++i)
         {
             const int32_t moved = static_cast<int32_t>(input[r * F + i]) + delta;
             if (moved < -128 || moved > 127) { delta = 0; }
-            sum += input[r * F + i];
         }
-        const int64_t moved_sum = sum + static_cast<int64_t>(delta) * N;
-        if ((sum >= 0) != (moved_sum >= 0)) { delta = 0; }
     }
     int8_t shifted_in[R * F];
     int8_t shifted_out[R * F];

@@ -51,4 +51,4 @@ make plot       # int8/float overlay + per-element error PNG
 Built with `-DTINYMIND_ENABLE_QUANTIZATION=1` (plus `FLOAT=1 STD=1` for host
 calibration). Tolerance is 50% of output range (looser than the linear
 variant's 40% — softmax compounds more int8 stages); the bundled run lands at
-~0.9% max-abs error vs float.
+~0.7% max-abs error vs float.

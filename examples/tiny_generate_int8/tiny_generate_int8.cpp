@@ -370,11 +370,12 @@ int main(int argc, char** argv)
     auto buildLN = [&](auto& ln, const float* g, const float* b, int16_t* gq, int32_t* bq,
                        const AffineParams& pin, const AffineParams& pout)
     {
-        quantizeLayerNormGamma(g, E, gq);
+        int32_t gammaExponent = 0;
+        quantizeLayerNormGamma(g, E, gq, gammaExponent);
         quantizeLayerNormBeta(b, E, pout.scale, bq);
-        int32_t mult = 0, shft = 0; buildQLayerNormOutputParams(pout.scale, mult, shft);
+        int32_t mult = 0, shft = 0; buildQLayerNormOutputParams(pout.scale, gammaExponent, mult, shft);
         ln.gamma = gq; ln.beta = bq;
-        ln.epsilon_q = quantizeLayerNormEpsilon(LN_EPS, pin.scale);
+        ln.epsilon_q16 = quantizeLayerNormEpsilon(LN_EPS, pin.scale);
         ln.output_multiplier = mult; ln.output_shift = shft;
         ln.output_zero_point = static_cast<int8_t>(pout.zero_point);
         ln.qmin = -128; ln.qmax = 127;

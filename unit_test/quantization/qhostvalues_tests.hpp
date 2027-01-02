@@ -82,8 +82,8 @@ BOOST_AUTO_TEST_CASE(qhostvalues_calibration)
     BOOST_TEST(std::equal(b, b + 4, expected));
     tinymind::quantizeLayerNormBeta(real, 4, 1e-3f, b);
     BOOST_TEST(std::equal(b, b + 4, expected));
-    BOOST_TEST(tinymind::quantizeLayerNormEpsilon(1.0f, 1e-10f) == INT32_MAX);
-    BOOST_TEST(tinymind::quantizeLayerNormEpsilon(1e-5f, 0.1f) == 1);
+    BOOST_TEST(tinymind::quantizeLayerNormEpsilon(1.0f, 1e-10f) == (INT64_C(1) << 46) - 1);
+    BOOST_TEST(tinymind::quantizeLayerNormEpsilon(1e-5f, 0.1f) == 66);
 
     int32_t m[4];
     int32_t s[4];

@@ -44,7 +44,7 @@
 //   - QSoftmax1D: every int8 row of 2 and of 3 features; exact rounding of
 //     the LUT ratio, order, mass, accuracy against real softmax and shift
 //     invariance.
-//   - QLayerNorm's integer square root and Q30 inverse square root: every
+//   - QLayerNorm's integer square root and inverse square root: every
 //     input in the range a layer reaches.
 
 #include <cmath>
@@ -753,9 +753,9 @@ BOOST_AUTO_TEST_CASE(softmax_every_triple)
 
 BOOST_AUTO_TEST_CASE(layernorm_integer_sqrt_every_input)
 {
-    // qInvSqrtQ30 takes var_q + epsilon_q. An int8 row's variance is at most
-    // 128^2 = 2^14, and epsilon_q is small, so the PR run covers every input
-    // up to 2^24; the full run covers every uint32.
+    // RowInverseRoot takes N^2 times a row's variance and epsilon, with 16
+    // fractional bits. The PR run covers every whole number up to 2^24 with
+    // one fraction each; the full run covers every uint32.
     const uint64_t top = fullSweep() ? UINT64_C(0xFFFFFFFF) : (UINT64_C(1) << 24);
     long long failures = 0;
     TINYMIND_EXHAUSTIVE_PARALLEL
@@ -765,22 +765,20 @@ BOOST_AUTO_TEST_CASE(layernorm_integer_sqrt_every_input)
         const uint64_t s = tinymind::qIntegerSqrt64(v);
         // s is the integer square root: s^2 <= v < (s + 1)^2.
         bool ok = (s * s <= v) && ((s + 1) * (s + 1) > v);
-        uint64_t inv = (UINT64_C(1) << 44) / s;
-        if (inv > UINT64_C(0x7FFFFFFF))
-        {
-            inv = UINT64_C(0x7FFFFFFF);
-        }
-        ok = ok && (tinymind::qInvSqrtQ30(static_cast<uint32_t>(x)) == static_cast<uint32_t>(inv));
-        // And it is 2^30 / sqrt(x) to within the floor of s and of the
-        // division: a relative error under 2^-13.
-        const double exact = std::ldexp(1.0, 30) / std::sqrt(static_cast<double>(x));
-        ok = ok && (std::fabs(static_cast<double>(inv) - exact) <= exact * std::ldexp(1.0, -13) + 1.0);
+        const uint32_t fraction = static_cast<uint32_t>((x * 40503u) & 0xFFFFu);
+        const tinymind::detail::RowInverseRoot got = tinymind::detail::RowInverseRoot::of(x, fraction);
+        // Half a unit of a mantissa of at least 2^23, and the floor of a
+        // root of at least 2^31.
+        const double exact = 1.0 / std::sqrt(static_cast<double>(x) + static_cast<double>(fraction) / 65536.0);
+        const double value = std::ldexp(static_cast<double>(got.mantissa), static_cast<int>(got.exponent) - 55);
+        ok = ok && (std::fabs(value - exact) <= exact * (std::ldexp(1.0, -24) + std::ldexp(1.0, -30)));
         failures += ok ? 0 : 1;
     }
     std::printf("layernorm sqrt: every x in [1, %llu], %lld failures\n",
                 static_cast<unsigned long long>(top), failures);
     BOOST_TEST(tinymind::qIntegerSqrt64(0) == 0u);
-    BOOST_TEST(tinymind::qInvSqrtQ30(0) == 0x7FFFFFFFu);
+    BOOST_TEST(tinymind::qIntegerSqrt64(UINT64_MAX) == UINT64_C(0xFFFFFFFF));
+    BOOST_TEST(tinymind::detail::RowInverseRoot::of(0, 0).mantissa == 0u);
     BOOST_TEST(failures == 0);
 }
 

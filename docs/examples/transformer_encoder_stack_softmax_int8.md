@@ -18,7 +18,7 @@ The [int8 encoder stack](transformer_encoder_stack_int8.html) with **standard (s
   3. Per row: subtract the row max, look exp up in a **256-entry int32 LUT**, normalize to the 1/256 probability grid at zero_point −128.
   4. Output = probabilities · V, requantized onto the block's attention grid.
 - The exp LUT (`buildQSoftmaxExpLUT`) is the extra footprint this variant pays over the linear-attention stack — 1 KiB of int32 per distinct score grid, flash-resident on a freestanding target. The trade is true softmax weighting for an LUT plus a few more requantize stages.
-- End-to-end error is ~1% of output range (pass threshold 50% — looser than the linear stack's 40% because softmax compounds more int8 stages: score grid, LUT, normalize). No QAT, no cross-layer equalization.
+- End-to-end error is ~0.8% of output range (pass threshold 50% — looser than the linear stack's 40% because softmax compounds more int8 stages: score grid, LUT, normalize). No QAT, no cross-layer equalization.
 
 ## Build and run
 
@@ -37,6 +37,6 @@ Built with `-DTINYMIND_ENABLE_QUANTIZATION=1` (plus `FLOAT=1 STD=1` for host cal
 
 ![int8 vs float parity for the softmax-attention encoder stack]({{ site.baseurl }}/assets/plots/transformer_encoder_stack_softmax_int8.png)
 
-Left panel overlays the float reference against the int8-dequantized output across all 64 elements. Right panel shows the per-element absolute error, all under ~0.030 — on par with the linear-attention stack despite the additional softmax/LUT stages.
+Left panel overlays the float reference against the int8-dequantized output across all 64 elements. Right panel shows the per-element absolute error, all under 0.024 — on par with the linear-attention stack despite the additional softmax/LUT stages.
 
 [Source on GitHub](https://github.com/danmcleran/tinymind/tree/master/examples/transformer_encoder_stack_softmax_int8)
