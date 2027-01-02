@@ -27,6 +27,7 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "include/tinymind_mean.hpp"
 #include "include/tinymind_traits.hpp"
 #include "widearithmetic.hpp"
 
@@ -88,17 +89,27 @@ namespace tinymind {
                 return sum;
             }
 
-            // from + (to - from) / count, the quotient truncated toward zero.
-            // The result lies between the two, so it always fits.
-            static ValueType moveToward(ValueType const& from, ValueType const& to, const uint16_t count)
+            // One step of the running mean (runningMeanStep()): from +
+            // (to - from) / count, with the remainder kept in rest. The mean
+            // of values of the format always fits it.
+            static ValueType moveToward(ValueType const& from, ValueType const& to, const uint16_t count, int16_t& rest)
             {
                 typedef decltype(static_cast<WordType>(0) + static_cast<uint32_t>(0)) QuotientType;
 
-                const WordType step = static_cast<WordType>(static_cast<QuotientType>(magnitude(to, from)) / static_cast<QuotientType>(count));
+                const QuotientType distance = static_cast<QuotientType>(magnitude(to, from));
+                const WordType step = static_cast<WordType>(distance / static_cast<QuotientType>(count));
+                const int32_t remainder = static_cast<int32_t>(distance % static_cast<QuotientType>(count));
+                const bool up = to.getValue() > from.getValue();
+                const int32_t carry = runningMeanStep<int32_t>(up ? remainder : -remainder, count, rest);
                 const WordType start = static_cast<WordType>(from.getValue());
+                const WordType moved = static_cast<WordType>(up ? (start + step) : (start - step));
 
-                return ValueType(static_cast<WordType>((to.getValue() > from.getValue()) ? (start + step) : (start - step)));
+                return ValueType(static_cast<WordType>(moved + static_cast<WordType>(carry)));
             }
+        };
+
+        struct NoRemainder
+        {
         };
 
         template<typename ValueType>
@@ -136,7 +147,7 @@ namespace tinymind {
                 return sum;
             }
 
-            static ValueType moveToward(ValueType const& from, ValueType const& to, const uint16_t count)
+            static ValueType moveToward(ValueType const& from, ValueType const& to, const uint16_t count, NoRemainder)
             {
                 return from + ((to - from) / static_cast<int>(count));
             }
@@ -217,6 +228,49 @@ namespace tinymind {
                 return PrototypeArithmetic<ValueType>::absoluteDistance(a, b, count);
             }
         };
+
+        // The running means' remainders (runningMeanStep()). Floating point
+        // has none.
+        template<size_t Count, bool IsFloat>
+        class PrototypeRemainders
+        {
+        public:
+            int16_t& operator[](const size_t index)
+            {
+                return mRemainders[index];
+            }
+
+            void clear(const size_t index)
+            {
+                mRemainders[index] = 0;
+            }
+
+            void rescale(const size_t index, const uint16_t from, const uint16_t to)
+            {
+                mRemainders[index] = static_cast<int16_t>((static_cast<int32_t>(mRemainders[index]) * static_cast<int32_t>(to)) / static_cast<int32_t>(from));
+            }
+
+        private:
+            int16_t mRemainders[Count];
+        };
+
+        template<size_t Count>
+        class PrototypeRemainders<Count, true>
+        {
+        public:
+            NoRemainder operator[](const size_t)
+            {
+                return NoRemainder();
+            }
+
+            void clear(const size_t)
+            {
+            }
+
+            void rescale(const size_t, const uint16_t, const uint16_t)
+            {
+            }
+        };
     }
 
     /**
@@ -229,9 +283,15 @@ namespace tinymind {
      * whose prototype is nearest. Learning is one pass with no learning rate
      * and no epochs; a class can be added on the device at any time; a class
      * never shown is never predicted. RAM: NumberOfClasses x NumberOfInputs
-     * values plus one count per class.
+     * values plus one count per class, and for a QValue two more bytes per
+     * value.
      *
-     * Each learn() moves the prototype by (input - prototype) / count. Once a
+     * Each learn() moves the prototype by (input - prototype) / count. In
+     * fixed point that is less than one unit of the format after some
+     * samples (in Q8.8 after n samples, for an input closer than n / 256), so
+     * the head keeps the remainder of each division, which is what the two
+     * bytes are for. The prototype is then the exact mean, rounded to
+     * nearest, for any count. Once a
      * class's count reaches the cap set by setMaximumCount(), the count stops
      * growing and the prototype becomes an exponential moving average with
      * weight 1 / cap, so it keeps tracking a slowly drifting input instead of
@@ -253,8 +313,10 @@ namespace tinymind {
         size_t NumberOfInputs,
         size_t NumberOfClasses,
         typename DistancePolicy = SquaredEuclideanDistance<ValueType> >
-    class PrototypeHead
+    class PrototypeHead : private detail::PrototypeRemainders<NumberOfClasses * NumberOfInputs, tinymind::is_floating_point<ValueType>::value>
     {
+        typedef detail::PrototypeRemainders<NumberOfClasses * NumberOfInputs, tinymind::is_floating_point<ValueType>::value> Remainders;
+
     public:
         PrototypeHead() : mMaximumCount(UINT16_MAX)
         {
@@ -280,6 +342,7 @@ namespace tinymind {
             for (size_t i = 0; i < NumberOfInputs; ++i)
             {
                 mPrototypes[classIndex * NumberOfInputs + i] = detail::PrototypeZero<ValueType>::value();
+                Remainders::clear(classIndex * NumberOfInputs + i);
             }
             mCounts[classIndex] = 0;
         }
@@ -297,7 +360,7 @@ namespace tinymind {
             const uint16_t count = mCounts[classIndex];
             for (size_t i = 0; i < NumberOfInputs; ++i)
             {
-                prototype[i] = detail::PrototypeArithmetic<ValueType>::moveToward(prototype[i], input[i], count);
+                prototype[i] = detail::PrototypeArithmetic<ValueType>::moveToward(prototype[i], input[i], count, Remainders::operator[](classIndex * NumberOfInputs + i));
             }
         }
 
@@ -347,6 +410,10 @@ namespace tinymind {
             {
                 if (mCounts[c] > mMaximumCount)
                 {
+                    for (size_t i = 0; i < NumberOfInputs; ++i)
+                    {
+                        Remainders::rescale(c * NumberOfInputs + i, mCounts[c], mMaximumCount);
+                    }
                     mCounts[c] = mMaximumCount;
                 }
             }
@@ -376,6 +443,7 @@ namespace tinymind {
             for (size_t i = 0; i < NumberOfInputs; ++i)
             {
                 mPrototypes[classIndex * NumberOfInputs + i] = prototype[i];
+                Remainders::clear(classIndex * NumberOfInputs + i);
             }
             mCounts[classIndex] = (count > mMaximumCount) ? mMaximumCount : count;
         }

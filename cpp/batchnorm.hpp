@@ -151,36 +151,64 @@ namespace tinymind {
                 return limit(static_cast<ProductValueType>(product(gamma, normalized) + static_cast<ProductValueType>(beta.getValue())));
             }
 
-            // One sample's update of the running statistics:
-            //   variance = (1 - alpha) * (variance + alpha * diff * diff)
-            //   mean = mean + alpha * diff
-            static void update(ValueType& mean, ValueType& variance, ValueType const& value, ValueType const& alpha, ValueType const& oneMinusAlpha)
+            // What a running statistic loses when it is rounded, in units of
+            // the product, and half a unit of the format more, so that it is
+            // never negative. Without it a statistic stops changing once
+            // alpha times the distance to its input is below half a unit: at
+            // a momentum of 1% in Q8.8 that is at a distance of 0.17.
+            typedef WordType RestType;
+
+            static RestType noRest()
             {
-                const bool below = value < mean;
+                return static_cast<RestType>(static_cast<WordType>(1) << (ValueType::NumberOfFractionalBits - 1u));
+            }
+
+            // (1 - alpha) * running + alpha * value, rounded to nearest.
+            static ValueType blendMean(ValueType const& running, ValueType const& value, ValueType const& alpha,
+                                       ValueType const& oneMinusAlpha, RestType& rest)
+            {
+                return blend(running, static_cast<ProductValueType>(static_cast<ProductValueType>(alpha.getValue()) * static_cast<ProductValueType>(value.getValue())),
+                             oneMinusAlpha, rest);
+            }
+
+            // The same for a variance in raw units, which can be far past the format.
+            static ValueType blendVariance(ValueType const& running, const VarianceType value, ValueType const& alpha,
+                                           ValueType const& oneMinusAlpha, RestType& rest)
+            {
+                const ProductType largest = static_cast<ProductType>(static_cast<ProductType>(1) << ((8 * sizeof(ProductType)) - 2 - ValueType::NumberOfFractionalBits));
+                const ValueType positive = (running.getValue() > 0) ? running : ValueType(static_cast<WordType>(0));
+
+                if (value > static_cast<VarianceType>(largest))
+                {
+                    rest = noRest();
+                    return Wide::narrow(Wide::add(
+                        Wide::multiply(static_cast<ProductType>(oneMinusAlpha.getValue()), static_cast<ProductType>(positive.getValue())),
+                        Wide::multiply(static_cast<ProductType>(alpha.getValue()), static_cast<ProductType>(value))));
+                }
+
+                return blend(positive, static_cast<ProductValueType>(static_cast<ProductType>(alpha.getValue()) * static_cast<ProductType>(value)),
+                             oneMinusAlpha, rest);
+            }
+
+            // (1 - alpha) * (value - mean)^2 in raw units: blended into the
+            // variance with the weight alpha, one sample's share of it.
+            static VarianceType sampleVariance(ValueType const& value, ValueType const& mean, ValueType const& oneMinusAlpha)
+            {
                 const WordType distance = Wide::magnitude(value, mean);
-                const WordType step = stepSize(value, mean, distance, alpha);
-                const SumType sum = Wide::add(fromFormat(variance),
-                                              Wide::multiply(static_cast<ProductType>(step), static_cast<ProductType>(distance)));
+                const SumType square = static_cast<SumType>(static_cast<ProductType>(distance) * static_cast<ProductType>(distance));
+                const SumType weight = static_cast<SumType>(oneMinusAlpha.getValue());
+                const unsigned fraction = ValueType::NumberOfFractionalBits;
 
-                variance = Wide::narrow(Wide::multiply(static_cast<ProductType>(sum), static_cast<ProductType>(oneMinusAlpha.getValue())));
+                // Exact to the last bit unless the product leaves the type.
+                // The square is then so large that its last bits do not count.
+                if (square <= static_cast<SumType>(static_cast<SumType>(~static_cast<SumType>(0)) >> (fraction + 1u)))
+                {
+                    const SumType twice = static_cast<SumType>((square * weight) >> (2u * fraction - 1u));
 
-                // The new mean lies between the old one and the sample, so
-                // it always fits.
-                const WordType start = static_cast<WordType>(mean.getValue());
-                mean = ValueType(static_cast<WordType>(below ? (start - step) : (start + step)));
-            }
+                    return static_cast<VarianceType>((twice >> 1) + (twice & 1u));
+                }
 
-            // (1 - alpha) * running + alpha * batch
-            static ValueType blendMean(ValueType const& running, ValueType const& batch, ValueType const& alpha, ValueType const& oneMinusAlpha)
-            {
-                return limit(static_cast<ProductValueType>(product(oneMinusAlpha, running) + product(alpha, batch)));
-            }
-
-            static ValueType blendVariance(ValueType const& running, const VarianceType batch, ValueType const& alpha, ValueType const& oneMinusAlpha)
-            {
-                return Wide::narrow(Wide::add(
-                    Wide::multiply(static_cast<ProductType>(oneMinusAlpha.getValue()), static_cast<ProductType>(fromFormat(running))),
-                    Wide::multiply(static_cast<ProductType>(alpha.getValue()), static_cast<ProductType>(batch))));
+                return static_cast<VarianceType>((square >> fraction) * weight >> fraction);
             }
 
             static void addDelta(DeltaSumType& sum, ValueType const& delta)
@@ -250,17 +278,16 @@ namespace tinymind {
                     static_cast<ProductValueType>(a.getValue()) * static_cast<ProductValueType>(b.getValue())));
             }
 
-            // |alpha * (value - mean)|, rounded with its sign: a policy can
-            // round a negative step differently from a positive one.
-            static WordType stepSize(ValueType const& value, ValueType const& mean, const WordType distance, ValueType const& alpha)
+            static ValueType blend(ValueType const& running, const ProductValueType weighted, ValueType const& oneMinusAlpha, RestType& rest)
             {
-                if ((!ValueType::IsSigned) || (value > mean))
-                {
-                    return static_cast<WordType>(Wide::multiply(static_cast<ProductType>(distance), static_cast<ProductType>(alpha.getValue())));
-                }
+                const ProductValueType total = static_cast<ProductValueType>(
+                    static_cast<ProductValueType>(static_cast<ProductValueType>(oneMinusAlpha.getValue()) * static_cast<ProductValueType>(running.getValue()))
+                    + static_cast<ProductValueType>(weighted + static_cast<ProductValueType>(rest)));
+                const ProductValueType unit = static_cast<ProductValueType>(static_cast<ProductValueType>(1) << ValueType::NumberOfFractionalBits);
 
-                return static_cast<WordType>(static_cast<WordType>(0) - static_cast<WordType>(ValueType::RoundingPolicy::round(static_cast<ProductValueType>(
-                    difference(value, mean) * static_cast<ProductValueType>(alpha.getValue())))));
+                rest = static_cast<RestType>(total & static_cast<ProductValueType>(unit - 1));
+
+                return limit(static_cast<ProductValueType>(total >> ValueType::NumberOfFractionalBits));
             }
 
             // The nearest value the format has.
@@ -321,21 +348,29 @@ namespace tinymind {
                 return gamma * normalized + beta;
             }
 
-            static void update(ValueType& mean, ValueType& variance, ValueType const& value, ValueType const& alpha, ValueType const& oneMinusAlpha)
+            struct RestType
+            {
+            };
+
+            static RestType noRest()
+            {
+                return RestType();
+            }
+
+            static ValueType blendMean(ValueType const& running, ValueType const& value, ValueType const& alpha, ValueType const& oneMinusAlpha, RestType&)
+            {
+                return oneMinusAlpha * running + alpha * value;
+            }
+
+            static ValueType blendVariance(ValueType const& running, const VarianceType value, ValueType const& alpha, ValueType const& oneMinusAlpha, RestType&)
+            {
+                return oneMinusAlpha * running + alpha * value;
+            }
+
+            static VarianceType sampleVariance(ValueType const& value, ValueType const& mean, ValueType const& oneMinusAlpha)
             {
                 const ValueType diff = value - mean;
-                mean = mean + alpha * diff;
-                variance = oneMinusAlpha * (variance + alpha * diff * diff);
-            }
-
-            static ValueType blendMean(ValueType const& running, ValueType const& batch, ValueType const& alpha, ValueType const& oneMinusAlpha)
-            {
-                return oneMinusAlpha * running + alpha * batch;
-            }
-
-            static ValueType blendVariance(ValueType const& running, const VarianceType batch, ValueType const& alpha, ValueType const& oneMinusAlpha)
-            {
-                return oneMinusAlpha * running + alpha * batch;
+                return oneMinusAlpha * diff * diff;
             }
 
             typedef ValueType DeltaSumType;
@@ -440,6 +475,8 @@ namespace tinymind {
                 mBeta[i] = zero();
                 mRunningMean[i] = zero();
                 mRunningVariance[i] = one();
+                mMeanRest[i] = Arithmetic::noRest();
+                mVarianceRest[i] = Arithmetic::noRest();
                 mGammaGradient[i] = zero();
                 mBetaGradient[i] = zero();
                 mInvStd[i] = zero();
@@ -499,7 +536,9 @@ namespace tinymind {
                     // exponentially weighted mean and variance.
                     if (mTraining)
                     {
-                        Arithmetic::update(mRunningMean[i], mRunningVariance[i], input[i], alpha, oneMinusAlpha);
+                        mRunningVariance[i] = Arithmetic::blendVariance(mRunningVariance[i], Arithmetic::sampleVariance(input[i], mRunningMean[i], oneMinusAlpha),
+                                                                        alpha, oneMinusAlpha, mVarianceRest[i]);
+                        mRunningMean[i] = Arithmetic::blendMean(mRunningMean[i], input[i], alpha, oneMinusAlpha, mMeanRest[i]);
                     }
                 }
 
@@ -533,8 +572,8 @@ namespace tinymind {
                     output[index] = Arithmetic::scaleAndShift(mGamma[i], mNormalized[index], mBeta[i]);
                 }
 
-                mRunningMean[i] = Arithmetic::blendMean(mRunningMean[i], mean, alpha, oneMinusAlpha);
-                mRunningVariance[i] = Arithmetic::blendVariance(mRunningVariance[i], squaredDeviations.over(batchSize - 1), alpha, oneMinusAlpha);
+                mRunningMean[i] = Arithmetic::blendMean(mRunningMean[i], mean, alpha, oneMinusAlpha, mMeanRest[i]);
+                mRunningVariance[i] = Arithmetic::blendVariance(mRunningVariance[i], squaredDeviations.over(batchSize - 1), alpha, oneMinusAlpha, mVarianceRest[i]);
             }
 
             mUsedBatchStatistics = true;
@@ -641,10 +680,20 @@ namespace tinymind {
         void setBeta(const size_t index, const ValueType& value) { mBeta[index] = value; }
 
         ValueType getRunningMean(const size_t index) const { return mRunningMean[index]; }
-        void setRunningMean(const size_t index, const ValueType& value) { mRunningMean[index] = value; }
+        void setRunningMean(const size_t index, const ValueType& value)
+        {
+            mRunningMean[index] = value;
+            mMeanRest[index] = Arithmetic::noRest();
+        }
+
 
         ValueType getRunningVariance(const size_t index) const { return mRunningVariance[index]; }
-        void setRunningVariance(const size_t index, const ValueType& value) { mRunningVariance[index] = value; }
+        void setRunningVariance(const size_t index, const ValueType& value)
+        {
+            mRunningVariance[index] = value;
+            mVarianceRest[index] = Arithmetic::noRest();
+        }
+
 
         ValueType getGammaGradient(const size_t index) const { return mGammaGradient[index]; }
         ValueType getBetaGradient(const size_t index) const { return mBetaGradient[index]; }
@@ -664,6 +713,8 @@ namespace tinymind {
         ValueType mBeta[Size];
         ValueType mRunningMean[Size];
         ValueType mRunningVariance[Size];
+        typename Arithmetic::RestType mMeanRest[Size];
+        typename Arithmetic::RestType mVarianceRest[Size];
         ValueType mGammaGradient[Size];
         ValueType mBetaGradient[Size];
         ValueType mInvStd[Size];

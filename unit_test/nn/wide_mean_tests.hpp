@@ -473,7 +473,8 @@ BOOST_AUTO_TEST_CASE(test_case_batchnorm_narrow_and_unsigned_formats)
     BOOST_TEST(toDouble(coarse.getRunningMean(0)) == 0.0625);
     BOOST_TEST(toDouble(coarse.getRunningVariance(0)) == 1.0);
     coarse.forward(&pairs[1], normalized);
-    BOOST_TEST(toDouble(coarse.getRunningMean(0)) == 0.125);
+    // 0.0625 + (2 - 0.0625) / 16 = 0.184, and the format has 0.1875.
+    BOOST_TEST(toDouble(coarse.getRunningMean(0)) == 0.1875);
 
     // With a variance of 0 as well, 1 / 0 is the largest value.
     coarse.setTraining(false);

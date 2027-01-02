@@ -25,6 +25,7 @@
 #pragma once
 
 #include "include/tinymind_platform.hpp"
+#include "include/tinymind_mean.hpp"
 #include "qaffine.hpp"
 #include "qexactsum.hpp"
 #include "qconv2d.hpp"
@@ -126,8 +127,10 @@
  * to zero would otherwise get an unbounded gain. A channel whose target
  * variance is zero (a dead channel) keeps its source parameters.
  *
- * Memory: the adapter holds, per channel, a Requantizer, an int32 bias, and
- * two int64 statistics; the targets hold two int64 values per channel.
+ * Memory: the adapter holds, per channel, a Requantizer, an int32 bias, two
+ * int64 statistics and the two int32 remainders of their updates, without
+ * which a small momentum would stop a statistic short of its input; the
+ * targets hold two int64 values per channel.
  * Everything is integer; no FPU, <cmath> or heap is needed.
  */
 
@@ -288,6 +291,26 @@ namespace tinymind {
             }
             const uint64_t m = (ttaMagnitude(x) + (static_cast<uint64_t>(1) << (k - 1u))) >> k;
             return (x < 0) ? -static_cast<int64_t>(m) : static_cast<int64_t>(m);
+        }
+
+        /**
+         * One step of a moving average with weight 2^-k: x * 2^-k rounded to
+         * nearest, with the remainder kept in rest and added to the next
+         * step, as runningMeanStep() does for a division. k is at most 30.
+         */
+        inline int64_t ttaMovingStep(int64_t x, uint32_t k, int32_t& rest)
+        {
+            const uint64_t magnitude = ttaMagnitude(x);
+            const int64_t n = static_cast<int64_t>(1) << k;
+            const int64_t half = n >> 1;
+            const int64_t quotient = static_cast<int64_t>(magnitude >> k);
+            const int64_t remainder = static_cast<int64_t>(magnitude & static_cast<uint64_t>(n - 1));
+            const int64_t sum = ((x < 0) ? -remainder : remainder) + static_cast<int64_t>(rest);
+            const int64_t carry = (sum > half) ? 1 : ((sum < -half) ? -1 : 0);
+
+            rest = static_cast<int32_t>(sum - carry * n);
+
+            return ((x < 0) ? -quotient : quotient) + carry;
         }
 
         /** n / d rounded half away from zero, d > 0. */
@@ -567,6 +590,8 @@ namespace tinymind {
 
         QTTATargets<Channels> targets;
         uint32_t frames;
+        int32_t mean_rest[Channels]; // remainders of the two averages
+        int32_t var_rest[Channels];
 
         void reset()
         {
@@ -574,13 +599,18 @@ namespace tinymind {
             {
                 targets.mean_q16[c] = 0;
                 targets.var_q8[c] = 0;
+                mean_rest[c] = 0;
+                var_rest[c] = 0;
             }
             frames = 0;
         }
 
         void observe(const Layer& layer, const InputType* input)
         {
-            ++frames;
+            if (frames < 0xFFFFFFFFu)
+            {
+                ++frames;
+            }
             for (std::size_t c = 0; c < Channels; ++c)
             {
                 const int32_t bias = (layer.biases != nullptr) ? layer.biases[c] : 0;
@@ -590,9 +620,8 @@ namespace tinymind {
                 int64_t mean_q16 = 0;
                 int64_t var_q8 = 0;
                 detail::ttaFrameStatistics<Layer, PixelStep>(layer, input, c, bias, center, mean_q16, var_q8);
-                // Running average: avg += (x - avg) / n.
-                targets.mean_q16[c] += detail::ttaDivRound(mean_q16 - targets.mean_q16[c], frames);
-                targets.var_q8[c] += detail::ttaDivRound(var_q8 - targets.var_q8[c], frames);
+                targets.mean_q16[c] += detail::runningMeanStep(mean_q16 - targets.mean_q16[c], frames, mean_rest[c]);
+                targets.var_q8[c] += detail::runningMeanStep(var_q8 - targets.var_q8[c], frames, var_rest[c]);
             }
         }
     };
@@ -621,6 +650,8 @@ namespace tinymind {
         int32_t biases[Channels];
         int64_t mean_q16[Channels];             // running statistics
         int64_t var_q8[Channels];
+        int32_t mean_rest[Channels];            // remainders of their updates
+        int32_t var_rest[Channels];
         const RequantizerType* source_requantizers;
         const int32_t* source_biases;           // nullptr: all zero
         const QTTATargets<Channels>* targets;
@@ -663,6 +694,8 @@ namespace tinymind {
                 biases[c] = sourceBias(c);
                 mean_q16[c] = detail::ttaLimitMean(targets->mean_q16[c]);
                 var_q8[c] = (targets->var_q8[c] < 0) ? 0 : targets->var_q8[c];
+                mean_rest[c] = 0;
+                var_rest[c] = 0;
             }
         }
 
@@ -680,8 +713,8 @@ namespace tinymind {
                 detail::ttaFrameStatistics<Layer, PixelStep>(layer, input, c, sourceBias(c),
                                                              detail::ttaShiftRound(mean_q16[c], 16u),
                                                              frameMean_q16, frameVar_q8);
-                mean_q16[c] += detail::ttaShiftRound(frameMean_q16 - mean_q16[c], momentum_shift);
-                var_q8[c] += detail::ttaShiftRound(frameVar_q8 - var_q8[c], momentum_shift);
+                mean_q16[c] += detail::ttaMovingStep(frameMean_q16 - mean_q16[c], momentum_shift, mean_rest[c]);
+                var_q8[c] += detail::ttaMovingStep(frameVar_q8 - var_q8[c], momentum_shift, var_rest[c]);
             }
         }
 

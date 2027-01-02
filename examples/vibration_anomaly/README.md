@@ -51,15 +51,15 @@ All use the same thresholding rule.
 ## Results
 
 ```
-machine seed 11; learned 8 clusters from 2998 frames; thresholds: k-means 793 and 832 (Q8 radii^2), Gaussians 14051 and 10355 (Q8 nats)
+machine seed 11; learned 8 clusters from 2998 frames; thresholds: k-means 761 and 782 (Q8 radii^2), Gaussians 14051 and 10355 (Q8 nats)
 kmeans     normal running: 3000 frames, false alarms 0.17%
-kmeans     bearing  : AUC 0.985, alarms on 92.9% of frames, first sustained alarm at severity 0.08
-kmeans     imbalance: AUC 0.943, alarms on 69.0% of frames, first sustained alarm at severity 0.36
-kmeans     looseness: AUC 0.961, alarms on 84.5% of frames, first sustained alarm at severity 0.16
-euclidean  normal running: 3000 frames, false alarms 0.07%
-euclidean  bearing  : AUC 0.985, alarms on 91.9% of frames, first sustained alarm at severity 0.10
-euclidean  imbalance: AUC 0.761, alarms on 0.0% of frames, first sustained alarm at severity -1.00
-euclidean  looseness: AUC 0.958, alarms on 82.3% of frames, first sustained alarm at severity 0.21
+kmeans     bearing  : AUC 0.984, alarms on 93.1% of frames, first sustained alarm at severity 0.08
+kmeans     imbalance: AUC 0.943, alarms on 69.9% of frames, first sustained alarm at severity 0.36
+kmeans     looseness: AUC 0.964, alarms on 85.5% of frames, first sustained alarm at severity 0.16
+euclidean  normal running: 3000 frames, false alarms 0.10%
+euclidean  bearing  : AUC 0.984, alarms on 92.2% of frames, first sustained alarm at severity 0.10
+euclidean  imbalance: AUC 0.762, alarms on 0.1% of frames, first sustained alarm at severity -1.00
+euclidean  looseness: AUC 0.960, alarms on 83.9% of frames, first sustained alarm at severity 0.17
 gaussian   normal running: 3000 frames, false alarms 0.13%
 gaussian   bearing  : AUC 0.984, alarms on 92.7% of frames, first sustained alarm at severity 0.08
 gaussian   imbalance: AUC 0.946, alarms on 69.1% of frames, first sustained alarm at severity 0.36
@@ -93,15 +93,15 @@ which combinations of band values occur in normal running, and the
 imbalance moves the bands in a combination that normal running does not
 produce. It catches the imbalance at 17% of full
 severity rather than 36%, and keeps 83.9% of the imbalance frames in alarm
-rather than 69%. It does slightly worse on looseness, which the diagonal
+rather than 70%. It does slightly worse on looseness, which the diagonal
 detectors already see well.
 
 Over machine seeds 11 to 15, the averages hold:
 
 | | Bearing | Imbalance | Looseness |
 |---|---|---|---|
-| Weighted k-means, alarm rate | 92.0% | 65.2% | 84.9% |
-| Weighted k-means, first alarm at severity | 0.10 | 0.40 | 0.17 |
+| Weighted k-means, alarm rate | 92.1% | 65.4% | 85.0% |
+| Weighted k-means, first alarm at severity | 0.10 | 0.39 | 0.17 |
 | Diagonal Gaussian, alarm rate | 92.3% | 65.2% | 85.1% |
 | Full-covariance Gaussian, alarm rate | 91.9% | 84.8% | 80.2% |
 | Full-covariance Gaussian, first alarm at severity | 0.09 | 0.17 | 0.22 |
@@ -125,14 +125,14 @@ alarm.
 Built with `arm-none-eabi-g++ -mcpu=cortex-m0plus -Os`, for 32 features and
 8 clusters:
 
-  * **Code:** 1,274 bytes for learning, calibration and scoring, plus the
+  * **Code:** 1,318 bytes for learning, calibration and scoring, plus the
     Gaussian score.
   * **Stack:** at most 72 bytes.
-  * **Trainer RAM:** 1,256 bytes, which holds the model it learns.
+  * **Trainer RAM:** 1,768 bytes, which holds the model it learns.
 
 Together with the log-mel front end (1,710 bytes of code and a 1,028-byte
-workspace) and a 512-byte frame buffer, the whole node fits in about 3 KB of
-RAM. The STM32L031K6 has 8 KB.
+workspace) and a 512-byte frame buffer, the whole node fits in about 3.5 KB
+of RAM. The STM32L031K6 has 8 KB.
 
 The full-covariance Gaussian over 32 features is 204 bytes of code at
 `-Os` and 1,189 bytes of tables (the 528-entry int16 lower triangle of the

@@ -311,9 +311,9 @@ Steps 1 and 2 were measured once, before #386; step 4's figures are the current 
 at that time).
 
 A frame that is not observed runs on the adapted parameters at `forward()`'s cost, so a device that
-observes one frame in N pays 1/N of that pass per frame. The adaptation holds 1,344 bytes of RAM (per
-adapted channel a requantizer, a bias and two 64-bit statistics, over 40 channels) and its targets 640
-bytes; the calibration's 672 bytes are needed only while calibrating. The L031 -O2 image is 32,156 bytes
+observes one frame in N pays 1/N of that pass per frame. The adaptation holds 1,664 bytes of RAM (per
+adapted channel a requantizer, a bias, two 64-bit statistics and their remainders, over 40 channels) and its
+targets 640 bytes; the calibration's 992 bytes are needed only while calibrating. The L031 -O2 image is 32,156 bytes
 of flash.
 
 ### NUCLEO-H753ZI (Cortex-M7, 400 MHz)

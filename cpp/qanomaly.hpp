@@ -24,6 +24,7 @@
 
 #include "include/tinymind_platform.hpp"
 #include "include/tinymind_isqrt.hpp"
+#include "include/tinymind_mean.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -190,8 +191,8 @@ namespace tinymind {
      *                 that centroid has absorbed. Once n reaches the cap set by
      *                 setMaximumCount(), the step stays 1 / cap: the centroid
      *                 becomes a moving average that follows slow drift. The
-     *                 centroids are kept in Q8 (int16), so steps far below one
-     *                 LSB still accumulate.
+     *                 centroids are kept in Q8 (int16), with the remainder of
+     *                 each division, so no step is lost however large n is.
      *                 learn() also measures how much each feature varies around
      *                 its centroid (from samples whose centroid has absorbed at
      *                 least 8), which sets the feature weights.
@@ -221,7 +222,7 @@ namespace tinymind {
      * from a buffer) brings online k-means closer to batch k-means; one pass is
      * enough for a stationary signal.
      *
-     * RAM: NumClusters x NumFeatures x 3 bytes, plus 18 bytes per cluster and
+     * RAM: NumClusters x NumFeatures x 5 bytes, plus 18 bytes per cluster and
      * 10 bytes per feature.
      *
      * MaximumSamples ends two measurements before their 64-bit sums can
@@ -265,6 +266,7 @@ namespace tinymind {
                 for (std::size_t f = 0; f < NumFeatures; ++f)
                 {
                     mCentroidQ8[k][f] = 0;
+                    mRemainder[k][f] = 0;
                     mCentroid[k][f] = 0;
                 }
             }
@@ -278,6 +280,17 @@ namespace tinymind {
         void setMaximumCount(uint16_t count)
         {
             mMaximumCount = (count == 0) ? 1 : count;
+            for (std::size_t k = 0; k < NumClusters; ++k)
+            {
+                if (mCount[k] > mMaximumCount)
+                {
+                    for (std::size_t f = 0; f < NumFeatures; ++f)
+                    {
+                        mRemainder[k][f] = static_cast<int16_t>((static_cast<int32_t>(mRemainder[k][f]) * mMaximumCount) / mCount[k]);
+                    }
+                    mCount[k] = mMaximumCount;
+                }
+            }
         }
 
         void learn(const int8_t* x)
@@ -325,7 +338,7 @@ namespace tinymind {
             {
                 ++mCount[nearest];
             }
-            const int32_t n = static_cast<int32_t>(mCount[nearest]);
+            const uint16_t n = mCount[nearest];
             for (std::size_t f = 0; f < NumFeatures; ++f)
             {
                 const int32_t c = mCentroidQ8[nearest][f];
@@ -335,7 +348,7 @@ namespace tinymind {
                     // Q16 LSB^2.
                     mResidualSum[f] += static_cast<uint64_t>(static_cast<int64_t>(residual) * residual);
                 }
-                const int32_t step = qanomaly_detail::roundedDivide(residual, n);
+                const int32_t step = detail::runningMeanStep<int32_t>(residual, n, mRemainder[nearest][f]);
                 mCentroidQ8[nearest][f] = static_cast<int16_t>(c + step);
             }
             mResidualCount += settled ? 1u : 0u;
@@ -454,6 +467,7 @@ namespace tinymind {
         uint32_t mResidualCount;
         uint16_t mWeight[NumFeatures];
         int16_t mCentroidQ8[NumClusters][NumFeatures];
+        int16_t mRemainder[NumClusters][NumFeatures];
         int8_t mCentroid[NumClusters][NumFeatures];
         uint64_t mSumSquaredDistance[NumClusters];
         uint32_t mCalibrationCount[NumClusters];

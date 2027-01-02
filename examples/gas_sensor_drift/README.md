@@ -139,10 +139,10 @@ result. Published on-device-learning work on real image and biosignal data
 gives higher accuracy than the last layer alone.
 
 Memory: the trainable 128 → 32 → 6 MLP in Q16.16 is 73,400 bytes, the
-inference-only one 20,032 bytes. Either head is under 800 bytes
-(`DenseHead<Q16.16, 32, 6>` 792 bytes, `PrototypeHead<Q16.16, 32, 6>` 784
-bytes), so an inference-only model plus a head adapts on the device in 28% of
-the RAM that training the whole network needs.
+inference-only one 20,032 bytes. Either head is small
+(`DenseHead<Q16.16, 32, 6>` 792 bytes, `PrototypeHead<Q16.16, 32, 6>` 1,168
+bytes), so an inference-only model plus a head adapts on the device in at most
+29% of the RAM that training the whole network needs.
 
 ## Other ways to mitigate drift
 

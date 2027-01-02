@@ -14,7 +14,7 @@ tinymind provides two heads for this, both standalone layers that sit after any 
 | Head | Header | How it learns | RAM (32-value embedding, 6 classes, Q16.16) |
 |---|---|---|---|
 | `DenseHead` | `cpp/densehead.hpp` | SGD on a dense layer, softmax cross-entropy or squared error | 792 bytes |
-| `PrototypeHead` | `cpp/prototypehead.hpp` | One running-mean embedding per class, nearest mean wins | 784 bytes |
+| `PrototypeHead` | `cpp/prototypehead.hpp` | One running-mean embedding per class, nearest mean wins | 1,168 bytes |
 
 Nothing is backpropagated through the frozen model, so there are no stored activations and no gradients for it. `DenseHead` fuses its update into the backward pass and keeps no gradient buffer, so its RAM is its parameters: (inputs&nbsp;+&nbsp;1)&nbsp;&times;&nbsp;outputs values. Neither head allocates.
 
@@ -57,7 +57,7 @@ const size_t predicted = head.predict(embedding);  // nearest prototype
 
 - There is no learning rate and no epoch count. One pass over the labelled samples is the whole training.
 - A class can be added on the device at any time, and a class never learned is never predicted. `predict()` returns the number of classes when nothing has been learned.
-- `setMaximumCount(n)` caps each class's count. Past the cap the prototype becomes an exponential moving average with weight 1/n, so it keeps tracking a slowly drifting input instead of freezing on old samples.
+- `setMaximumCount(n)` caps each class's count. Past the cap the prototype becomes an exponential moving average with weight 1/n, so it keeps tracking a slowly drifting input instead of freezing on old samples. A fixed-point prototype keeps the remainder of each step, two bytes per value, so it follows even a slow drift at the largest cap: in Q8.8, a step is less than one unit of the format once n is above 256 times the distance to the sample.
 - `setPrototype()` loads a shipped prototype with the weight it carries against new samples. `forget()` removes one class.
 - `ManhattanDistance` replaces the default `SquaredEuclideanDistance` when multiplies are expensive.
 - The embedding can lie anywhere in the format. `predict()` compares the distances of these two policies in a wider integer, so a narrow format such as Q8.8 still finds the nearest prototype when a squared distance is past its largest value; `distance()` then returns that largest value. A distance policy of your own is compared as it returns, so its result must fit the format.
@@ -90,7 +90,7 @@ For the gas example's network in Q16.16:
 | Trainable `MultilayerPerceptron` 128&nbsp;&rarr;&nbsp;32&nbsp;&rarr;&nbsp;6 | 73,400 |
 | Inference-only `MultilayerPerceptron` 128&nbsp;&rarr;&nbsp;32&nbsp;&rarr;&nbsp;6 | 20,032 |
 | `DenseHead<Q16.16, 32, 6>` | 792 |
-| `PrototypeHead<Q16.16, 32, 6>` | 784 |
+| `PrototypeHead<Q16.16, 32, 6>` | 1,168 |
 
 An inference-only model plus a head adapts in 28% of the RAM that training the whole network takes. With an int8 backbone whose weights stay in flash, the head is most of the RAM that adaptation needs.
 
